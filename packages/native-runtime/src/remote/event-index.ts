@@ -131,6 +131,16 @@ export class SourceEventIndex {
         const row = this.db.prepare('SELECT event FROM events WHERE source_key=?').get(key);
         return row ? { type: 'event', event: JSON.parse(String(row.event)) as SessionEvent } : undefined;
     }
+    /** Recover accepted event body fingerprints from SQLite without duplicating a monolithic JSON snapshot. */
+    storedEventBodies(): string[] {
+        const rows = this.db.prepare('SELECT seq, event FROM events ORDER BY seq').all() as Array<{ seq: number; event: string }>;
+        return rows.map(row => {
+            const encoded = String(row.event), suffix = `,"seq":${row.seq}}`;
+            if (encoded.endsWith(suffix)) return `${encoded.slice(0, -suffix.length)}}`;
+            const { seq: _seq, ...rest } = JSON.parse(encoded) as Record<string, unknown>;
+            return JSON.stringify(rest);
+        });
+    }
     /** Source-owned immutable bytes; replacing a head creates a new opaque ref. */
     putDetail(scope: string, revision: number, payload: Uint8Array): { ref: string; revision: number; bytes: number } {
         this.assertEditing();

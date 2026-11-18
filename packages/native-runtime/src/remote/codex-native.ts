@@ -11,9 +11,11 @@ export const nativeThreadSchema = z.object({ id, cwd: z.string(), preview: z.str
     createdAt: z.number().finite(), updatedAt: z.number().finite(), status: z.object({ type: z.string() }).passthrough(),
     model: z.string().nullable().optional(), modelProvider: z.string().optional(), turns: z.array(nativeTurnSchema).optional() }).passthrough();
 export type NativeThread = z.infer<typeof nativeThreadSchema>;
+const capTitle = (value: string, max: number): string => value.length <= max ? value : value.slice(0, max).replace(/[\uD800-\uDBFF]$/, '');
 /** Native task names take precedence over the random AgentControl nickname. */
 export function nativeThreadTitle(thread: NativeThread): string {
-    for (const value of [thread.name, thread.preview]) if (typeof value === 'string' && value.trim()) return value.trim();
+    if (typeof thread.name === 'string' && thread.name.trim()) return capTitle(thread.name.trim(), 240);
+    if (typeof thread.preview === 'string' && thread.preview.trim()) return capTitle(thread.preview.replace(/\s+/gu, ' ').trim(), 200);
     const source = isRecord(thread.source) && isRecord(thread.source.subAgent) ? thread.source.subAgent : undefined;
     const spawn = source && isRecord(source.thread_spawn) ? source.thread_spawn : undefined;
     const path = spawn && typeof spawn.agent_path === 'string' ? spawn.agent_path.split('/').filter(Boolean).at(-1)?.trim() : undefined;

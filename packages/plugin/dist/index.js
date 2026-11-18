@@ -71011,35 +71011,43 @@ var AcpVirtualHarness = class _AcpVirtualHarness {
     for (const workspace2 of this.workspaceById.values()) this.sortWorkspaceSessions(workspace2);
     return [...this.workspaceById.values()];
   }
+  catalogFlight;
   /** Source-side consumers share this projection with the official Remote UI.
    * Discovery never creates a session or selects a global current workspace. */
   async sourceCatalog() {
-    if (!this.client.listWorkspaces) throw new Error("The backend has no workspace catalog.");
-    const workspaces = /* @__PURE__ */ new Map();
-    for (const item of await this.client.listWorkspaces(this.backend)) {
-      const workspace2 = createAcpWorkspaceView(item.path, this.backend);
-      if (!this.workspaceById.has(workspace2.workspaceId)) this.workspaceById.set(workspace2.workspaceId, workspace2);
-      workspaces.set(workspace2.workspaceId, this.workspaceById.get(workspace2.workspaceId));
-    }
-    const pending2 = [...workspaces.values()];
-    let next = 0;
-    await Promise.all(Array.from({ length: Math.min(4, pending2.length) }, async () => {
-      while (next < pending2.length) {
-        const workspace2 = pending2[next++];
-        try {
-          await this.discoverAndAttachSessions(workspace2, 1e4);
-        } catch (error62) {
-          if (error62?.code !== "HISTORY_INCOMPLETE") throw error62;
-          await new Promise((resolve11) => setTimeout(resolve11, 40));
+    if (this.catalogFlight) return this.catalogFlight;
+    const run = (async () => {
+      if (!this.client.listWorkspaces) throw new Error("The backend has no workspace catalog.");
+      const workspaces = /* @__PURE__ */ new Map();
+      for (const item of await this.client.listWorkspaces(this.backend)) {
+        const workspace2 = createAcpWorkspaceView(item.path, this.backend);
+        if (!this.workspaceById.has(workspace2.workspaceId)) this.workspaceById.set(workspace2.workspaceId, workspace2);
+        workspaces.set(workspace2.workspaceId, this.workspaceById.get(workspace2.workspaceId));
+      }
+      const pending2 = [...workspaces.values()];
+      let next = 0;
+      await Promise.all(Array.from({ length: Math.min(4, pending2.length) }, async () => {
+        while (next < pending2.length) {
+          const workspace2 = pending2[next++];
           try {
             await this.discoverAndAttachSessions(workspace2, 1e4);
-          } catch (retryError) {
-            if (retryError?.code !== "HISTORY_INCOMPLETE") throw retryError;
+          } catch (error62) {
+            if (error62?.code !== "HISTORY_INCOMPLETE") throw error62;
+            await new Promise((resolve11) => setTimeout(resolve11, 40));
+            try {
+              await this.discoverAndAttachSessions(workspace2, 1e4);
+            } catch (retryError) {
+              if (retryError?.code !== "HISTORY_INCOMPLETE") throw retryError;
+            }
           }
         }
-      }
-    }));
-    return [...this.sessions.values()].map((session2) => this.describeSession(session2));
+      }));
+      return [...this.sessions.values()].map((session2) => this.describeSession(session2));
+    })().finally(() => {
+      if (this.catalogFlight === run) delete this.catalogFlight;
+    });
+    this.catalogFlight = run;
+    return run;
   }
   describeSession(session2) {
     const selected = this.selectedModels.get(session2.sessionId);
@@ -96287,6 +96295,8 @@ var MAX_CACHED_TRANSCRIPTS = 96;
 var transcripts = /* @__PURE__ */ new Map();
 var pendingReads = /* @__PURE__ */ new Map();
 var recordTimes = /* @__PURE__ */ new WeakMap();
+var dbSummariesCache = /* @__PURE__ */ new Map();
+var inFlightLineage = /* @__PURE__ */ new Map();
 function identity3(record11) {
   return JSON.stringify([record11.step_index, record11.type, record11.created_at]);
 }
@@ -96597,14 +96607,14 @@ async function querySqliteJson(dbPath, sql, params = []) {
   }
 }
 async function discoverAntigravityWorkspaces(dbPath = join13(homedir6(), ".gemini/antigravity-cli/conversation_summaries.db"), baseDir = join13(homedir6(), ".gemini/antigravity-cli/brain")) {
+  let dbStat;
   try {
-    await fs5.stat(dbPath);
+    dbStat = await fs5.stat(dbPath);
   } catch (error62) {
     if (error62.code === "ENOENT") return [];
     throw new RpcError("HISTORY_UNAVAILABLE", "The native workspace index could not be read.");
   }
-  const sql = "SELECT conversation_id, workspace_uris, step_count, title FROM conversation_summaries ORDER BY step_count DESC;";
-  const rows = await querySqliteJson(dbPath, sql);
+  const rows = [...await loadCachedDbSummaries(dbPath, dbStat)].sort((a, b) => (b.step_count ?? 0) - (a.step_count ?? 0));
   const paths = /* @__PURE__ */ new Set();
   for (const row of rows) {
     if (!row?.workspace_uris) continue;
@@ -96846,18 +96856,64 @@ async function applyLineage(sessions, children, files2, brain) {
     };
   });
 }
+async function loadCachedDbSummaries(dbPath, dbStat) {
+  const key = resolve7(dbPath);
+  const cached2 = dbSummariesCache.get(key);
+  if (cached2 && cached2.ino === dbStat.ino && cached2.size === dbStat.size && cached2.mtimeMs === dbStat.mtimeMs) return cached2.rows;
+  const raw = await querySqliteJson(
+    dbPath,
+    "SELECT conversation_id, title, workspace_uris, step_count, last_modified_time FROM conversation_summaries ORDER BY last_modified_time DESC;"
+  );
+  const rows = raw.map((row) => {
+    const workspaces = /* @__PURE__ */ new Set();
+    if (row?.workspace_uris) {
+      try {
+        const uris = JSON.parse(row.workspace_uris);
+        if (Array.isArray(uris)) {
+          for (const uri of uris) {
+            if (typeof uri === "string") {
+              try {
+                workspaces.add(resolve7(fileURLToPath2(uri)));
+              } catch {
+              }
+            }
+          }
+        }
+      } catch {
+      }
+    }
+    return { ...row, workspaces };
+  });
+  dbSummariesCache.delete(key);
+  dbSummariesCache.set(key, { ino: dbStat.ino, size: dbStat.size, mtimeMs: dbStat.mtimeMs, rows });
+  if (dbSummariesCache.size > 16) dbSummariesCache.delete(dbSummariesCache.keys().next().value);
+  return rows;
+}
+async function coalescedScanLineage(baseDir, needsSummary) {
+  const key = resolve7(baseDir);
+  const active2 = inFlightLineage.get(key);
+  if (active2) {
+    const result = await active2;
+    for (const [id6, file2] of result.files) {
+      if (needsSummary(id6) && file2.summary === void 0) file2.summary = await readTranscriptSummary(baseDir, id6) ?? null;
+    }
+    return result;
+  }
+  const work = scanLineage(baseDir, needsSummary).finally(() => {
+    if (inFlightLineage.get(key) === work) inFlightLineage.delete(key);
+  });
+  inFlightLineage.set(key, work);
+  return work;
+}
 async function discoverAntigravitySessions(workspacePath, limit = 30, baseDir = join13(homedir6(), ".gemini/antigravity-cli/brain"), dbPath = join13(homedir6(), ".gemini/antigravity-cli/conversation_summaries.db")) {
   const requestedWorkspace = workspacePath.trim() === "" ? void 0 : resolve7(workspacePath);
   try {
-    await fs5.stat(dbPath);
-    const rows = await querySqliteJson(
-      dbPath,
-      "SELECT conversation_id, title, workspace_uris, step_count, last_modified_time FROM conversation_summaries ORDER BY last_modified_time DESC;"
-    );
-    const scoped = requestedWorkspace === void 0 ? rows : rows.filter((row) => workspaceMatches(row.workspace_uris, requestedWorkspace));
+    const dbStat = await fs5.stat(dbPath);
+    const rows = await loadCachedDbSummaries(dbPath, dbStat);
+    const scoped = requestedWorkspace === void 0 ? rows : rows.filter((row) => row.workspaces.has(requestedWorkspace));
     if (!scoped.length) return [];
-    const untitled = new Set(scoped.filter((row) => !row.title?.trim()).map((row) => row.conversation_id));
-    const { files: files3, children: children2 } = await scanLineage(baseDir, (id6) => untitled.has(id6));
+    const untitled = new Set(rows.filter((row) => !row.title?.trim()).map((row) => row.conversation_id));
+    const { files: files3, children: children2 } = await coalescedScanLineage(baseDir, (id6) => untitled.has(id6));
     const summaries2 = [];
     for (const row of scoped) {
       const transcript = files3.get(row.conversation_id)?.summary ?? void 0;
@@ -96891,22 +96947,6 @@ async function discoverAntigravitySessions(workspacePath, limit = 30, baseDir = 
   }
   results.sort((a, b) => b.updatedAt - a.updatedAt);
   return applyLineage(results.slice(0, limit), children, files2, baseDir);
-}
-function workspaceMatches(rawUris, requestedWorkspace) {
-  if (rawUris === void 0) return false;
-  try {
-    const uris = JSON.parse(rawUris);
-    return Array.isArray(uris) && uris.some((uri) => {
-      if (typeof uri !== "string") return false;
-      try {
-        return resolve7(fileURLToPath2(uri)) === requestedWorkspace;
-      } catch {
-        return false;
-      }
-    });
-  } catch {
-    return false;
-  }
 }
 async function transcriptPath(baseDir, conversationId, name2 = "transcript.jsonl") {
   if (!/^[a-zA-Z0-9_-]{1,256}$/.test(conversationId)) return void 0;

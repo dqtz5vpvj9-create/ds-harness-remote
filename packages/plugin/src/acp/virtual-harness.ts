@@ -183,32 +183,41 @@ export class AcpVirtualHarness implements RemoteTypertGatewayTarget {
     return [...this.workspaceById.values()]
   }
 
+  private catalogFlight?: Promise<Array<ReturnType<AcpVirtualHarness['describeSession']>>>
+
   /** Source-side consumers share this projection with the official Remote UI.
    * Discovery never creates a session or selects a global current workspace. */
   async sourceCatalog() {
-    if (!this.client.listWorkspaces) throw new Error('The backend has no workspace catalog.')
-    const workspaces = new Map<string, AcpVirtualWorkspaceView>()
-    for (const item of await this.client.listWorkspaces(this.backend)) {
-      const workspace = createAcpWorkspaceView(item.path, this.backend)
-      if (!this.workspaceById.has(workspace.workspaceId)) this.workspaceById.set(workspace.workspaceId, workspace)
-      workspaces.set(workspace.workspaceId, this.workspaceById.get(workspace.workspaceId)!)
-    }
-    const pending = [...workspaces.values()]
-    let next = 0
-    await Promise.all(Array.from({ length: Math.min(4, pending.length) }, async () => {
-      while (next < pending.length) {
-        const workspace = pending[next++]!
-        try {
-          await this.discoverAndAttachSessions(workspace, 10000)
-        } catch (error) {
-          if ((error as { code?: string })?.code !== 'HISTORY_INCOMPLETE') throw error
-          await new Promise(resolve => setTimeout(resolve, 40))
-          try { await this.discoverAndAttachSessions(workspace, 10000) }
-          catch (retryError) { if ((retryError as { code?: string })?.code !== 'HISTORY_INCOMPLETE') throw retryError }
-        }
+    if (this.catalogFlight) return this.catalogFlight
+    const run = (async () => {
+      if (!this.client.listWorkspaces) throw new Error('The backend has no workspace catalog.')
+      const workspaces = new Map<string, AcpVirtualWorkspaceView>()
+      for (const item of await this.client.listWorkspaces(this.backend)) {
+        const workspace = createAcpWorkspaceView(item.path, this.backend)
+        if (!this.workspaceById.has(workspace.workspaceId)) this.workspaceById.set(workspace.workspaceId, workspace)
+        workspaces.set(workspace.workspaceId, this.workspaceById.get(workspace.workspaceId)!)
       }
-    }))
-    return [...this.sessions.values()].map(session => this.describeSession(session))
+      const pending = [...workspaces.values()]
+      let next = 0
+      await Promise.all(Array.from({ length: Math.min(4, pending.length) }, async () => {
+        while (next < pending.length) {
+          const workspace = pending[next++]!
+          try {
+            await this.discoverAndAttachSessions(workspace, 10000)
+          } catch (error) {
+            if ((error as { code?: string })?.code !== 'HISTORY_INCOMPLETE') throw error
+            await new Promise(resolve => setTimeout(resolve, 40))
+            try { await this.discoverAndAttachSessions(workspace, 10000) }
+            catch (retryError) { if ((retryError as { code?: string })?.code !== 'HISTORY_INCOMPLETE') throw retryError }
+          }
+        }
+      }))
+      return [...this.sessions.values()].map(session => this.describeSession(session))
+    })().finally(() => {
+      if (this.catalogFlight === run) delete this.catalogFlight
+    })
+    this.catalogFlight = run
+    return run
   }
 
   private describeSession(session: AcpSessionState) {

@@ -903,7 +903,7 @@ export class DirectCodexAdapter implements SourceAdapter {
             });
         }
         for (const group of accepted) group.terminal = turns.find(turn => turn.id === group.entries[0]?.turnId)?.status !== 'inProgress';
-        if (historical || accepted.length || prefixes.length) {
+        if (accepted.length || prefixes.length) {
             const verified = await this.readMetadata(query, signal);
             const identity = (page: NativeMetadataPage) => JSON.stringify([page.coordinates, page.items, page.turns, page.first, page.last, page.hasBefore, page.hasAfter]);
             if (verified.turnDirectory) metadata.turnDirectory = verified.turnDirectory;

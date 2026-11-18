@@ -47,14 +47,27 @@ function imageMimeType(bytes: Buffer, name: string): string | undefined {
 }
 
 type SnapshotEntries = NonNullable<AcpSourceSnapshot['entries']>;
+interface DependencyCheckpoint {
+    length: number;
+    calls: Map<string, string>;
+    turnStart?: string | undefined;
+    stepStart?: string | undefined;
+    stepMessage?: string | undefined;
+}
 const serializedEvents = new WeakMap<object, string>();
+const deepFrozen = new WeakSet<object>();
 function immutableJson(value: unknown): boolean {
-    return !value || typeof value !== 'object' || (Object.isFrozen(value) && Object.values(value).every(immutableJson));
+    if (!value || typeof value !== 'object') return true;
+    if (deepFrozen.has(value)) return true;
+    if (!Object.isFrozen(value) || !Object.values(value).every(immutableJson)) return false;
+    deepFrozen.add(value);
+    return true;
 }
 function eventJson(event: object): string {
     const cached = serializedEvents.get(event);
     if (cached !== undefined) return cached;
-    const json = JSON.stringify(event);
+    const { seq: _seq, ...body } = event as Record<string, unknown>;
+    const json = JSON.stringify(body);
     // Older source ports can reuse mutable input objects. Only cache a value
     // whose nested data cannot change behind the accepted fingerprint.
     if (immutableJson(event)) serializedEvents.set(event, json);
@@ -99,7 +112,7 @@ export class DirectAcpAdapter implements SourceAdapter {
     private readonly indexes = new Map<string, SourceEventIndex>();
     // SQLite supplies the restart baseline. Keep accepted fingerprints in memory
     // so a refresh never decodes that baseline twice for an active session.
-    private readonly snapshots = new Map<string, { json: string[]; immutable: Array<object | undefined> }>();
+    private readonly snapshots = new Map<string, { json: string[]; immutable: Array<object | undefined>; deps?: DependencyCheckpoint }>();
     private readonly strippedImages = new WeakMap<object, SnapshotEntries[number]['event']>();
     private readonly reads = new Map<string, Promise<SourceEventIndex>>();
     private readonly lifetime = new AbortController();
@@ -133,7 +146,9 @@ export class DirectAcpAdapter implements SourceAdapter {
         if (!value.nativeId || !isAbsolute(value.cwd) || !Number.isFinite(value.updatedAt))
             throw new SourceError('HISTORY_UNAVAILABLE', 'The backend returned an invalid source identity.');
         const identity = { machineId: this.machineId, sourceId: this.id, engine: this.engine, nativeId: value.nativeId };
-        const session: SourceSession = { ...identity, id: sourceSessionId(identity), cwd: value.cwd, title: value.title, updatedAt: value.updatedAt,
+        const rawTitle = value.title.replace(/\s+/gu, ' ').trim() || value.title;
+        const title = rawTitle.length <= 240 ? rawTitle : rawTitle.slice(0, 240).replace(/[\uD800-\uDBFF]$/, '');
+        const session: SourceSession = { ...identity, id: sourceSessionId(identity), cwd: value.cwd, title, updatedAt: value.updatedAt,
             status: value.pendingRequests?.length ? 'waiting' : value.running ? 'running' : 'idle',
             connection: sourceOnlineConnection(this.catalogById.get(value.nativeId)),
             activeTurnId: value.running ? value.nativeId : null,
@@ -213,7 +228,8 @@ export class DirectAcpAdapter implements SourceAdapter {
             });
             if (immutableJson(entry.event)) {
                 this.strippedImages.set(entry.event, event);
-                serializedEvents.set(event, JSON.stringify(event));
+                const { seq: _seq, ...body } = event as Record<string, unknown>;
+                serializedEvents.set(event, JSON.stringify(body));
             }
             return { type: entry.type, event };
         });
@@ -226,8 +242,9 @@ export class DirectAcpAdapter implements SourceAdapter {
         this.trimIndexes();
         const store = index;
         const accepted = this.snapshots.get(nativeId);
-        const old = accepted?.json ?? store.cached<SnapshotEntries>('acp/snapshot')?.map(row => eventJson(row.event)) ?? [];
         const graphCurrent = store.cached<number>('acp/dependency-version') === 1;
+        const legacySnapshot = !accepted ? store.cached<SnapshotEntries>('acp/snapshot') : undefined;
+        const old = accepted?.json ?? (graphCurrent ? store.storedEventBodies() : legacySnapshot?.map(row => eventJson(row.event)) ?? []);
         let resetAt = 0;
         if (graphCurrent) {
             const end = Math.min(old.length, entries.length);
@@ -242,7 +259,7 @@ export class DirectAcpAdapter implements SourceAdapter {
             || session.updatedAt !== previous.updatedAt || session.status !== previous.status
             || session.activeTurnId !== previous.activeTurnId || JSON.stringify(session.agent) !== JSON.stringify(previous.agent)
             || JSON.stringify(session.pendingRequests) !== JSON.stringify(previous.pendingRequests) || session.capabilities.approve !== previous.capabilities.approve;
-        const unchanged = graphCurrent && resetAt === old.length && entries.length === old.length && !metadataChanged;
+        const unchanged = graphCurrent && resetAt === old.length && entries.length === old.length && !metadataChanged && legacySnapshot === undefined;
         // The existing projection owns DSH event conversion. Persist its accepted
         // snapshot atomically, and explicitly reset cursors on a native rewrite.
         let fingerprints = old;
@@ -254,13 +271,19 @@ export class DirectAcpAdapter implements SourceAdapter {
                 fingerprints.push(eventJson(row.event));
             }
         }
+        let nextDeps = accepted?.deps;
         if (!unchanged) store.edit(session, () => {
+            if (legacySnapshot !== undefined) store.forget('acp/snapshot');
             // Approval and title changes can publish metadata without serializing the history again.
             if (graphCurrent && resetAt === old.length && resetAt === entries.length) return;
             if (resetAt < old.length) store.removeFrom(resetAt + 1);
-            const calls = new Map<string, string>();
-            let turnStart: string | undefined, stepStart: string | undefined, stepMessage: string | undefined;
-            entries.forEach((entry, offset) => {
+            const canResumeDeps = accepted?.deps !== undefined && resetAt > 0 && resetAt === accepted.deps.length;
+            const calls = canResumeDeps ? new Map(accepted!.deps!.calls) : new Map<string, string>();
+            let turnStart = canResumeDeps ? accepted!.deps!.turnStart : undefined;
+            let stepStart = canResumeDeps ? accepted!.deps!.stepStart : undefined;
+            let stepMessage = canResumeDeps ? accepted!.deps!.stepMessage : undefined;
+            for (let offset = canResumeDeps ? resetAt : 0; offset < entries.length; offset++) {
+                const entry = entries[offset]!;
                 const key = `acp:${offset}`, { seq: _seq, ...event } = entry.event;
                 const data = event.data as Record<string, unknown>;
                 if (event.type === 'turn/start') { turnStart = undefined; stepStart = undefined; stepMessage = undefined; }
@@ -277,17 +300,26 @@ export class DirectAcpAdapter implements SourceAdapter {
                 if (event.type === 'step/start') stepStart = key;
                 if (event.type === 'assistant/message') stepMessage = key;
                 if (event.type === 'tool/call' && callId) calls.set(callId, key);
-            });
-            store.cache('acp/snapshot', entries);
+            }
+            nextDeps = { length: entries.length, calls, turnStart, stepStart, stepMessage };
             store.cache('acp/dependency-version', 1);
         });
         this.snapshots.delete(nativeId);
-        this.snapshots.set(nativeId, accepted && fingerprints === old ? accepted : {
+        this.snapshots.set(nativeId, accepted && fingerprints === old && nextDeps === accepted.deps ? accepted : {
             json: fingerprints, immutable: entries.map(row => serializedEvents.has(row.event) ? row.event : undefined),
+            ...(nextDeps ? { deps: nextDeps } : {}),
         });
         return store;
     }
-    async read(request: SourceReadRequest, signal?: AbortSignal) { return this.refresh(request.sessionId, signal, index => index.read(request)); }
+    async read(request: SourceReadRequest, signal?: AbortSignal) {
+        const nativeId = this.identity(request.sessionId);
+        const existing = this.indexes.get(nativeId);
+        if (existing && (this.watchers.get(nativeId) ?? 0) > 0 && request.epoch !== undefined && request.epoch === existing.epoch
+            && (request.before !== undefined || request.after !== undefined || request.around !== undefined)) {
+            return existing.read(request);
+        }
+        return this.refresh(request.sessionId, signal, index => index.read(request));
+    }
     async *changes(request: SourceChangesRequest, signal?: AbortSignal) {
         const lifetime = AbortSignal.any([this.lifetime.signal, ...(signal ? [signal] : [])]);
         const nativeId = this.identity(request.sessionId);

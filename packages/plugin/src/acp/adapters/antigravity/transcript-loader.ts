@@ -59,9 +59,22 @@ const transcripts = new Map<string, TranscriptEntry>()
 const pendingReads = new Map<string, Promise<HydratedSessionEvent[]>>()
 const recordTimes = new WeakMap<StepLogRecord, number>()
 
+interface DbSummaryRow {
+  conversation_id: string
+  title?: string
+  workspace_uris?: string
+  step_count?: number
+  last_modified_time?: string
+  workspaces: Set<string>
+}
+const dbSummariesCache = new Map<string, { ino: number; size: number; mtimeMs: number; rows: DbSummaryRow[] }>()
+const inFlightLineage = new Map<string, Promise<{ files: Map<string, LineageFile>; children: Map<string, { parentNativeId: string; role?: string }> }>>()
+
 export function clearTranscriptLoaderCache(): void {
   transcripts.clear()
   lineageIndexes.clear()
+  dbSummariesCache.clear()
+  inFlightLineage.clear()
 }
 
 function identity(record: StepLogRecord): string {
@@ -404,15 +417,15 @@ export async function discoverAntigravityWorkspaces(
   dbPath: string = join(homedir(), '.gemini/antigravity-cli/conversation_summaries.db'),
   baseDir: string = join(homedir(), '.gemini/antigravity-cli/brain'),
 ): Promise<string[]> {
+  let dbStat: Awaited<ReturnType<typeof fs.stat>>
   try {
-    await fs.stat(dbPath)
+    dbStat = await fs.stat(dbPath)
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
     throw new RpcError('HISTORY_UNAVAILABLE', 'The native workspace index could not be read.')
   }
 
-  const sql = "SELECT conversation_id, workspace_uris, step_count, title FROM conversation_summaries ORDER BY step_count DESC;"
-  const rows = await querySqliteJson<{ conversation_id: string; workspace_uris?: string; step_count?: number; title?: string }>(dbPath, sql)
+  const rows = [...await loadCachedDbSummaries(dbPath, dbStat)].sort((a, b) => (b.step_count ?? 0) - (a.step_count ?? 0))
   const paths = new Set<string>()
 
   for (const row of rows) {
@@ -665,6 +678,51 @@ async function applyLineage(sessions: DiscoveredSession[], children: Map<string,
   })
 }
 
+async function loadCachedDbSummaries(dbPath: string, dbStat: { ino: number; size: number; mtimeMs: number }): Promise<DbSummaryRow[]> {
+  const key = resolve(dbPath)
+  const cached = dbSummariesCache.get(key)
+  if (cached && cached.ino === dbStat.ino && cached.size === dbStat.size && cached.mtimeMs === dbStat.mtimeMs) return cached.rows
+  const raw = await querySqliteJson<Omit<DbSummaryRow, 'workspaces'>>(dbPath,
+    'SELECT conversation_id, title, workspace_uris, step_count, last_modified_time FROM conversation_summaries ORDER BY last_modified_time DESC;')
+  const rows: DbSummaryRow[] = raw.map(row => {
+    const workspaces = new Set<string>()
+    if (row?.workspace_uris) {
+      try {
+        const uris: unknown = JSON.parse(row.workspace_uris)
+        if (Array.isArray(uris)) {
+          for (const uri of uris) {
+            if (typeof uri === 'string') {
+              try { workspaces.add(resolve(fileURLToPath(uri))) } catch { /* ignore */ }
+            }
+          }
+        }
+      } catch { /* ignore */ }
+    }
+    return { ...row, workspaces }
+  })
+  dbSummariesCache.delete(key)
+  dbSummariesCache.set(key, { ino: dbStat.ino, size: dbStat.size, mtimeMs: dbStat.mtimeMs, rows })
+  if (dbSummariesCache.size > 16) dbSummariesCache.delete(dbSummariesCache.keys().next().value!)
+  return rows
+}
+
+async function coalescedScanLineage(baseDir: string, needsSummary: (id: string) => boolean) {
+  const key = resolve(baseDir)
+  const active = inFlightLineage.get(key)
+  if (active) {
+    const result = await active
+    for (const [id, file] of result.files) {
+      if (needsSummary(id) && file.summary === undefined) file.summary = await readTranscriptSummary(baseDir, id) ?? null
+    }
+    return result
+  }
+  const work = scanLineage(baseDir, needsSummary).finally(() => {
+    if (inFlightLineage.get(key) === work) inFlightLineage.delete(key)
+  })
+  inFlightLineage.set(key, work)
+  return work
+}
+
 export async function discoverAntigravitySessions(
   workspacePath: string,
   limit: number = 30,
@@ -675,20 +733,12 @@ export async function discoverAntigravitySessions(
   // Database URIs provide workspace authority. Decode them before comparing so
   // percent-encoded names, path separators, and similarly named projects stay distinct.
   try {
-    await fs.stat(dbPath)
-    interface DbSessionRow {
-      conversation_id: string
-      title?: string
-      workspace_uris?: string
-      step_count?: number
-      last_modified_time?: string
-    }
-    const rows = await querySqliteJson<DbSessionRow>(dbPath,
-      'SELECT conversation_id, title, workspace_uris, step_count, last_modified_time FROM conversation_summaries ORDER BY last_modified_time DESC;')
-    const scoped = requestedWorkspace === undefined ? rows : rows.filter(row => workspaceMatches(row.workspace_uris, requestedWorkspace))
+    const dbStat = await fs.stat(dbPath)
+    const rows = await loadCachedDbSummaries(dbPath, dbStat)
+    const scoped = requestedWorkspace === undefined ? rows : rows.filter(row => row.workspaces.has(requestedWorkspace))
     if (!scoped.length) return []
-    const untitled = new Set(scoped.filter(row => !row.title?.trim()).map(row => row.conversation_id))
-    const { files, children } = await scanLineage(baseDir, id => untitled.has(id))
+    const untitled = new Set(rows.filter(row => !row.title?.trim()).map(row => row.conversation_id))
+    const { files, children } = await coalescedScanLineage(baseDir, id => untitled.has(id))
     const summaries: DiscoveredSession[] = []
     for (const row of scoped) {
       const transcript = files.get(row.conversation_id)?.summary ?? undefined
@@ -726,17 +776,6 @@ export async function discoverAntigravitySessions(
   }
   results.sort((a, b) => b.updatedAt - a.updatedAt)
   return applyLineage(results.slice(0, limit), children, files, baseDir)
-}
-
-function workspaceMatches(rawUris: string | undefined, requestedWorkspace: string): boolean {
-  if (rawUris === undefined) return false
-  try {
-    const uris: unknown = JSON.parse(rawUris)
-    return Array.isArray(uris) && uris.some(uri => {
-      if (typeof uri !== 'string') return false
-      try { return resolve(fileURLToPath(uri)) === requestedWorkspace } catch { return false }
-    })
-  } catch { return false }
 }
 
 /** Remote conversation ids can select only a real transcript inside the AGY brain. */

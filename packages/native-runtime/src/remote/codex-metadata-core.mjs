@@ -2,7 +2,7 @@
  * Source: hapi commit 55166cf8d87814ccfb383b538a8e8c55283bed81.
  * This file runs unchanged on the native machine; no item body is read here. */
 import { DatabaseSync } from 'node:sqlite';
-import { globSync, statSync, opendirSync } from 'node:fs';
+import { globSync, readdirSync, statSync, opendirSync } from 'node:fs';
 import { readRolloutHeader, resolveRolloutPath } from './codex-rollout.mjs';
 import { basename, join } from 'node:path';
 export class NativeMetadataUnavailable extends Error {
@@ -80,6 +80,72 @@ async function sessionHeader(path, threadId, options) {
         throw new NativeMetadataUnavailable();
     return metadata;
 }
+const rolloutScanCache = new Map();
+function safeReadEntries(dir) {
+    try { return readdirSync(dir, { withFileTypes: true }); }
+    catch (error) { if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return []; throw error; }
+}
+function scanHomeRollouts(home) {
+    const files = [];
+    const pushRollout = (dir, name) => {
+        if (!name.startsWith('rollout-')) return;
+        const zst = name.endsWith('.jsonl.zst');
+        if (!zst && !name.endsWith('.jsonl')) return;
+        files.push({ logical: join(dir, zst ? name.slice(0, -4) : name), stem: zst ? name.slice(0, -10) : name.slice(0, -6) });
+    };
+    const sessionsRoot = join(home, 'sessions');
+    for (const year of safeReadEntries(sessionsRoot)) {
+        if (!year.isDirectory()) continue;
+        const yearPath = join(sessionsRoot, year.name);
+        for (const month of safeReadEntries(yearPath)) {
+            if (!month.isDirectory()) continue;
+            const monthPath = join(yearPath, month.name);
+            for (const day of safeReadEntries(monthPath)) {
+                if (!day.isDirectory()) continue;
+                const dayPath = join(monthPath, day.name);
+                for (const entry of safeReadEntries(dayPath)) {
+                    if (!entry.isDirectory()) pushRollout(dayPath, entry.name);
+                }
+            }
+        }
+    }
+    const walkArchive = (dir, depth) => {
+        if (depth > 8) return;
+        for (const entry of safeReadEntries(dir)) {
+            if (entry.isDirectory()) walkArchive(join(dir, entry.name), depth + 1);
+            else pushRollout(dir, entry.name);
+        }
+    };
+    walkArchive(join(home, 'archived_sessions'), 0);
+    return files;
+}
+function findRolloutLogicalPaths(home, id) {
+    const now = Date.now(), needle = `-${id}`;
+    let cached = rolloutScanCache.get(home);
+    if (!cached || now - cached.at > 2_500) {
+        const files = scanHomeRollouts(home);
+        if (files.length >= 32) {
+            rolloutScanCache.delete(home);
+            rolloutScanCache.set(home, cached = { at: now, files });
+            if (rolloutScanCache.size > 8) rolloutScanCache.delete(rolloutScanCache.keys().next().value);
+        } else {
+            rolloutScanCache.delete(home);
+            cached = { at: now, files };
+        }
+    }
+    const match = list => {
+        const out = new Set();
+        for (const item of list) if (item.stem.indexOf(needle, 8) >= 0) out.add(item.logical);
+        return out;
+    };
+    let result = match(cached.files);
+    if (!result.size && now > cached.at) {
+        const files = scanHomeRollouts(home);
+        if (files.length >= 32) rolloutScanCache.set(home, { at: now, files });
+        result = match(files);
+    }
+    return result;
+}
 /** Session headers define replacement cutovers and inherited fork ranges.
  * Read only these headers, never transcript lines or SQLite item bodies. */
 export async function nativeMetadataGenerations(home, threadId, options = {}) {
@@ -93,10 +159,7 @@ export async function nativeMetadataGenerations(home, threadId, options = {}) {
             throw new NativeMetadataUnavailable();
         if (ancestry.size >= 128) throw new NativeMetadataUnavailable();
         ancestry.add(id);
-        const logicalPaths = new Set([
-            ...globSync(join(home, 'sessions', '*', '*', '*', `rollout-*-${id}*.jsonl{,.zst}`)),
-            ...globSync(join(home, 'archived_sessions', '**', `rollout-*-${id}*.jsonl{,.zst}`)),
-        ].map(path => path.replace(/\.zst$/, '')));
+        const logicalPaths = findRolloutLogicalPaths(home, id);
         if (logicalPaths.size > 128) throw new NativeMetadataUnavailable();
         const headers = [];
         for (const path of [...logicalPaths].sort()) {
@@ -402,7 +465,7 @@ export async function readNativeMetadata(request) {
         const first = sources.length ? Math.min(...sources.map(source => source.ordinal)) : null;
         const last = sources.length ? Math.max(...sources.map(source => source.ordinal)) : null;
         const result = { items, turns, coordinates: index.coordinates, first, last,
-            ...(!position && !userOnly ? { turnDirectory: index.turnDirectory() } : {}), ...(position ? { positionMissing } : {}),
+            ...(!position && !userOnly && before === undefined ? { turnDirectory: index.turnDirectory() } : {}), ...(position ? { positionMissing } : {}),
             hasBefore: first !== null && (index.items(first - 1, 'desc', 1).length > 0 || index.turns(first - 1, 'desc', 1).length > 0),
             hasAfter: last !== null && (index.items(last + 1, 'asc', 1).length > 0 || index.turns(last + 1, 'asc', 1).length > 0) };
         db.query('COMMIT').get();
