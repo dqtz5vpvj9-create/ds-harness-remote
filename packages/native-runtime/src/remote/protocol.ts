@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import type { FileUploadValue } from '@deepseek-ai/dsh-client-file-upload/types'
 /** HHPI source wire, v1. Native DSH continues using its unchanged federation wire. */
 import type { CodexAccessBridge } from './codex-access-bridge.ts';
@@ -43,7 +44,31 @@ export interface SourcePage {
     /** Exclusive boundaries of body entries; dependencies never advance these. */
     before: number | null; after: number | null; hasBefore: boolean; hasAfter: boolean;
     context: number[];
+    turns?: SourceTurnSummary[] | undefined;
 }
+export const sourceTurnSummarySchema = z.strictObject({
+    turn: z.number().int().nonnegative(), anchorSeq: z.number().int().nonnegative(),
+    title: z.string(), toolCount: z.number().int().nonnegative(), time: z.number(),
+});
+export type SourceTurnSummary = z.infer<typeof sourceTurnSummarySchema>;
+const id = z.string().min(1).max(2048).refine(value => !value.includes('\0'));
+const seq = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
+const approval = z.strictObject({ id, method: z.string(), turnId: id.nullable(), itemId: id.nullable(), params: z.record(z.string(), z.unknown()) });
+export const sourceSessionSchema: z.ZodType<SourceSession> = z.strictObject({ id, sourceId: id, machineId: id, engine: z.string(), nativeId: id,
+    title: z.string(), cwd: z.string(), updatedAt: z.number().finite(), status: z.enum(['idle', 'running', 'waiting', 'offline']), activeTurnId: id.nullable(),
+    connection: z.strictObject({ state: z.enum(['online', 'offline']), observedAt: z.number().finite() }).optional(),
+    capabilities: z.strictObject({ send: z.boolean(), steer: z.boolean(), cancel: z.boolean(), approve: z.boolean(), files: z.boolean(), images: z.boolean().optional() }), pendingRequests: z.array(approval),
+    codex: z.strictObject({ model: z.string().nullable(), reasoningEffort: z.string().nullable(), parentThreadId: z.string().nullable(), agentNickname: z.string().nullable(), settings: z.record(z.string(), z.unknown()).optional() }).optional(),
+    agent: z.strictObject({ provider: id, model: z.string(), reasoningEffort: z.string().optional(), parentNativeId: z.string().optional(), agentRole: z.string().optional() }).optional(),
+    legacyOrigin: z.strictObject({ hubId: id, sessionId: id }).optional() });
+// The source normalizer uses the pinned DSH event validator. The wire additionally
+// bounds structural identity; browser code cannot submit event payloads to Host.
+export const sourceEntrySchema = z.strictObject({ type: z.literal('event'), event: z.object({ seq, type: z.string().min(1), time: z.number().finite(), data: z.unknown() }).passthrough() }) as unknown as z.ZodType<SourceEntry>;
+export const sourcePageSchema = z.strictObject({
+    session: sourceSessionSchema, epoch: id, version: seq, entries: z.array(sourceEntrySchema),
+    before: seq.nullable(), after: seq.nullable(), hasBefore: z.boolean(), hasAfter: z.boolean(),
+    context: z.array(seq), turns: z.array(sourceTurnSummarySchema).optional(),
+});
 export interface SourceChanges {
     session: SourceSession; epoch: string; base: number; version: number; reset: boolean;
     upserts: SourceEntry[]; removed: number[];

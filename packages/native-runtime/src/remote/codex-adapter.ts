@@ -42,7 +42,11 @@ interface ThreadOwner {
 }
 interface PendingApproval { request: NativeRequest; sessionId: string; acknowledged: Promise<void>; resolve(): void; submitted: boolean; recovered?: boolean; visible?: boolean }
 interface CachedPendingApproval { version: 1; daemon: string; epoch: string; id: string; request: NativeRequest; anchor: PendingCallAnchor; submitted: boolean; resolved: boolean }
-interface NativeSourceRange { first: number | null; last: number | null; hasBefore: boolean; hasAfter: boolean }
+interface NativeSourceRange {
+    first: number | null; last: number | null; hasBefore: boolean; hasAfter: boolean;
+    clippedBefore?: boolean; clippedAfter?: boolean; nativeLimit?: number;
+}
+const TURN_PAGE_NATIVE_LIMIT = 100;
 interface NativeHistoryCheckpoint {
     version: 1;
     state: 'building' | 'complete';
@@ -658,10 +662,12 @@ export class DirectCodexAdapter implements SourceAdapter {
         if (!cachedOfflineHead && (owner.dirty || owner.full || owner.rewrite) && !owner.preparing
             && (request.before === undefined || owner.full || owner.rewrite)) await this.refresh(owner, owner.full, signal);
         let range = owner.history!.index.cached<NativeSourceRange>('native-source-tail');
-        if (request.before !== undefined || request.after !== undefined || request.around !== undefined || range === undefined) {
+        if (request.before !== undefined || request.after !== undefined || request.around !== undefined || range === undefined
+            || !cachedOfflineHead && (request.limit ?? 160) === 160 && range.hasBefore && range.nativeLimit !== TURN_PAGE_NATIVE_LIMIT) {
             range = await this.readNativePage(owner, request, false, signal);
         }
-        const page = owner.history!.index.read(request, { from: range.first ?? Number.MAX_SAFE_INTEGER, through: range.last ?? 0 });
+        const page = owner.history!.index.read(request, { from: range.first ?? Number.MAX_SAFE_INTEGER, through: range.last ?? 0,
+            clippedBefore: !!range.clippedBefore, clippedAfter: !!range.clippedAfter });
         page.hasBefore ||= range.hasBefore; page.hasAfter ||= range.hasAfter;
         owner.attachments?.schedule(page.entries);
         // The selected entries and subscription version describe one snapshot.
@@ -773,11 +779,34 @@ export class DirectCodexAdapter implements SourceAdapter {
             : owner.observation.capture(() => this.rpc.currentGeneration, () => owner.history, () => index.epoch, () => index.version);
         // A terminal record alone has no readable body. Include its adjacent
         // native item even when a small event page asks for only one record.
-        const query: NativeMetadataRequest = { home: initialized.codexHome, threadId: owner.native.id, limit: Math.max(2, Math.ceil((request.limit ?? 160) / 8)), ...(userOnly ? { userOnly: true } : {}),
+        const aligned = !userOnly && (request.limit ?? 160) === 160;
+        let query: NativeMetadataRequest = { home: initialized.codexHome, threadId: owner.native.id,
+            limit: aligned ? TURN_PAGE_NATIVE_LIMIT : Math.max(2, Math.ceil((request.limit ?? 160) / 8)), ...(userOnly ? { userOnly: true } : {}),
             ...(request.before === undefined ? {} : { before: Math.floor((request.before - 1) / 8) }),
             ...(request.after === undefined ? {} : { after: Math.floor(request.after / 8) }),
             ...(request.around === undefined ? {} : { around: Math.floor(request.around / 8) }) };
-        const metadata = await this.readPageMetadata(query, signal);
+        let metadata = await this.readPageMetadata(query, signal);
+        if (aligned && query.around !== undefined && (metadata.hasAfter || !metadata.items.length && !metadata.turns.length)) {
+            // The native around selector looks backwards. Seek forward from the
+            // first item of the anchor turn, or from a centered slice of a giant
+            // turn. Both probes are metadata-only until the final range is known.
+            const anchor = query.around;
+            const positions = [...metadata.items.map(item => ({ ordinal: item.ordinal, turnId: item.turnId })),
+                ...metadata.turns.flatMap(turn => turn.endOrdinal === null ? [] : [{ ordinal: turn.endOrdinal, turnId: turn.id }])]
+                .filter(row => row.ordinal <= anchor).sort((a, b) => b.ordinal - a.ordinal);
+            const target = positions[0];
+            const first = target && metadata.items.filter(item => item.turnId === target.turnId)
+                .sort((a, b) => a.ordinal - b.ordinal)[0];
+            let start = anchor;
+            if (target?.ordinal === anchor) {
+                start = first && first.predecessorId === null ? first.ordinal
+                    : positions[Math.min(positions.length - 1, Math.floor(query.limit / 2))]!.ordinal;
+            }
+            query = { home: query.home, threadId: query.threadId, limit: query.limit, after: start };
+            const forward = await this.readPageMetadata(query, signal);
+            if (forward.coordinates !== metadata.coordinates) throw new SupersededObservation();
+            metadata = forward;
+        }
         signal.throwIfAborted();
         const latestRead = !userOnly && request.before === undefined && request.after === undefined && request.around === undefined;
         const sourceLast = Math.max(0, ...metadata.items.map(item => item.ordinal), ...metadata.turns.map(turn => turn.endOrdinal ?? turn.ordinal));
@@ -874,7 +903,9 @@ export class DirectCodexAdapter implements SourceAdapter {
         const first = metadata.first === undefined ? (positions.length ? Math.min(...positions) : null) : metadata.first;
         const last = metadata.last === undefined ? (positions.length ? Math.max(...positions) : null) : metadata.last;
         const range: NativeSourceRange = { first: first === null ? null : first * 8, last: last === null ? null : last * 8 + 7,
-            hasBefore: metadata.hasBefore, hasAfter: metadata.hasAfter };
+            hasBefore: metadata.hasBefore, hasAfter: metadata.hasAfter, nativeLimit: query.limit,
+            clippedBefore: metadata.hasBefore && !ordered.some(item => item.ordinal === first && item.predecessorId === null),
+            clippedAfter: metadata.hasAfter && !metadata.turns.some(turn => turn.endOrdinal === last) };
         return owner.observation.commit(current, () => {
         // A concurrently accepted page may already hold a later revision of
         // one selected item. Never overwrite it with a delayed native response.

@@ -62,7 +62,7 @@ async function fixture(endOnlyFirstWindow = false) {
             ...(request.position === undefined && request.before === undefined && request.after === undefined && request.around === undefined ? { limit: 1 } : {}) }) } : {}),
     });
     const sessionId = sourceSessionId({ sourceId: 'source', machineId: 'machine', engine: 'codex', nativeId: threadId });
-    return { source, sessionId, calls,
+    return { source, sessionId, calls, turn, item,
         review: () => {
             turn('outer-review', 'completed', 50, 50);
             item('outer-review', 38, 'enteredReviewMode', { review: 'Review uncommitted changes' });
@@ -134,5 +134,30 @@ test('a cold end-only Review page anchors the start to its exact first native it
         assert.equal(start?.event.seq, 38 * 8, 'a terminal-only selected page must retain the real first-item boundary');
         const page = await f.source.read({ sessionId: f.sessionId, after: 0, limit: 160 });
         assertReview(page);
+    } finally { await f.dispose(); }
+});
+
+test('sparse native pages materialize an 80-tool turn through its boundary and seek from its user anchor', async () => {
+    const f = await fixture();
+    try {
+        f.turn('long', 'completed', 40, 125);
+        f.item('long', 41, 'userMessage', { content: [{ type: 'text', text: 'Check commands' }] });
+        for (let i = 0; i < 80; i++) f.item('long', 42 + i, 'commandExecution', {
+            command: 'true', status: 'completed', aggregatedOutput: 'ok', exitCode: 0 });
+        f.item('long', 122, 'agentMessage', { text: 'Checks complete' });
+        const request = { sessionId: f.sessionId };
+        const latest = await f.source.read(request);
+        const summary = latest.turns?.find(row => row.turn === 40);
+        assert.ok(summary);
+        assert.equal(summary.anchorSeq, 41 * 8 + 1);
+        assert.equal(summary.toolCount, 80);
+        assert.equal(latest.hasBefore, false);
+        assert.match(JSON.stringify(latest.entries), /original answer/);
+        for (const page of [latest, await f.source.read({ ...request, before: latest.after! + 1 }),
+            await f.source.read({ ...request, around: summary.anchorSeq }), await f.source.read({ ...request, after: 37 * 8 + 7 })]) {
+            assert.equal(page.entries.filter(row => row.event.type === 'tool/call').length, 80);
+            assert.ok(page.entries.some(row => row.event.seq === summary.anchorSeq));
+            assert.match(JSON.stringify(page.entries), /Checks complete/);
+        }
     } finally { await f.dispose(); }
 });

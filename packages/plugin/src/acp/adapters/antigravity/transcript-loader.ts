@@ -238,7 +238,7 @@ async function loadCachedTranscript(path: string, baseDir: string, conversationI
     const record = records[index]!
     const restored = entry.fullByIdentity.get(identity(record))
     if (!restored && index > 0 && entry.fullByIdentity.size > 0
-      && records.slice(index + 1).every(next => next.type === 'GENERIC')) {
+      && (index >= records.length - 8 || records.slice(index + 1).every(next => next.type === 'GENERIC'))) {
       trailingUnflushedTruncated = true
       continue
     }
