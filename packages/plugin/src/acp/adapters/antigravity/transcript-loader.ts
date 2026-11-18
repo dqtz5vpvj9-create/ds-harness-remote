@@ -161,6 +161,29 @@ export async function loadTranscriptEvents(
   } finally { if (pendingReads.get(path) === pending) pendingReads.delete(path) }
 }
 
+function decodeCompactToolCallArgs(record: StepLogRecord): StepLogRecord {
+  if (!Array.isArray(record.tool_calls) || record.tool_calls.length === 0) return record
+  const truncated = record.truncated_fields?.includes('tool_calls')
+  const calls = record.tool_calls.map(call => {
+    if (!call?.args || typeof call.args !== 'object' || Array.isArray(call.args)) return call
+    const entries = Object.entries(call.args)
+    if (!entries.length || !entries.every(([, v]) => typeof v === 'string')
+      || !entries.some(([, v]) => /^["{[]/.test(v as string))) return call
+
+    const decoded: [string, unknown][] = []
+    for (const [key, value] of entries) {
+      let arg = value
+      if (!truncated || /^(?:["{[]|-?\d|true$|false$|null$)/.test(value as string)) {
+        try { arg = JSON.parse(value as string) }
+        catch { if (!truncated) return call }
+      }
+      decoded.push([key, arg])
+    }
+    return { ...call, args: Object.fromEntries(decoded) }
+  })
+  return { ...record, tool_calls: calls }
+}
+
 async function loadCachedTranscript(path: string, baseDir: string, conversationId: string, sessionId: string) {
   const stat = await fs.stat(path)
   checkSize(stat.size)
@@ -180,7 +203,7 @@ async function loadCachedTranscript(path: string, baseDir: string, conversationI
     }
     for (const record of delta.records) {
       if (record.truncated_fields?.length) entry.truncatedIndices.push(entry.rawRecords.length)
-      entry.rawRecords.push(record)
+      entry.rawRecords.push(decodeCompactToolCallArgs(record))
     }
     entry.compact = delta.cursor
     entry.dirty = true
@@ -214,7 +237,8 @@ async function loadCachedTranscript(path: string, baseDir: string, conversationI
   for (const index of entry.truncatedIndices) {
     const record = records[index]!
     const restored = entry.fullByIdentity.get(identity(record))
-    if (!restored && index === records.length - 1 && index > 0 && entry.fullByIdentity.size > 0) {
+    if (!restored && index > 0 && entry.fullByIdentity.size > 0
+      && records.slice(index + 1).every(next => next.type === 'GENERIC')) {
       trailingUnflushedTruncated = true
       continue
     }
@@ -569,6 +593,18 @@ interface LineageFile {
 
 const lineageIndexes = new Map<string, Map<string, LineageFile>>()
 
+function decodeCompactString(value: unknown): string {
+  if (typeof value !== 'string') return ''
+  const trimmed = value.trim()
+  if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    try {
+      const parsed = JSON.parse(trimmed)
+      if (typeof parsed === 'string') return parsed.trim()
+    } catch { /* Keep the original text if the quoted value is incomplete. */ }
+  }
+  return trimmed
+}
+
 function subagentLinks(bytes: Buffer): SubagentLink[] {
   if (!bytes.includes('invoke_subagent')) return []
   const links: SubagentLink[] = []
@@ -588,8 +624,8 @@ function subagentLinks(bytes: Buffer): SubagentLink[] {
       if (call?.name !== 'invoke_subagent' || typeof record.content !== 'string') continue
       const childId = /"conversationId"\s*:\s*"([a-zA-Z0-9_-]{1,256})"/.exec(record.content)?.[1]
       if (!childId) continue
-      const role = typeof call.args?.Role === 'string' ? call.args.Role.trim() : ''
-      const typeName = typeof call.args?.TypeName === 'string' ? call.args.TypeName.trim() : ''
+      const role = decodeCompactString(call.args?.Role)
+      const typeName = decodeCompactString(call.args?.TypeName)
       links.push({ childId, ...(role && { role }), ...(typeName && { typeName }) })
     }
   }

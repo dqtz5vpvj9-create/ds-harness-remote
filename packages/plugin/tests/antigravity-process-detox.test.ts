@@ -24,6 +24,10 @@ it('selects SSH token storage for Linux headless launches and existing file toke
   const headless = { HOME: directory }
   if (process.platform === 'linux') expect(antigravitySpawnEnv(headless).SSH_CONNECTION).toBe('127.0.0.1 0 127.0.0.1 22')
   else expect(antigravitySpawnEnv(headless)).toBe(headless)
+  if (process.platform === 'linux') {
+    const service = { HOME: directory, DISPLAY: ':10.0', INVOCATION_ID: 'systemd-unit-1' }
+    expect(antigravitySpawnEnv(service).SSH_CONNECTION).toBe('127.0.0.1 0 127.0.0.1 22')
+  }
   const tokenDir = join(directory, '.gemini/antigravity-cli')
   await mkdir(tokenDir, { recursive: true })
   await writeFile(join(tokenDir, 'antigravity-oauth-token'), '')

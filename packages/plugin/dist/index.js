@@ -95335,7 +95335,7 @@ var AntigravityAcpError = class extends Error {
 };
 function antigravitySpawnEnv(baseEnv = process.env, homeDir = homedir5()) {
   if (process.platform === "linux" && !baseEnv.SSH_CONNECTION && !baseEnv.SSH_CLIENT && !baseEnv.SSH_TTY) {
-    if (!baseEnv.DISPLAY && !baseEnv.WAYLAND_DISPLAY || existsSync3(join11(baseEnv.HOME || homeDir, ".gemini/antigravity-cli/antigravity-oauth-token"))) {
+    if (!baseEnv.DISPLAY && !baseEnv.WAYLAND_DISPLAY || Boolean(baseEnv.INVOCATION_ID || baseEnv.JOURNAL_STREAM) || existsSync3(join11(baseEnv.HOME || homeDir, ".gemini/antigravity-cli/antigravity-oauth-token"))) {
       return { ...baseEnv, SSH_CONNECTION: "127.0.0.1 0 127.0.0.1 22" };
     }
   }
@@ -96772,6 +96772,29 @@ async function loadTranscriptEvents(conversationId, sessionId, baseDir = join12(
     if (pendingReads.get(path) === pending) pendingReads.delete(path);
   }
 }
+function decodeCompactToolCallArgs(record11) {
+  if (!Array.isArray(record11.tool_calls) || record11.tool_calls.length === 0) return record11;
+  const truncated = record11.truncated_fields?.includes("tool_calls");
+  const calls = record11.tool_calls.map((call) => {
+    if (!call?.args || typeof call.args !== "object" || Array.isArray(call.args)) return call;
+    const entries = Object.entries(call.args);
+    if (!entries.length || !entries.every(([, v]) => typeof v === "string") || !entries.some(([, v]) => /^["{[]/.test(v))) return call;
+    const decoded = [];
+    for (const [key, value] of entries) {
+      let arg = value;
+      if (!truncated || /^(?:["{[]|-?\d|true$|false$|null$)/.test(value)) {
+        try {
+          arg = JSON.parse(value);
+        } catch {
+          if (!truncated) return call;
+        }
+      }
+      decoded.push([key, arg]);
+    }
+    return { ...call, args: Object.fromEntries(decoded) };
+  });
+  return { ...record11, tool_calls: calls };
+}
 async function loadCachedTranscript(path, baseDir, conversationId, sessionId) {
   const stat12 = await fs3.stat(path);
   checkSize(stat12.size);
@@ -96790,7 +96813,7 @@ async function loadCachedTranscript(path, baseDir, conversationId, sessionId) {
     }
     for (const record11 of delta.records) {
       if (record11.truncated_fields?.length) entry.truncatedIndices.push(entry.rawRecords.length);
-      entry.rawRecords.push(record11);
+      entry.rawRecords.push(decodeCompactToolCallArgs(record11));
     }
     entry.compact = delta.cursor;
     entry.dirty = true;
@@ -96824,7 +96847,7 @@ async function loadCachedTranscript(path, baseDir, conversationId, sessionId) {
   for (const index of entry.truncatedIndices) {
     const record11 = records[index];
     const restored = entry.fullByIdentity.get(identity3(record11));
-    if (!restored && index === records.length - 1 && index > 0 && entry.fullByIdentity.size > 0) {
+    if (!restored && index > 0 && entry.fullByIdentity.size > 0 && records.slice(index + 1).every((next) => next.type === "GENERIC")) {
       trailingUnflushedTruncated = true;
       continue;
     }
@@ -97135,6 +97158,18 @@ function parseSummary(firstLine, conversationId, mtimeMs) {
   return { conversationId, title, createdAt: record11.created_at ? new Date(record11.created_at).getTime() : mtimeMs, updatedAt: mtimeMs };
 }
 var lineageIndexes = /* @__PURE__ */ new Map();
+function decodeCompactString(value) {
+  if (typeof value !== "string") return "";
+  const trimmed = value.trim();
+  if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (typeof parsed === "string") return parsed.trim();
+    } catch {
+    }
+  }
+  return trimmed;
+}
 function subagentLinks(bytes) {
   if (!bytes.includes("invoke_subagent")) return [];
   const links = [];
@@ -97158,8 +97193,8 @@ function subagentLinks(bytes) {
       if (call?.name !== "invoke_subagent" || typeof record11.content !== "string") continue;
       const childId = /"conversationId"\s*:\s*"([a-zA-Z0-9_-]{1,256})"/.exec(record11.content)?.[1];
       if (!childId) continue;
-      const role2 = typeof call.args?.Role === "string" ? call.args.Role.trim() : "";
-      const typeName = typeof call.args?.TypeName === "string" ? call.args.TypeName.trim() : "";
+      const role2 = decodeCompactString(call.args?.Role);
+      const typeName = decodeCompactString(call.args?.TypeName);
       links.push({ childId, ...role2 && { role: role2 }, ...typeName && { typeName } });
     }
   }

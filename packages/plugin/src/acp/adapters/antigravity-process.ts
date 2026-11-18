@@ -35,6 +35,7 @@ export class AntigravityAcpError extends Error {
 export function antigravitySpawnEnv(baseEnv: NodeJS.ProcessEnv = process.env, homeDir: string = homedir()): NodeJS.ProcessEnv {
   if (process.platform === 'linux' && !baseEnv.SSH_CONNECTION && !baseEnv.SSH_CLIENT && !baseEnv.SSH_TTY) {
     if ((!baseEnv.DISPLAY && !baseEnv.WAYLAND_DISPLAY)
+      || Boolean(baseEnv.INVOCATION_ID || baseEnv.JOURNAL_STREAM)
       || existsSync(join(baseEnv.HOME || homeDir, '.gemini/antigravity-cli/antigravity-oauth-token'))) {
       return { ...baseEnv, SSH_CONNECTION: '127.0.0.1 0 127.0.0.1 22' }
     }

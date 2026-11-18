@@ -126,6 +126,27 @@ describe('TranscriptLoader', () => {
     )
   }, 15000)
 
+  it('decodes compact tool arguments in assistant messages and tool events', async () => {
+    const path = '/home/user/.gemini/antigravity-cli/brain/conv/walkthrough.md'
+    const metadata = { RequestFeedback: false, Summary: 'Summary text', UserFacing: true }
+    await writeTranscript('compact-tools', [{
+      type: 'PLANNER_RESPONSE', step_index: 1, created_at: createdAt,
+      tool_calls: [
+        { name: 'edit_file', args: { Path: JSON.stringify(path), ArtifactMetadata: JSON.stringify(metadata) } },
+        { name: 'run_command', args: { toolSummary: '"Run checks"', WaitMsBeforeAsync: '5000' } },
+      ],
+    }])
+    const events = await loadTranscriptEvents('compact-tools', 'remote', base)
+    const expected = [
+      { name: 'edit_file', arguments: JSON.stringify({ Path: path, ArtifactMetadata: metadata }) },
+      { name: 'run_command', arguments: JSON.stringify({ toolSummary: 'Run checks', WaitMsBeforeAsync: 5000 }) },
+    ]
+    expect(events.filter(e => e.event.type === 'tool/call').map(e => e.event.data)).toMatchObject(expected)
+    expect(events.find(e => e.event.type === 'assistant/message')?.event.data).toMatchObject({
+      message: { content: expected.map(call => ({ type: 'tool-call', ...call })) },
+    })
+  })
+
   it('preserves every native planner response instead of overwriting one reader step', async () => {
     await writeTranscript('many-steps', [
       { type: 'USER_INPUT', step_index: 1, created_at: createdAt, content: 'Inspect then explain' },
@@ -549,7 +570,11 @@ it('discovers child roles from ordered tool returns, including parents outside t
   const spawn = (Role: string) => ({ name: 'invoke_subagent', args: { Prompt: 'audit', Role, TypeName: 'reviewer' } })
   const created = (id: string) => ({ type: 'GENERIC', content: 'Created the following subagent:\n{ "conversationId":  "' + id + '" }' })
   const path = await writeTranscript('parent-chat', [
-    { type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'other' }, spawn(role), spawn('Named child')] },
+    { type: 'PLANNER_RESPONSE', truncated_fields: ['tool_calls'], tool_calls: [
+      { name: 'other' },
+      { name: 'invoke_subagent', args: { Role: JSON.stringify(role), TypeName: '"research"', Prompt: '"Audit the frontend...' } },
+      spawn('Named child'),
+    ] },
     created('unrelated-chat'), { type: 'CHECKPOINT' }, created('child-chat'), created('named-chat'),
     { type: 'PLANNER_RESPONSE', tool_calls: [spawn('Interrupted')] }, { type: 'USER_INPUT' }, created('unrelated-chat'),
   ])
