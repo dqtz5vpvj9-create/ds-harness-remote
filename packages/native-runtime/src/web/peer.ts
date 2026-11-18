@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { randomUUID } from 'node:crypto';
-import { MAX_FRAME_BYTES, parseFrame, type DataLane, type FederationFrame } from './protocol.ts';
+import { MAX_FRAME_BYTES, encodeDataFrame, parseDataFrame, parseFrame, type DataLane, type FederationFrame } from './protocol.ts';
 import type { WebTransport } from './source.ts';
 
 /** Fragment the opaque Web frames below the encrypted Remote message limit.
@@ -21,9 +21,7 @@ export class WebPeer implements WebTransport {
     constructor(private readonly receive: (frame: FederationFrame) => Promise<void> | void, private readonly ended: () => void) {}
     get isOpen(): boolean { return !this.closed; }
 
-    async send(frame: FederationFrame): Promise<void> {
-        if (this.closed) throw new Error('Web connection closed');
-        const bytes = Buffer.from(JSON.stringify(frame));
+    private enqueueBytes(bytes: Buffer): void {
         if (bytes.length > MAX_FRAME_BYTES || this.outputBytes + bytes.length > MAX_FRAME_BYTES) {
             this.close(); throw new Error('Web transport buffer limit exceeded');
         }
@@ -34,6 +32,11 @@ export class WebPeer implements WebTransport {
         }
     }
 
+    async send(frame: FederationFrame): Promise<void> {
+        if (this.closed) throw new Error('Web connection closed');
+        this.enqueueBytes(frame.type === 'data' ? encodeDataFrame(frame) : Buffer.from(JSON.stringify(frame)));
+    }
+
     async sendData(id: string, lane: DataLane, data: Buffer, binary?: boolean): Promise<void> {
         const ticket = randomUUID();
         let resolve!: () => void, reject!: (error: Error) => void;
@@ -42,7 +45,7 @@ export class WebPeer implements WebTransport {
         timer.unref();
         this.pending.set(ticket, { resolve, reject, timer });
         try {
-            await Promise.all([acknowledged, this.send({ type: 'data', id, lane, data: data.toString('base64'), ticket,
+            await Promise.all([acknowledged, this.send({ type: 'data', id, lane, data, ticket,
                 ...(binary === undefined ? {} : { binary }) })]);
         } finally { clearTimeout(timer); this.pending.delete(ticket); }
     }
@@ -88,11 +91,12 @@ export class WebPeer implements WebTransport {
         if (this.inputBytes > MAX_FRAME_BYTES) { this.close(); throw new Error('Web frame exceeds its limit'); }
         if (bytes.length) this.input.push(bytes);
         if (!packet.final) return;
-        const text = Buffer.concat(this.input).toString('utf8');
+        const assembled = Buffer.concat(this.input);
         this.input = []; this.inputBytes = 0;
-        if (!text) return;
+        if (!assembled.length) return;
         let frame: FederationFrame;
-        try { frame = parseFrame(text); } catch (error) { this.close(); throw error; }
+        try { frame = (assembled[0]! & 0x80) !== 0 ? parseDataFrame(assembled) : parseFrame(assembled.toString('utf8')); }
+        catch (error) { this.close(); throw error; }
         if (frame.type === 'ack') {
             const pending = this.pending.get(frame.ticket);
             if (pending) { clearTimeout(pending.timer); this.pending.delete(frame.ticket); pending.resolve(); }

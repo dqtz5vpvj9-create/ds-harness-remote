@@ -7,10 +7,11 @@ export const MAX_CHANNELS = 128;
 
 export type WireHeaders = Array<[string, string]>;
 export type DataLane = 'request' | 'response' | 'socket';
+const DATA_LANES: readonly DataLane[] = ['request', 'response', 'socket'];
 export type FederationFrame =
     | { type: 'http-open'; id: string; method: string; path: string; headers: WireHeaders }
     | { type: 'http-head'; id: string; status: number; headers: WireHeaders }
-    | { type: 'data'; id: string; lane: DataLane; data: string; ticket: string; binary?: boolean }
+    | { type: 'data'; id: string; lane: DataLane; data: Buffer; ticket: string; binary?: boolean }
     | { type: 'ack'; ticket: string }
     | { type: 'http-end'; id: string; lane: 'request' | 'response' }
     | { type: 'http-cancel'; id: string }
@@ -25,6 +26,36 @@ export function validIdentifier(value: unknown): value is string {
 
 export function validMachineId(value: unknown): value is string {
     return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(value);
+}
+
+/** Binary envelope: [0x80 | lane(0..2) | (binary?4:0) | (hasBinary?8:0), idLen, ticketLen, idUtf8, ticketUtf8, rawBytes] */
+export function encodeDataFrame(frame: Extract<FederationFrame, { type: 'data' }>): Buffer {
+    if (!validIdentifier(frame.id) || !validIdentifier(frame.ticket)) throw new Error('Invalid federation data identifier');
+    const laneIndex = DATA_LANES.indexOf(frame.lane);
+    if (laneIndex < 0 || frame.data.byteLength > MAX_SOCKET_BYTES) throw new Error('Invalid federation data frame');
+    const idBytes = Buffer.from(frame.id, 'utf8'), ticketBytes = Buffer.from(frame.ticket, 'utf8');
+    const flags = 0x80 | laneIndex | (frame.binary === true ? 4 : 0) | (frame.binary !== undefined ? 8 : 0);
+    const header = Buffer.allocUnsafe(3 + idBytes.length + ticketBytes.length);
+    header[0] = flags;
+    header[1] = idBytes.length;
+    header[2] = ticketBytes.length;
+    idBytes.copy(header, 3);
+    ticketBytes.copy(header, 3 + idBytes.length);
+    return Buffer.concat([header, frame.data], header.length + frame.data.byteLength);
+}
+
+export function parseDataFrame(raw: Buffer): Extract<FederationFrame, { type: 'data' }> {
+    if (raw.byteLength < 5 || raw.byteLength > MAX_FRAME_BYTES || (raw[0]! & 0xf0) !== 0x80) throw new Error('Invalid binary federation frame');
+    const lane = DATA_LANES[raw[0]! & 0x03];
+    const idLen = raw[1]!, ticketLen = raw[2]!;
+    const payloadOffset = 3 + idLen + ticketLen;
+    if (!lane || idLen < 1 || ticketLen < 1 || raw.byteLength < payloadOffset) throw new Error('Invalid binary federation frame');
+    const id = raw.toString('utf8', 3, 3 + idLen);
+    const ticket = raw.toString('utf8', 3 + idLen, payloadOffset);
+    const data = raw.subarray(payloadOffset);
+    if (!validIdentifier(id) || !validIdentifier(ticket) || data.byteLength > MAX_SOCKET_BYTES) throw new Error('Invalid binary federation frame');
+    const hasBinary = (raw[0]! & 8) !== 0;
+    return { type: 'data', id, lane, ticket, data, ...(hasBinary ? { binary: (raw[0]! & 4) !== 0 } : {}) };
 }
 
 /** All targets stay under the already authenticated local DSH listener. */
@@ -55,10 +86,6 @@ export function parseFrame(raw: string): FederationFrame {
             && headers(frame.headers); if (valid) validateUpstreamPath(frame.path); break;
         case 'http-head': valid = validIdentifier(frame.id) && Number.isInteger(frame.status) && Number(frame.status) >= 100
             && Number(frame.status) <= 599 && headers(frame.headers); break;
-        case 'data': valid = validIdentifier(frame.id) && validIdentifier(frame.ticket) && ['request', 'response', 'socket'].includes(String(frame.lane))
-            && typeof frame.data === 'string' && frame.data.length <= Math.ceil(MAX_SOCKET_BYTES / 3) * 4
-            && frame.data.length % 4 === 0 && /^[A-Za-z0-9+/]*={0,2}$/.test(frame.data)
-            && (frame.binary === undefined || typeof frame.binary === 'boolean'); break;
         case 'http-end': valid = validIdentifier(frame.id) && (frame.lane === 'request' || frame.lane === 'response'); break;
         case 'http-cancel': valid = validIdentifier(frame.id); break;
         case 'http-error': valid = validIdentifier(frame.id) && ['upstream-unavailable', 'request-rejected', 'limit-exceeded'].includes(String(frame.code)); break;

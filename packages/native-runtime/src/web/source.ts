@@ -61,7 +61,7 @@ export class WebSource {
             if (!state || state.abort.signal.aborted) return;
             try {
                 const request = await state.opening;
-                if (!state.abort.signal.aborted) await new Promise<void>((resolve, reject) => request.write(Buffer.from(frame.data, 'base64'), (error) => error ? reject(error) : resolve()));
+                if (!state.abort.signal.aborted) await new Promise<void>((resolve, reject) => request.write(frame.data, (error) => error ? reject(error) : resolve()));
             } catch { /* The opener owns the HTTP failure frame; late request bytes are discarded. */ }
         } else if (frame.type === 'http-end' && frame.lane === 'request') {
             const state = this.requests.get(frame.id);
@@ -85,7 +85,7 @@ export class WebSource {
             });
         } else if (frame.type === 'data' && frame.lane === 'socket') {
             const socket = this.sockets.get(frame.id)?.socket;
-            if (socket?.readyState === WebSocket.OPEN) await new Promise<void>((resolve, reject) => socket.send(Buffer.from(frame.data, 'base64'), { binary: frame.binary === true }, (error) => error ? reject(error) : resolve()));
+            if (socket?.readyState === WebSocket.OPEN) await new Promise<void>((resolve, reject) => socket.send(frame.data, { binary: frame.binary === true }, (error) => error ? reject(error) : resolve()));
         } else if (frame.type === 'ws-close') {
             const state = this.sockets.get(frame.id);
             this.sockets.delete(frame.id);

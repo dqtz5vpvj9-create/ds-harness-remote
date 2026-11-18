@@ -56,14 +56,14 @@ test('full Web carrier preserves large uploads, streaming bytes and binary WebSo
         for (let at = 0; at < body.length; at += CHUNK_BYTES) await peer.sendData('upload', 'request', body.subarray(at, at + CHUNK_BYTES));
         await peer.send({ type: 'http-end', id: 'upload', lane: 'request' });
         await finished;
-        const result = Buffer.concat(received.filter(f => f.type === 'data' && f.lane === 'response').map(f => Buffer.from((f as Extract<FederationFrame, { type: 'data' }>).data, 'base64')));
+        const result = Buffer.concat(received.filter(f => f.type === 'data' && f.lane === 'response').map(f => (f as Extract<FederationFrame, { type: 'data' }>).data));
         assert.equal(hash(result), hash(body)); assert.equal(accepted, 1); assert.ok(writes > 1);
         await peer.send({ type: 'ws-open', id: 'socket', path: '/api/remote.mux', protocols: [] });
         await ready;
         const binary = Buffer.alloc(5 * 1024 * 1024 + 1, 73);
         await peer.sendData('socket', 'socket', binary, true); await echo;
         const returned = received.find(f => f.type === 'data' && f.lane === 'socket') as Extract<FederationFrame, { type: 'data' }>;
-        assert.equal(returned.binary, true); assert.equal(hash(Buffer.from(returned.data, 'base64')), hash(binary));
+        assert.equal(returned.binary, true); assert.equal(hash(returned.data), hash(binary));
         assert.ok(maxPacket <= Math.ceil(CHUNK_BYTES / 3) * 4);
         lifetime.abort();
         assert.equal(peer.isOpen, false);

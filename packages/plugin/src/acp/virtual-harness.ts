@@ -196,7 +196,17 @@ export class AcpVirtualHarness implements RemoteTypertGatewayTarget {
     const pending = [...workspaces.values()]
     let next = 0
     await Promise.all(Array.from({ length: Math.min(4, pending.length) }, async () => {
-      while (next < pending.length) await this.discoverAndAttachSessions(pending[next++]!, 10000)
+      while (next < pending.length) {
+        const workspace = pending[next++]!
+        try {
+          await this.discoverAndAttachSessions(workspace, 10000)
+        } catch (error) {
+          if ((error as { code?: string })?.code !== 'HISTORY_INCOMPLETE') throw error
+          await new Promise(resolve => setTimeout(resolve, 40))
+          try { await this.discoverAndAttachSessions(workspace, 10000) }
+          catch (retryError) { if ((retryError as { code?: string })?.code !== 'HISTORY_INCOMPLETE') throw retryError }
+        }
+      }
     }))
     return [...this.sessions.values()].map(session => this.describeSession(session))
   }

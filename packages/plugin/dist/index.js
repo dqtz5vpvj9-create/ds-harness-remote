@@ -71024,7 +71024,20 @@ var AcpVirtualHarness = class _AcpVirtualHarness {
     const pending2 = [...workspaces.values()];
     let next = 0;
     await Promise.all(Array.from({ length: Math.min(4, pending2.length) }, async () => {
-      while (next < pending2.length) await this.discoverAndAttachSessions(pending2[next++], 1e4);
+      while (next < pending2.length) {
+        const workspace2 = pending2[next++];
+        try {
+          await this.discoverAndAttachSessions(workspace2, 1e4);
+        } catch (error62) {
+          if (error62?.code !== "HISTORY_INCOMPLETE") throw error62;
+          await new Promise((resolve11) => setTimeout(resolve11, 40));
+          try {
+            await this.discoverAndAttachSessions(workspace2, 1e4);
+          } catch (retryError) {
+            if (retryError?.code !== "HISTORY_INCOMPLETE") throw retryError;
+          }
+        }
+      }
     }));
     return [...this.sessions.values()].map((session2) => this.describeSession(session2));
   }

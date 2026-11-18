@@ -9,6 +9,7 @@ import type { FileUploadValue } from '@deepseek-ai/dsh-client-file-upload/types'
 import { storedCodexUpload, registerStoredCodexUpload } from './codex-uploads.ts';
 import { setTimeout as delay } from 'node:timers/promises';
 import { sourceResumeContext, type SourceResumeContext } from '../workspace/source-navigation-api.ts';
+import { sourceOnlineConnection } from '../shared/source-connectivity.ts';
 import { SourceEventIndex, type EventInput } from './event-index.ts';
 import { OperationLedger, CreationLedger, ReceiptLedger } from './operation-ledger.ts';
 import { SourceError, waitFor } from './errors.ts';
@@ -133,7 +134,9 @@ export class DirectAcpAdapter implements SourceAdapter {
             throw new SourceError('HISTORY_UNAVAILABLE', 'The backend returned an invalid source identity.');
         const identity = { machineId: this.machineId, sourceId: this.id, engine: this.engine, nativeId: value.nativeId };
         const session: SourceSession = { ...identity, id: sourceSessionId(identity), cwd: value.cwd, title: value.title, updatedAt: value.updatedAt,
-            status: value.pendingRequests?.length ? 'waiting' : value.running ? 'running' : 'idle', activeTurnId: value.running ? value.nativeId : null,
+            status: value.pendingRequests?.length ? 'waiting' : value.running ? 'running' : 'idle',
+            connection: sourceOnlineConnection(this.catalogById.get(value.nativeId)),
+            activeTurnId: value.running ? value.nativeId : null,
             capabilities: { send: true, steer: false, cancel: true, approve: Boolean(this.port().approve), files: this.files, images: this.engine === 'antigravity' },
             pendingRequests: value.pendingRequests ?? [], agent: value.parentNativeId || value.agentRole ? {
                 ...(value.selection ?? { provider: this.engine, model: '' }),
@@ -309,7 +312,7 @@ export class DirectAcpAdapter implements SourceAdapter {
                     while (!combined.aborted) {
                         // A notification during refresh stays latched for the next wait.
                         const tick = AbortSignal.any([combined, wake.signal]);
-                        try { await delay(watcher ? 15_000 : 750, undefined, { signal: tick }); }
+                        try { await delay(transientFailures > 0 ? 120 : watcher ? 15_000 : 750, undefined, { signal: tick }); }
                         catch (error) { if (!tick.aborted) throw error; }
                         if (combined.aborted) break;
                         wake = new AbortController();
@@ -319,7 +322,7 @@ export class DirectAcpAdapter implements SourceAdapter {
                             transientFailures = 0;
                         } catch (error) {
                             if (combined.aborted) break;
-                            if (++transientFailures >= 6) throw error;
+                            if (++transientFailures >= 12) throw error;
                         }
                     }
                 } catch (error) { if (!combined.aborted) { failure = error; polling.abort(error); } }
