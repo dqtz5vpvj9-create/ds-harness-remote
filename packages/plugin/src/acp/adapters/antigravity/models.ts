@@ -49,6 +49,26 @@ export async function readAgyModels(binary: string): Promise<AgyCatalog> {
   } catch { throw new Error('The installed AGY model catalog is unavailable. Retry after checking the Host CLI.') }
 }
 
+export function resolveAgyDisplayModel(catalog: AgyCatalog | undefined, rawLabelOrId: string | undefined): AgySelection | undefined {
+  const label = rawLabelOrId?.trim()
+  if (!label || label.toLowerCase() === 'host-settings') return undefined
+  const lower = label.toLowerCase()
+  for (const model of catalog?.groups[0]?.models ?? []) {
+    const efforts = model.reasoning?.efforts.map(item => item.id) ?? []
+    const effort = efforts.find(id => catalog?.variants.get(model.id + '/' + id)?.toLowerCase() === lower
+      || (model.name + ' (' + id + ')').toLowerCase() === lower)
+    if (effort || model.id.toLowerCase() === lower || model.name.toLowerCase() === lower
+      || catalog?.variants.get(model.id + '/')?.toLowerCase() === lower) {
+      const reasoningEffort = effort ?? model.reasoning?.defaultEffort
+      return { provider: 'antigravity', model: model.id, ...(reasoningEffort && { reasoningEffort }) }
+    }
+  }
+  if (catalog || /^\d+$/.test(label)) return undefined
+  const variant = label.match(/^(.+?)(?:\s+\((low|medium|high|xhigh|max|thinking)\)|-(low|medium|high|xhigh|max|thinking))$/i)
+  return { provider: 'antigravity', model: variant?.[1] ?? label,
+    ...(variant && { reasoningEffort: (variant[2] ?? variant[3])!.toLowerCase() }) }
+}
+
 export function agySelectionArgs(catalog: AgyCatalog, modelId: string, effort?: string): { selection: AgySelection; args: string[] } {
   const model = catalog.groups[0]!.models.find(item => item.id === modelId)
   const chosenEffort = effort ?? model?.reasoning?.defaultEffort

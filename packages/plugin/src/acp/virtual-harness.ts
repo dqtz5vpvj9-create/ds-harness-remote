@@ -61,11 +61,12 @@ export class AcpVirtualHarness implements RemoteTypertGatewayTarget {
   private readonly controlStreams = new Set<AsyncValueQueue>()
   private readonly eventStreams = new Map<string, AsyncValueQueue>()
   private readonly follows = new Set<FollowState>()
-  private readonly pendingApprovals = new Map<string, PendingApproval>()
+  private readonly pendingApprovals = new Map<string, PendingApproval & { params?: JsonRecord }>()
   private readonly pendingHistory = new Map<string, Promise<void>>()
   private selectedWorkspaceId?: string
   private lastOpenedSessionId?: string
   private readonly openedWorkspaceSessions = new Map<string, string>()
+  private readonly agySelectionOrigin = new Map<string, 'catalog' | 'explicit'>()
   private readonly selectedModels = new Map<string, AcpModelSelection>()
   private readonly modelDefaults = new Map<string, { defaultModel: string; defaultEffort?: string }>()
   private readonly selectedPermissions = new Map<string, AcpPermissionPreset>()
@@ -90,7 +91,15 @@ export class AcpVirtualHarness implements RemoteTypertGatewayTarget {
     private readonly historyCache: AcpSessionHistoryCache = new AcpSessionHistoryCache(),
   ) {
     const owner = this
-    this.live = new AcpLiveProjection({
+    // Keep the native permission payload alongside the handle owned by the live projection.
+    class SourceLiveProjection extends AcpLiveProjection {
+      override acceptApproval(follow: FollowState, params: JsonRecord, method: string): void {
+        super.acceptApproval(follow, params, method)
+        const pending = owner.pendingApprovals.get(String(params.requestHandle))
+        if (pending?.sessionId === follow.sessionId && method === 'session/request_permission') pending.params = params
+      }
+    }
+    this.live = new SourceLiveProjection({
       ensureSessionRegistered: (...args) => owner.ensureSessionRegistered(...args),
       get sessions() { return owner.sessions },
       hydrateSession: (...args) => owner.hydrateSession(...args),
@@ -189,18 +198,34 @@ export class AcpVirtualHarness implements RemoteTypertGatewayTarget {
     await Promise.all(Array.from({ length: Math.min(4, pending.length) }, async () => {
       while (next < pending.length) await this.discoverAndAttachSessions(pending[next++]!, 10000)
     }))
-    return [...this.sessions.values()].map(session => this.sourceMetadata(session))
+    return [...this.sessions.values()].map(session => this.describeSession(session))
   }
 
-  private sourceMetadata(session: AcpSessionState) {
+  private describeSession(session: AcpSessionState) {
     const selected = this.selectedModels.get(session.sessionId)
     const label = this.backendLabel()
     const title = session.title && session.title !== label ? session.title : session.agentRole || label
-    return { nativeId: session.acpSessionId, cwd: session.cwd, title,
+    const pendingRequests = [...this.pendingApprovals.values()].flatMap(approval => approval.sessionId === session.sessionId && approval.params
+      ? [{ id: approval.requestHandle, method: 'session/request_permission', turnId: null, itemId: null, params: approval.params }] : [])
+    return { nativeId: session.acpSessionId, cwd: session.cwd, title, pendingRequests,
       ...(session.parentNativeId && { parentNativeId: session.parentNativeId }),
       ...(session.agentRole && { agentRole: session.agentRole }),
       updatedAt: session.updatedAt, running: session.running, selection: selected?.model === 'host-settings' ? undefined : selected,
       ...(selected?.model === 'host-settings' ? this.modelDefaults.get(session.sessionId) : undefined) }
+  }
+
+  async sourceMetadata(nativeId: string) {
+    const id = sessionPrefix(this.backend) + nativeId
+    if (!this.sessions.has(id)) await this.sourceCatalog()
+    const session = this.sessions.get(id)
+    return session && this.describeSession(session)
+  }
+
+  async sourceApprove(nativeId: string, requestId: string, decision: 'accept' | 'decline', signal = new AbortController().signal): Promise<void> {
+    signal.throwIfAborted()
+    const pending = this.pendingApprovals.get(requestId)
+    if (!pending?.params || pending.sessionId !== sessionPrefix(this.backend) + nativeId) throw new Error('This session has no such pending permission.')
+    await this.events.answerRemoteEvent({ eventId: requestId, outcome: { kind: 'result', value: decision === 'accept' ? 'allowed-once' : 'denied' } }, signal)
   }
 
   async sourceSnapshot(nativeId: string) {
@@ -234,7 +259,7 @@ export class AcpVirtualHarness implements RemoteTypertGatewayTarget {
     if (session.staleHistory && session.events.length === 0) throw new Error('Authoritative native history is unavailable; the retained history has not been replaced.')
     const entries = (this.backend === 'antigravity' || this.backend === 'claude') && !session.running
       ? session.events.map(entry => ({ ...entry })) : structuredClone(session.events)
-    return { ...this.sourceMetadata(session), entries }
+    return { ...this.describeSession(session), entries }
   }
 
   async sourceCreate(cwd: string, signal: AbortSignal) {
@@ -898,6 +923,17 @@ export class AcpVirtualHarness implements RemoteTypertGatewayTarget {
         }
         const existing = this.sessions.get(sessionId)
         if (existing !== undefined) {
+          if (this.backend === 'antigravity' && this.agySelectionOrigin.get(sessionId) !== 'explicit') {
+            const selection = record(record(item).selection)
+            if (selection.provider === this.backend && typeof selection.model === 'string' && selection.model !== 'host-settings') {
+              this.agySelectionOrigin.set(sessionId, 'catalog')
+              this.selectedModels.set(sessionId, { provider: this.backend, model: selection.model,
+                ...(typeof selection.reasoningEffort === 'string' && { reasoningEffort: selection.reasoningEffort }) })
+            } else if (this.agySelectionOrigin.get(sessionId) === 'catalog') {
+              this.selectedModels.delete(sessionId)
+              this.agySelectionOrigin.delete(sessionId)
+            }
+          }
           const previousRole = existing.agentRole
           existing.parentNativeId = item.parentNativeId
           existing.agentRole = item.agentRole
@@ -1145,6 +1181,7 @@ export class AcpVirtualHarness implements RemoteTypertGatewayTarget {
     }
     if (!this.client.selectModel) return failure('model-unavailable', 'The Host does not support ACP model selection.')
     const confirmed = await this.client.selectModel(nativeAcpId(sessionId, this.backend), this.backend, selected)
+    if (this.backend === 'antigravity') this.agySelectionOrigin.set(sessionId, 'explicit')
     this.selectedModels.set(sessionId, confirmed)
     this.modelDefaults.delete(sessionId)
     if (rawSessionId && rawSessionId !== sessionId) this.selectedModels.set(rawSessionId, confirmed)

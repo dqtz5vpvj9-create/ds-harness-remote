@@ -17,8 +17,8 @@ import { sourceIsOffline, sourceOffline, sourceOnlineConnection } from '../share
 import { CodexRpc, CodexRpcError, type NativeNotification, type NativeRequest } from './codex-rpc.ts';
 import { CodexHistory, CODEX_HISTORY_PROJECTION_VERSION, type NativeReviewStart } from './codex-history.ts';
 import { retainSelectedLegacyImages } from './codex-legacy-images.ts';
-import { NativeMetadataReader, MissingNativeMetadataIndex } from './codex-metadata.ts';
-import type { NativeMetadataRequest, NativeMetadataPage, NativeQuestionsRequest, NativeQuestionsPage } from './codex-metadata-core.mjs';
+import { NativeMetadataReader, MissingNativeMetadataIndex, type NativeMetadataPage, type NativeTurnDirectory } from './codex-metadata.ts';
+import type { NativeMetadataRequest, NativeQuestionsRequest, NativeQuestionsPage } from './codex-metadata-core.mjs';
 import { CodexAttachments } from './codex-attachments.ts';
 import { CodexToolDetails } from './codex-tool-details.ts';
 import { CodexImageReader } from './codex-image-reader.ts';
@@ -667,6 +667,20 @@ export class DirectCodexAdapter implements SourceAdapter {
         }
         const page = owner.history!.index.read(request, { from: range.first ?? Number.MAX_SAFE_INTEGER, through: range.last ?? 0,
             clippedBefore: !!range.clippedBefore, clippedAfter: !!range.clippedAfter });
+        const directory = owner.history!.index.cached<NativeTurnDirectory>('native-turn-directory');
+        if (directory?.length) {
+            const materialized = new Map(page.turns?.map(turn => [turn.turn, turn]));
+            page.turns = directory.map((entry, i) => {
+                const local = materialized.get(entry.turn);
+                materialized.delete(entry.turn);
+                // Trust the exact projected slot for the native anchor item. A
+                // partially loaded turn can otherwise nominate a different item.
+                const sameItem = local && Math.floor(local.anchorSeq / 8) === Math.floor(entry.anchorSeq / 8);
+                return { ...entry, title: local?.title || entry.title || (i === 0 ? owner.session.title : ''),
+                    anchorSeq: sameItem ? local.anchorSeq : entry.anchorSeq };
+            });
+            page.turns.push(...materialized.values());
+        }
         page.hasBefore ||= range.hasBefore; page.hasAfter ||= range.hasAfter;
         owner.attachments?.schedule(page.entries);
         // The selected entries and subscription version describe one snapshot.
@@ -773,6 +787,7 @@ export class DirectCodexAdapter implements SourceAdapter {
         if (request.epoch !== undefined && request.epoch !== index.epoch) throw new SourceError('STALE_VERSION', 'The source replaced this history cursor.');
         const initialized = await this.rpc.connect(signal);
         const historical = request.before !== undefined;
+        const initialVersion = index.version;
         const current = historical
             ? owner.observation.captureHistory(() => this.rpc.currentGeneration, () => owner.history, () => index.epoch, () => owner.native.path)
             : owner.observation.capture(() => this.rpc.currentGeneration, () => owner.history, () => index.epoch, () => index.version);
@@ -891,6 +906,7 @@ export class DirectCodexAdapter implements SourceAdapter {
         if (historical || accepted.length || prefixes.length) {
             const verified = await this.readMetadata(query, signal);
             const identity = (page: NativeMetadataPage) => JSON.stringify([page.coordinates, page.items, page.turns, page.first, page.last, page.hasBefore, page.hasAfter]);
+            if (verified.turnDirectory) metadata.turnDirectory = verified.turnDirectory;
             if (identity(metadata) !== identity(verified)) throw new SourceError('TARGET_UNAVAILABLE', 'The selected native revisions changed during the body read. Existing history is unchanged.');
             for (const prefix of prefixes) if (identity(prefix.page) !== identity(await this.readMetadata(prefix.query, signal))) {
                 throw new SourceError('TARGET_UNAVAILABLE', 'The native Review prefix changed during the body read. Existing history is unchanged.');
@@ -925,6 +941,7 @@ export class DirectCodexAdapter implements SourceAdapter {
         index.batch(session, () => {
             if (replaced) { index.removeFrom(0); index.forget(''); }
             index.cache('native-source-coordinates', metadata.coordinates);
+            if (metadata.turnDirectory && (!historical || initialVersion === index.version)) index.cache('native-turn-directory', metadata.turnDirectory);
             if (latestRead) index.cache('native-source-last', sourceLast);
             for (const turn of metadata.turns) {
                 index.cache(`source-turn:${turn.id}`, turn.ordinal);

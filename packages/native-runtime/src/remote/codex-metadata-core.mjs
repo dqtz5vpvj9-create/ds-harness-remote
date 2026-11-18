@@ -235,6 +235,71 @@ export class NativeHistoryMetadata {
         }
         return rows.sort((a, b) => a.rollout_ordinal - b.rollout_ordinal)[0];
     }
+    /** Aggregate only indexed coordinates. Item revisions in later generations
+     * shadow the same native item, while distinct inherited items still count. */
+    turnDirectory(maxTurns = 1000) {
+        const turns = new Map();
+        const hasItemJson = this.database.query("SELECT 1 FROM pragma_table_info('thread_items') WHERE name = 'item_json'").get() != null;
+        for (const [i, generation] of this.generations.entries()) {
+            const newer = this.generations.slice(i + 1);
+            const visible = newer.map(g => `(n.thread_id = ? ${g.cutoff === undefined ? '' : `AND n.rollout_ordinal < ${g.cutoff}`})`).join(' OR ');
+            const cutoff = generation.cutoff === undefined ? '' : `AND rollout_ordinal < ${generation.cutoff}`;
+            const shadow = visible ? `AND NOT EXISTS (SELECT 1 FROM thread_items n WHERE (${visible})
+                AND n.turn_id = thread_items.turn_id AND n.item_id = thread_items.item_id)` : '';
+            const titleSelect = hasItemJson
+                ? `, (SELECT substr(coalesce(json_extract(u.item_json, '$.content[0].text'), json_extract(u.item_json, '$.content[1].text'), ''), 1, 160)
+                    FROM thread_items u WHERE u.thread_id = ? AND u.turn_id = items.turn_id AND u.rollout_ordinal = items.first_user LIMIT 1) AS user_title`
+                : '';
+            const rows = this.database.query(`WITH items AS (
+                SELECT turn_id, MIN(rollout_ordinal) AS first_item,
+                    MIN(CASE WHEN item_type = 'userMessage' THEN rollout_ordinal END) AS first_user,
+                    MIN(CASE WHEN item_type = 'enteredReviewMode' THEN rollout_ordinal END) AS first_review,
+                    SUM(item_type NOT IN ('userMessage','agentMessage','reasoning')) AS tools
+                FROM thread_items WHERE thread_id = ? ${cutoff} ${shadow} GROUP BY turn_id
+            ), headers AS (
+                SELECT turn_id, rollout_ordinal, rollout_end_ordinal, started_at, completed_at FROM thread_turns
+                WHERE thread_id = ? ${cutoff}
+            )
+            SELECT items.*, headers.rollout_ordinal, headers.rollout_end_ordinal, headers.started_at, headers.completed_at,
+                coalesce(items.turn_id, headers.turn_id) AS merged_turn_id${titleSelect}
+            FROM items FULL OUTER JOIN headers USING (turn_id)`)
+                .all(...(hasItemJson ? [generation.id] : []), generation.id, ...newer.map(g => g.id), generation.id);
+            for (const row of rows) {
+                const turnId = row.merged_turn_id ?? row.turn_id;
+                const turn = turns.get(turnId) ?? { tools: 0 };
+                if (row.first_item != null && turn.first === undefined) {
+                    turn.first = row.first_item + generation.offset;
+                    turn.review = row.first_item === row.first_review;
+                }
+                if (row.first_user != null && turn.user === undefined) {
+                    turn.user = row.first_user + generation.offset;
+                    if (typeof row.user_title === 'string') turn.title = row.user_title.replace(/\s+/g, ' ').trim().slice(0, 120);
+                }
+                turn.tools += row.tools ?? 0;
+                if (row.rollout_ordinal != null) {
+                    // Later generations replace the header independently of the items.
+                    turn.ordinal = row.rollout_ordinal + generation.offset;
+                    turn.end = row.rollout_end_ordinal == null || (generation.cutoff !== undefined && row.rollout_end_ordinal >= generation.cutoff)
+                        ? undefined : row.rollout_end_ordinal + generation.offset;
+                    turn.time = Math.round((row.started_at ?? row.completed_at ?? 0) * 1000);
+                }
+                turns.set(turnId, turn);
+            }
+        }
+        const directory = [];
+        const chronological = [...turns.values()].sort((a, b) =>
+            Math.min(a.first ?? Infinity, a.ordinal ?? Infinity) - Math.min(b.first ?? Infinity, b.ordinal ?? Infinity));
+        for (const row of chronological) {
+            if (directory.length >= maxTurns) break;
+            if (row.first === undefined && row.end === undefined) continue;
+            const derived = row.ordinal === undefined || (row.review && row.ordinal === row.end && row.first <= row.ordinal);
+            const anchorSeq = row.user !== undefined ? row.user * 8 + 1 : row.first !== undefined
+                ? row.first * 8 + (derived ? 2 : 1) : row.end * 8 + 7;
+            directory.push({ turn: row.ordinal ?? row.first, anchorSeq, toolCount: row.tools, time: row.time ?? 0,
+                ...(row.title ? { title: row.title } : {}) });
+        }
+        return directory;
+    }
     predecessor(item) {
         // Scope to the selected execution; an old projection must not anchor a
         // body read into a different execution's duplicate item.
@@ -293,7 +358,7 @@ export async function readNativeMetadata(request) {
             if (globSync(join(home, directory, '**', `rollout-*-${threadId}*.jsonl{,.zst}`)).length) throw error;
         }
         return { items: [], turns: [], coordinates: `${threadId}:0:head`, first: null, last: null,
-            hasBefore: false, hasAfter: false, ...(position ? { positionMissing: true } : {}) };
+            hasBefore: false, hasAfter: false, ...(!position && !userOnly ? { turnDirectory: [] } : {}), ...(position ? { positionMissing: true } : {}) };
     }
     try {
         const generations = await nativeMetadataGenerations(home, threadId);
@@ -336,7 +401,8 @@ export async function readNativeMetadata(request) {
         });
         const first = sources.length ? Math.min(...sources.map(source => source.ordinal)) : null;
         const last = sources.length ? Math.max(...sources.map(source => source.ordinal)) : null;
-        const result = { items, turns, coordinates: index.coordinates, first, last, ...(position ? { positionMissing } : {}),
+        const result = { items, turns, coordinates: index.coordinates, first, last,
+            ...(!position && !userOnly ? { turnDirectory: index.turnDirectory() } : {}), ...(position ? { positionMissing } : {}),
             hasBefore: first !== null && (index.items(first - 1, 'desc', 1).length > 0 || index.turns(first - 1, 'desc', 1).length > 0),
             hasAfter: last !== null && (index.items(last + 1, 'asc', 1).length > 0 || index.turns(last + 1, 'asc', 1).length > 0) };
         db.query('COMMIT').get();

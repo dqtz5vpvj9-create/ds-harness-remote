@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { homedir } from 'node:os'
 import { createRequire } from 'node:module'
 import { type FileCursor, type HydratedSessionEvent, readRange, readDelta, freezeEvent, requireComplete, sameFile, checkSize } from '../transcript-jsonl.js'
+import { resolveAgyDisplayModel, type AgyCatalog, type AgySelection } from './models.js'
 import type { StepLogRecord, SubagentLink } from './types.js'
 import { RpcError } from '../../../safe-error.js'
 
@@ -359,6 +360,7 @@ async function hydrateRecords(conversationId: string, sessionId: string, records
 }
 
 export interface DiscoveredSession {
+  selection?: AgySelection
   conversationId: string
   parentNativeId?: string
   agentRole?: string
@@ -499,6 +501,7 @@ interface LineageFile {
   ino: number
   size: number
   mtimeMs: number
+  modelLabel?: string
   links: SubagentLink[]
   summary?: DiscoveredSession | null
 }
@@ -544,6 +547,48 @@ function subagentLinks(bytes: Buffer): SubagentLink[] {
   return links
 }
 
+const defaultBrain = () => join(homedir(), '.gemini/antigravity-cli/brain')
+const catalogsByBrain = new Map<string, AgyCatalog>()
+function transcriptModel(bytes: Buffer): string | undefined {
+  if (!bytes.includes('<USER_SETTINGS_CHANGE>')) return undefined
+  let latest: string | undefined
+  for (const line of bytes.toString('utf8').split('\n')) {
+    if (!line.includes('<USER_SETTINGS_CHANGE>')) continue
+    let row: StepLogRecord
+    try { row = JSON.parse(line) } catch { continue }
+    if (typeof row?.content !== 'string') continue
+    for (const change of row.content.matchAll(/<USER_SETTINGS_CHANGE>([\s\S]*?)(?:<\/USER_SETTINGS_CHANGE>|$)/g)) {
+      const label = /The user changed setting `Model Selection` from [^\n]*? to ([^\n]+?)\.(?=\s|$)/.exec(change[1]!)?.[1]
+      if (label) latest = label.trim().replace(/^`(.*)`$/, '$1')
+    }
+  }
+  return latest
+}
+
+async function settingsModel(brain: string): Promise<string | undefined> {
+  const path = join(brain, '..', 'settings.json')
+  try {
+    const stat = await fs.lstat(path)
+    if (!stat.isFile() || stat.size > 1024 * 1024) return undefined
+    const { model } = JSON.parse((await readRange(path, stat, 0)).toString('utf8'))
+    return typeof model === 'string' ? model : undefined
+  } catch { return undefined }
+}
+
+export async function effectiveAgySelection(id: string, brain = defaultBrain(), catalog?: AgyCatalog) {
+  if (catalog) catalogsByBrain.set(resolve(brain), catalog)
+  const path = await transcriptPath(brain, id)
+  let label: string | undefined
+  if (path) {
+    const stat = await fs.stat(path)
+    const cached = lineageIndexes.get(await fs.realpath(brain))?.get(id)
+    label = cached && cached.ino === stat.ino && cached.size === stat.size && cached.mtimeMs === stat.mtimeMs
+      ? cached.modelLabel : stat.size <= MAX_AGENT_ACP_TRANSFER_BYTES ? transcriptModel(await readRange(path, stat, 0)) : undefined
+  }
+  return resolveAgyDisplayModel(catalog, label ?? await settingsModel(brain))
+    ?? resolveAgyDisplayModel(catalog, catalog?.groups[0]?.models[0]?.id)
+}
+
 function readSmallTranscript(path: string, size: number): Buffer {
   const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
   try {
@@ -582,6 +627,7 @@ async function scanLineage(baseDir: string, needsSummary: (id: string) => boolea
         if (stat.size <= MAX_AGENT_ACP_TRANSFER_BYTES) {
           const bytes = stat.size <= 4096 ? readSmallTranscript(path, stat.size) : await readRange(path, stat, 0)
           file.links = subagentLinks(bytes)
+          file.modelLabel = transcriptModel(bytes)
           if (needsSummary(id)) {
             const end = bytes.indexOf(10)
             file.summary = parseSummary(bytes.toString('utf8', 0, end < 0 ? bytes.length : end), id, stat.mtimeMs) ?? null
@@ -604,8 +650,13 @@ async function scanLineage(baseDir: string, needsSummary: (id: string) => boolea
   return { files, children }
 }
 
-function applyLineage(sessions: DiscoveredSession[], children: Map<string, { parentNativeId: string; role?: string }>) {
+async function applyLineage(sessions: DiscoveredSession[], children: Map<string, { parentNativeId: string; role?: string }>, files: Map<string, LineageFile>, brain: string) {
+  const fallback = await settingsModel(brain)
+  const catalog = catalogsByBrain.get(resolve(brain))
   return sessions.map(session => {
+    const selection = resolveAgyDisplayModel(catalog, files.get(session.conversationId)?.modelLabel ?? fallback)
+      ?? resolveAgyDisplayModel(catalog, catalog?.groups[0]?.models[0]?.id)
+    if (selection) session = { ...session, selection }
     const child = children.get(session.conversationId)
     if (!child) return session
     const defaultTitle = !session.title || session.title === 'Antigravity' || session.title === 'Untitled Session'
@@ -658,7 +709,7 @@ export async function discoverAntigravitySessions(
       const file = files.get(item.conversationId)
       if (file && file.mtimeMs > item.updatedAt) item.updatedAt = file.mtimeMs
     }
-    return applyLineage(selected.sort((a, b) => b.updatedAt - a.updatedAt), children)
+    return applyLineage(selected.sort((a, b) => b.updatedAt - a.updatedAt), children, files, baseDir)
   } catch (error) {
     // Only an absent database permits an unscoped filesystem fallback. A
     // failed query cannot replace an established catalog with an empty list.
@@ -674,7 +725,7 @@ export async function discoverAntigravitySessions(
     if (id.includes('-') && file.summary) results.push({ ...file.summary })
   }
   results.sort((a, b) => b.updatedAt - a.updatedAt)
-  return applyLineage(results.slice(0, limit), children)
+  return applyLineage(results.slice(0, limit), children, files, baseDir)
 }
 
 function workspaceMatches(rawUris: string | undefined, requestedWorkspace: string): boolean {

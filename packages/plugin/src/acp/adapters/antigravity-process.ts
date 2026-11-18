@@ -15,6 +15,7 @@ import type {
   CursorAcpUnavailableHandler,
 } from './cursor-process.js'
 
+import { effectiveAgySelection } from './antigravity/transcript-loader.js'
 import { TranscriptWatcher } from './antigravity/transcript-watcher.js'
 
 const ACP_REQUEST_TIMEOUT_MS = 60_000
@@ -262,9 +263,10 @@ export class AntigravityAcpClient implements CursorAcpLike {
 
     if (method === 'dsh/sessionModels') {
       const sessionId = String((params as Record<string, unknown>).sessionId)
-      const catalog = await this.readModels()
-      return { current: this.selections.get(sessionId) ?? { provider: 'antigravity', model: 'host-settings' },
-        routable: true, groups: catalog.groups, failures: [] }
+      const catalog = await this.readModels().catch(() => undefined)
+      const current = this.selections.get(sessionId) ?? await effectiveAgySelection(sessionId, this.brainDir, catalog)
+      return { current: current ?? { provider: 'antigravity', model: 'host-settings' },
+        routable: Boolean(catalog), groups: catalog?.groups ?? [], failures: [] }
     }
     if (method === 'dsh/selectModel') {
       const p = params as { sessionId: string; model: string; reasoningEffort?: string; cwd?: string }

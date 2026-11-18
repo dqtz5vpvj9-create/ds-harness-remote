@@ -35,6 +35,9 @@ export function createAcpSourcePort(createPeer: (publish: PublishAcpFrame) => Ac
   const facade = new AcpVirtualHarness(new AgentAcpClient(core, [backend === 'claude' ? 'agent.acp.claude.v1' : 'agent.acp.antigravity.model-load.v1']), host, backend)
   return {
     list: () => facade.sourceCatalog(),
+    resolve: (nativeId: string) => facade.sourceMetadata(nativeId),
+    approve: (nativeId: string, requestId: string, decision: 'accept' | 'decline', signal: AbortSignal) =>
+      facade.sourceApprove(nativeId, requestId, decision, signal),
     read: (nativeId: string) => facade.sourceSnapshot(nativeId),
     create: (cwd: string, signal: AbortSignal) => facade.sourceCreate(cwd, signal),
     call: (nativeId: string, endpoint: string, args: Record<string, unknown>, signal: AbortSignal) => facade.sourceCall(nativeId, endpoint, args, signal),

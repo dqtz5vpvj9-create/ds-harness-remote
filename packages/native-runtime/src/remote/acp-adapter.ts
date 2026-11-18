@@ -21,9 +21,12 @@ export interface AcpSourceSnapshot {
     nativeId: string; cwd: string; title: string; updatedAt: number; running: boolean;
     parentNativeId?: string | undefined; agentRole?: string | undefined;
     selection?: { provider: string; model: string; reasoningEffort?: string } | undefined;
+    pendingRequests?: SourceSession['pendingRequests'];
     entries?: Array<{ type: 'event'; event: EventInput & { seq: number } }>;
 }
 export interface AcpSourcePort {
+    resolve?(nativeId: string): Promise<AcpSourceSnapshot | undefined>;
+    approve?(nativeId: string, requestId: string, decision: 'accept' | 'decline', signal: AbortSignal): Promise<void>;
     list(): Promise<AcpSourceSnapshot[]>;
     read(nativeId: string): Promise<AcpSourceSnapshot>;
     create(cwd: string, signal: AbortSignal): Promise<AcpSourceSnapshot>;
@@ -90,6 +93,8 @@ export class DirectAcpAdapter implements SourceAdapter {
     readonly machineId: string;
     readonly engine: DirectAcpConfig['engine'];
     readonly nativeAccess: NonNullable<SourceAdapter['nativeAccess']>;
+    private readonly catalogById = new Map<string, SourceSession>();
+    private readonly watchers = new Map<string, number>();
     private readonly indexes = new Map<string, SourceEventIndex>();
     // SQLite supplies the restart baseline. Keep accepted fingerprints in memory
     // so a refresh never decodes that baseline twice for an active session.
@@ -127,19 +132,32 @@ export class DirectAcpAdapter implements SourceAdapter {
         if (!value.nativeId || !isAbsolute(value.cwd) || !Number.isFinite(value.updatedAt))
             throw new SourceError('HISTORY_UNAVAILABLE', 'The backend returned an invalid source identity.');
         const identity = { machineId: this.machineId, sourceId: this.id, engine: this.engine, nativeId: value.nativeId };
-        return { ...identity, id: sourceSessionId(identity), cwd: value.cwd, title: value.title, updatedAt: value.updatedAt,
-            status: value.running ? 'running' : 'idle', activeTurnId: value.running ? value.nativeId : null,
-            capabilities: { send: true, steer: false, cancel: true, approve: false, files: this.files, images: this.engine === 'antigravity' },
-            pendingRequests: [], agent: value.parentNativeId || value.agentRole ? {
+        const session: SourceSession = { ...identity, id: sourceSessionId(identity), cwd: value.cwd, title: value.title, updatedAt: value.updatedAt,
+            status: value.pendingRequests?.length ? 'waiting' : value.running ? 'running' : 'idle', activeTurnId: value.running ? value.nativeId : null,
+            capabilities: { send: true, steer: false, cancel: true, approve: Boolean(this.port().approve), files: this.files, images: this.engine === 'antigravity' },
+            pendingRequests: value.pendingRequests ?? [], agent: value.parentNativeId || value.agentRole ? {
                 ...(value.selection ?? { provider: this.engine, model: '' }),
                 ...(value.parentNativeId && { parentNativeId: value.parentNativeId }),
                 ...(value.agentRole && { agentRole: value.agentRole }),
             } : value.selection };
+        this.catalogById.set(value.nativeId, session);
+        return session;
     }
     async list(signal?: AbortSignal): Promise<SourceSession[]> {
         return (await waitFor(this.port().list(), signal)).map(value => this.metadata(value));
     }
-    async resolve(sessionId: string, signal?: AbortSignal): Promise<SourceSession> { return (await this.refresh(sessionId, signal)).session; }
+    async resolve(sessionId: string, signal?: AbortSignal): Promise<SourceSession> {
+        const nativeId = this.identity(sessionId);
+        signal?.throwIfAborted();
+        this.lifetime.signal.throwIfAborted();
+        const port = this.port();
+        if (!port.resolve) return this.refresh(sessionId, signal, index => index.session);
+        const cached = this.catalogById.get(nativeId);
+        if (cached) return cached;
+        const found = await waitFor(port.resolve(nativeId), signal);
+        if (found?.nativeId !== nativeId) throw new SourceError('HISTORY_UNAVAILABLE', 'The native conversation is unavailable.');
+        return this.metadata(found);
+    }
     async resumeContext(sessionId: string, signal?: AbortSignal): Promise<SourceResumeContext> {
         const session = await this.resolve(sessionId, signal);
         const platformOs = process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'macos' : process.platform;
@@ -147,15 +165,28 @@ export class DirectAcpAdapter implements SourceAdapter {
         return sourceResumeContext.parse({ sessionId, machineId: session.machineId, sourceId: session.sourceId,
             engine: session.engine, nativeId: session.nativeId, cwd: session.cwd, platformOs, platformFamily });
     }
-    private async refresh(sessionId: string, signal?: AbortSignal): Promise<SourceEventIndex> {
+    private trimIndexes(): void {
+        for (const [id, index] of this.indexes) {
+            if (this.indexes.size <= 24) break;
+            if (this.watchers.has(id) || this.reads.has(id)) continue;
+            index.dispose();
+            this.indexes.delete(id);
+            this.snapshots.delete(id);
+        }
+    }
+    private refresh(sessionId: string, signal?: AbortSignal): Promise<void>;
+    private refresh<T>(sessionId: string, signal: AbortSignal | undefined, use: (index: SourceEventIndex) => T): Promise<T>;
+    private refresh<T>(sessionId: string, signal?: AbortSignal, use?: (index: SourceEventIndex) => T) {
         const nativeId = this.identity(sessionId);
         let work = this.reads.get(nativeId);
         if (!work) {
             work = this.refreshOnce(nativeId);
             this.reads.set(nativeId, work);
-            void work.finally(() => { if (this.reads.get(nativeId) === work) this.reads.delete(nativeId); }).catch(() => undefined);
         }
-        return waitFor(work, signal);
+        return waitFor(work.then(index => use?.(index)).finally(() => {
+            if (this.reads.get(nativeId) === work) this.reads.delete(nativeId);
+            this.trimIndexes();
+        }), signal);
     }
     private async refreshOnce(nativeId: string): Promise<SourceEventIndex> {
         const snapshot = await this.port().read(nativeId);
@@ -186,8 +217,10 @@ export class DirectAcpAdapter implements SourceAdapter {
         let index = this.indexes.get(nativeId);
         if (!index) {
             index = new SourceEventIndex(join(this.directory, 'history', `${createHash('sha256').update(nativeId).digest('hex')}.sqlite`), session);
-            this.indexes.set(nativeId, index);
         }
+        this.indexes.delete(nativeId);
+        this.indexes.set(nativeId, index);
+        this.trimIndexes();
         const store = index;
         const accepted = this.snapshots.get(nativeId);
         const old = accepted?.json ?? store.cached<SnapshotEntries>('acp/snapshot')?.map(row => eventJson(row.event)) ?? [];
@@ -204,7 +237,8 @@ export class DirectAcpAdapter implements SourceAdapter {
         const previous = store.session;
         const metadataChanged = session.title !== previous.title || session.cwd !== previous.cwd
             || session.updatedAt !== previous.updatedAt || session.status !== previous.status
-            || session.activeTurnId !== previous.activeTurnId || JSON.stringify(session.agent) !== JSON.stringify(previous.agent);
+            || session.activeTurnId !== previous.activeTurnId || JSON.stringify(session.agent) !== JSON.stringify(previous.agent)
+            || JSON.stringify(session.pendingRequests) !== JSON.stringify(previous.pendingRequests) || session.capabilities.approve !== previous.capabilities.approve;
         const unchanged = graphCurrent && resetAt === old.length && entries.length === old.length && !metadataChanged;
         // The existing projection owns DSH event conversion. Persist its accepted
         // snapshot atomically, and explicitly reset cursors on a native rewrite.
@@ -218,6 +252,8 @@ export class DirectAcpAdapter implements SourceAdapter {
             }
         }
         if (!unchanged) store.edit(session, () => {
+            // Approval and title changes can publish metadata without serializing the history again.
+            if (graphCurrent && resetAt === old.length && resetAt === entries.length) return;
             if (resetAt < old.length) store.removeFrom(resetAt + 1);
             const calls = new Map<string, string>();
             let turnStart: string | undefined, stepStart: string | undefined, stepMessage: string | undefined;
@@ -246,10 +282,9 @@ export class DirectAcpAdapter implements SourceAdapter {
         this.snapshots.set(nativeId, accepted && fingerprints === old ? accepted : {
             json: fingerprints, immutable: entries.map(row => serializedEvents.has(row.event) ? row.event : undefined),
         });
-        if (this.snapshots.size > 96) this.snapshots.delete(this.snapshots.keys().next().value!);
         return store;
     }
-    async read(request: SourceReadRequest, signal?: AbortSignal) { return (await this.refresh(request.sessionId, signal)).read(request); }
+    async read(request: SourceReadRequest, signal?: AbortSignal) { return this.refresh(request.sessionId, signal, index => index.read(request)); }
     async *changes(request: SourceChangesRequest, signal?: AbortSignal) {
         const lifetime = AbortSignal.any([this.lifetime.signal, ...(signal ? [signal] : [])]);
         const nativeId = this.identity(request.sessionId);
@@ -262,18 +297,19 @@ export class DirectAcpAdapter implements SourceAdapter {
             clearTimeout(debounce);
             debounce = setTimeout(() => wake.abort(), 80);
         };
+        this.watchers.set(nativeId, (this.watchers.get(nativeId) ?? 0) + 1);
         let watcher = await watchLocalTranscript(this.engine, nativeId, combined, onChange);
         let work: Promise<void> | undefined;
         let failure: unknown;
         try {
-            const index = await this.refresh(request.sessionId, combined);
+            const index = await this.refresh(request.sessionId, combined, store => store);
             work = (async () => {
                 let transientFailures = 0;
                 try {
                     while (!combined.aborted) {
                         // A notification during refresh stays latched for the next wait.
                         const tick = AbortSignal.any([combined, wake.signal]);
-                        try { await delay(750, undefined, { signal: tick }); }
+                        try { await delay(watcher ? 15_000 : 750, undefined, { signal: tick }); }
                         catch (error) { if (!tick.aborted) throw error; }
                         if (combined.aborted) break;
                         wake = new AbortController();
@@ -295,10 +331,25 @@ export class DirectAcpAdapter implements SourceAdapter {
             watcher?.close();
             clearTimeout(debounce);
             await work;
+            const remaining = this.watchers.get(nativeId)! - 1;
+            if (remaining) this.watchers.set(nativeId, remaining); else this.watchers.delete(nativeId);
+            this.trimIndexes();
         }
     }
     async operate(request: SourceOperation): Promise<SourceReceipt> {
         const nativeId = this.identity(request.sessionId);
+        if (request.kind === 'approve') {
+            const port = this.port();
+            if (!port.approve) throw new SourceError('UNSUPPORTED', 'This backend cannot answer approvals.');
+            const { requestId, decision } = request;
+            if (!requestId || (decision !== 'accept' && decision !== 'decline'))
+                throw new SourceError('INVALID_REQUEST', 'Select a pending request and a single-use decision.');
+            return this.operations.run(request, async () => {
+                await port.approve!(nativeId, requestId, decision, this.lifetime.signal);
+                this.catalogById.delete(nativeId);
+                return { operationId: request.operationId, sessionId: request.sessionId, status: 'accepted', message: 'The native source accepted the decision.' };
+            });
+        }
         if (!['send', 'cancel'].includes(request.kind))
             throw new SourceError('UNSUPPORTED', 'This backend does not support the requested operation.');
         if (this.engine === 'claude' && request.images?.length) throw new SourceError('UNSUPPORTED', 'Claude requires text prompts.');
@@ -366,9 +417,12 @@ export class DirectAcpAdapter implements SourceAdapter {
         const params = request.params ?? {}, nativeId = params.sessionId;
         if (typeof nativeId !== 'string') throw new SourceError('INVALID_REQUEST', 'An explicit native session identity is required.');
         const id = sourceSessionId({ machineId: this.machineId, sourceId: this.id, engine: this.engine, nativeId });
-        if (request.method !== 'session/models' || !this.indexes.has(nativeId)) await this.refresh(id, signal);
-        const execute = async (): Promise<CodexCallResult> => ({ status: 'accepted', message: 'The native source confirmed this operation.',
-            result: await this.port().call(nativeId, request.method, params, this.lifetime.signal) });
+        if (!this.catalogById.has(nativeId)) await this.resolve(id, signal);
+        const execute = async (): Promise<CodexCallResult> => {
+            const result = await this.port().call(nativeId, request.method, params, this.lifetime.signal);
+            if (request.method === 'session/selectModel') this.catalogById.delete(nativeId);
+            return { status: 'accepted', message: 'The native source confirmed this operation.', result };
+        };
         if (request.method === 'session/models') return execute();
         if (!request.operationId) throw new SourceError('INVALID_REQUEST', 'Model selection requires a stable operation identity.');
         const identity = [this.id, request.operationId], payload = [request.method, params];

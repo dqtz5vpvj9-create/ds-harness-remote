@@ -42,6 +42,8 @@ export class AcpSessionTitles {
 
   async refresh(session: AcpSessionState): Promise<void> {
     if (this.backend === 'cursor' || this.closed || session.titleOverridden || !this.client.listSessions) return
+    if ((this.backend === 'claude' || this.backend === 'antigravity') && !session.blank && this.nativeTitle(session.title)
+      && session.title !== 'Claude' && session.title !== 'Antigravity') return
     this.pending.get(session.sessionId)?.abort()
     const controller = new AbortController()
     const signal = controller.signal

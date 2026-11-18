@@ -139,7 +139,7 @@ async function lineage(path: string) {
   } catch (e) { if (missing(e) || e instanceof SyntaxError) return {}; throw e }
 }
 
-export async function discoverClaudeSessions(filterPath = '', limit = Infinity, projectsDir = projects()) {
+async function scanClaudeSessions(projectsDir: string) {
   const items = []
   for await (const file of files(projectsDir, ['*/*.jsonl', '*/*/subagents/agent-*.jsonl'])) {
     const { path, stat, parentNativeId } = file
@@ -147,21 +147,45 @@ export async function discoverClaudeSessions(filterPath = '', limit = Infinity, 
     if (!validId.test(id)) continue
     const info = await summarize(path, stat)
     const cwd = info.cwd || await workspaceOf(file)
-    if (!cwd || filterPath && filterPath !== cwd) continue
+    if (!cwd) continue
     const meta = parentNativeId ? await lineage(path) : {}
     items.push({ conversationId: id, cwd, title: info.title || info.firstText || info.commandText || meta.agentRole || meta.description || 'Claude',
       createdAt: info.createdAt, updatedAt: stat.mtimeMs, ...(parentNativeId && { parentNativeId }), ...(meta.agentRole && { agentRole: meta.agentRole }) })
   }
-  return items.sort((a, b) => b.updatedAt - a.updatedAt || a.conversationId.localeCompare(b.conversationId)).slice(0, limit)
+  return items.sort((a, b) => b.updatedAt - a.updatedAt || a.conversationId.localeCompare(b.conversationId))
+}
+
+type SessionCatalog = Awaited<ReturnType<typeof scanClaudeSessions>>
+const catalogs = new Map<string, { expiresAt: number; items: SessionCatalog }>()
+const scans = new Map<string, Promise<SessionCatalog>>()
+async function sessionCatalog(dir: string, refresh = false) {
+  const pending = scans.get(dir)
+  if (pending) return pending
+  const cached = catalogs.get(dir)
+  if (!refresh && cached && cached.expiresAt > Date.now()) return cached.items
+  const scan = scanClaudeSessions(dir).then(items => {
+    catalogs.delete(dir)
+    catalogs.set(dir, { expiresAt: Date.now() + 250, items })
+    if (catalogs.size > 8) catalogs.delete(catalogs.keys().next().value!)
+    return items
+  }).finally(() => scans.delete(dir))
+  scans.set(dir, scan)
+  return scan
+}
+
+export async function discoverClaudeSessions(filterPath = '', limit = Infinity, projectsDir = projects()) {
+  const all = await sessionCatalog(projectsDir)
+  return (filterPath ? all.filter(session => session.cwd === filterPath) : all).slice(0, limit).map(session => ({ ...session }))
 }
 
 export async function discoverClaudeWorkspaces(projectsDir = projects()) {
   const workspaces = new Map<string, { path: string; title: string; sessionCount: number; updatedAt: number }>()
-  for await (const { path, stat } of files(projectsDir, '*/*.jsonl')) {
-    const { cwd } = await summarize(path, stat)
-    if (!cwd) continue
+  // Workspace discovery starts a new catalog cycle. Its session-list fanout
+  // shares the same freshly observed snapshot, including new subagents.
+  for (const { cwd, parentNativeId, updatedAt } of await sessionCatalog(projectsDir, true)) {
+    if (parentNativeId) continue
     const workspace = workspaces.get(cwd) ?? { path: cwd, title: basename(cwd) || cwd, sessionCount: 0, updatedAt: 0 }
-    workspace.sessionCount++; workspace.updatedAt = Math.max(workspace.updatedAt, stat.mtimeMs)
+    workspace.sessionCount++; workspace.updatedAt = Math.max(workspace.updatedAt, updatedAt)
     workspaces.set(cwd, workspace)
   }
   return [...workspaces.values()].sort((a, b) => b.updatedAt - a.updatedAt).map(({ updatedAt, ...workspace }) => workspace)

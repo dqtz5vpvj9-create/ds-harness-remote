@@ -70821,6 +70821,7 @@ var AcpSessionTitles = class {
   }
   async refresh(session2) {
     if (this.backend === "cursor" || this.closed || session2.titleOverridden || !this.client.listSessions) return;
+    if ((this.backend === "claude" || this.backend === "antigravity") && !session2.blank && this.nativeTitle(session2.title) && session2.title !== "Claude" && session2.title !== "Antigravity") return;
     this.pending.get(session2.sessionId)?.abort();
     const controller = new AbortController();
     const signal = controller.signal;
@@ -70875,7 +70876,14 @@ var AcpVirtualHarness = class _AcpVirtualHarness {
     this.hostCarrier = hostCarrier;
     this.historyCache = historyCache;
     const owner = this;
-    this.live = new AcpLiveProjection({
+    class SourceLiveProjection extends AcpLiveProjection {
+      acceptApproval(follow, params, method) {
+        super.acceptApproval(follow, params, method);
+        const pending2 = owner.pendingApprovals.get(String(params.requestHandle));
+        if (pending2?.sessionId === follow.sessionId && method === "session/request_permission") pending2.params = params;
+      }
+    }
+    this.live = new SourceLiveProjection({
       ensureSessionRegistered: (...args) => owner.ensureSessionRegistered(...args),
       get sessions() {
         return owner.sessions;
@@ -70968,6 +70976,7 @@ var AcpVirtualHarness = class _AcpVirtualHarness {
   selectedWorkspaceId;
   lastOpenedSessionId;
   openedWorkspaceSessions = /* @__PURE__ */ new Map();
+  agySelectionOrigin = /* @__PURE__ */ new Map();
   selectedModels = /* @__PURE__ */ new Map();
   modelDefaults = /* @__PURE__ */ new Map();
   selectedPermissions = /* @__PURE__ */ new Map();
@@ -71017,16 +71026,18 @@ var AcpVirtualHarness = class _AcpVirtualHarness {
     await Promise.all(Array.from({ length: Math.min(4, pending2.length) }, async () => {
       while (next < pending2.length) await this.discoverAndAttachSessions(pending2[next++], 1e4);
     }));
-    return [...this.sessions.values()].map((session2) => this.sourceMetadata(session2));
+    return [...this.sessions.values()].map((session2) => this.describeSession(session2));
   }
-  sourceMetadata(session2) {
+  describeSession(session2) {
     const selected = this.selectedModels.get(session2.sessionId);
     const label = this.backendLabel();
     const title = session2.title && session2.title !== label ? session2.title : session2.agentRole || label;
+    const pendingRequests = [...this.pendingApprovals.values()].flatMap((approval) => approval.sessionId === session2.sessionId && approval.params ? [{ id: approval.requestHandle, method: "session/request_permission", turnId: null, itemId: null, params: approval.params }] : []);
     return {
       nativeId: session2.acpSessionId,
       cwd: session2.cwd,
       title,
+      pendingRequests,
       ...session2.parentNativeId && { parentNativeId: session2.parentNativeId },
       ...session2.agentRole && { agentRole: session2.agentRole },
       updatedAt: session2.updatedAt,
@@ -71034,6 +71045,18 @@ var AcpVirtualHarness = class _AcpVirtualHarness {
       selection: selected?.model === "host-settings" ? void 0 : selected,
       ...selected?.model === "host-settings" ? this.modelDefaults.get(session2.sessionId) : void 0
     };
+  }
+  async sourceMetadata(nativeId) {
+    const id6 = sessionPrefix(this.backend) + nativeId;
+    if (!this.sessions.has(id6)) await this.sourceCatalog();
+    const session2 = this.sessions.get(id6);
+    return session2 && this.describeSession(session2);
+  }
+  async sourceApprove(nativeId, requestId, decision, signal = new AbortController().signal) {
+    signal.throwIfAborted();
+    const pending2 = this.pendingApprovals.get(requestId);
+    if (!pending2?.params || pending2.sessionId !== sessionPrefix(this.backend) + nativeId) throw new Error("This session has no such pending permission.");
+    await this.events.answerRemoteEvent({ eventId: requestId, outcome: { kind: "result", value: decision === "accept" ? "allowed-once" : "denied" } }, signal);
   }
   async sourceSnapshot(nativeId) {
     const id6 = `${sessionPrefix(this.backend)}${nativeId}`;
@@ -71061,7 +71084,7 @@ var AcpVirtualHarness = class _AcpVirtualHarness {
     } else await this.hydrateSession(session2);
     if (session2.staleHistory && session2.events.length === 0) throw new Error("Authoritative native history is unavailable; the retained history has not been replaced.");
     const entries = (this.backend === "antigravity" || this.backend === "claude") && !session2.running ? session2.events.map((entry) => ({ ...entry })) : structuredClone(session2.events);
-    return { ...this.sourceMetadata(session2), entries };
+    return { ...this.describeSession(session2), entries };
   }
   async sourceCreate(cwd2, signal) {
     const result = record2(await this.createSession({ cwd: cwd2 }, signal));
@@ -71697,6 +71720,20 @@ var AcpVirtualHarness = class _AcpVirtualHarness {
         }
         const existing = this.sessions.get(sessionId);
         if (existing !== void 0) {
+          if (this.backend === "antigravity" && this.agySelectionOrigin.get(sessionId) !== "explicit") {
+            const selection = record2(record2(item).selection);
+            if (selection.provider === this.backend && typeof selection.model === "string" && selection.model !== "host-settings") {
+              this.agySelectionOrigin.set(sessionId, "catalog");
+              this.selectedModels.set(sessionId, {
+                provider: this.backend,
+                model: selection.model,
+                ...typeof selection.reasoningEffort === "string" && { reasoningEffort: selection.reasoningEffort }
+              });
+            } else if (this.agySelectionOrigin.get(sessionId) === "catalog") {
+              this.selectedModels.delete(sessionId);
+              this.agySelectionOrigin.delete(sessionId);
+            }
+          }
           const previousRole = existing.agentRole;
           existing.parentNativeId = item.parentNativeId;
           existing.agentRole = item.agentRole;
@@ -71917,6 +71954,7 @@ var AcpVirtualHarness = class _AcpVirtualHarness {
     };
     if (!this.client.selectModel) return failure2("model-unavailable", "The Host does not support ACP model selection.");
     const confirmed = await this.client.selectModel(nativeAcpId(sessionId, this.backend), this.backend, selected);
+    if (this.backend === "antigravity") this.agySelectionOrigin.set(sessionId, "explicit");
     this.selectedModels.set(sessionId, confirmed);
     this.modelDefaults.delete(sessionId);
     if (rawSessionId && rawSessionId !== sessionId) this.selectedModels.set(rawSessionId, confirmed);
@@ -95312,7 +95350,7 @@ async function lineage(path) {
     throw e;
   }
 }
-async function discoverClaudeSessions(filterPath = "", limit = Infinity, projectsDir = projects()) {
+async function scanClaudeSessions(projectsDir) {
   const items = [];
   for await (const file2 of files(projectsDir, ["*/*.jsonl", "*/*/subagents/agent-*.jsonl"])) {
     const { path, stat: stat12, parentNativeId } = file2;
@@ -95320,7 +95358,7 @@ async function discoverClaudeSessions(filterPath = "", limit = Infinity, project
     if (!validId.test(id6)) continue;
     const info = await summarize(path, stat12);
     const cwd2 = info.cwd || await workspaceOf(file2);
-    if (!cwd2 || filterPath && filterPath !== cwd2) continue;
+    if (!cwd2) continue;
     const meta3 = parentNativeId ? await lineage(path) : {};
     items.push({
       conversationId: id6,
@@ -95332,16 +95370,35 @@ async function discoverClaudeSessions(filterPath = "", limit = Infinity, project
       ...meta3.agentRole && { agentRole: meta3.agentRole }
     });
   }
-  return items.sort((a, b) => b.updatedAt - a.updatedAt || a.conversationId.localeCompare(b.conversationId)).slice(0, limit);
+  return items.sort((a, b) => b.updatedAt - a.updatedAt || a.conversationId.localeCompare(b.conversationId));
+}
+var catalogs = /* @__PURE__ */ new Map();
+var scans = /* @__PURE__ */ new Map();
+async function sessionCatalog(dir, refresh = false) {
+  const pending2 = scans.get(dir);
+  if (pending2) return pending2;
+  const cached2 = catalogs.get(dir);
+  if (!refresh && cached2 && cached2.expiresAt > Date.now()) return cached2.items;
+  const scan = scanClaudeSessions(dir).then((items) => {
+    catalogs.delete(dir);
+    catalogs.set(dir, { expiresAt: Date.now() + 250, items });
+    if (catalogs.size > 8) catalogs.delete(catalogs.keys().next().value);
+    return items;
+  }).finally(() => scans.delete(dir));
+  scans.set(dir, scan);
+  return scan;
+}
+async function discoverClaudeSessions(filterPath = "", limit = Infinity, projectsDir = projects()) {
+  const all = await sessionCatalog(projectsDir);
+  return (filterPath ? all.filter((session2) => session2.cwd === filterPath) : all).slice(0, limit).map((session2) => ({ ...session2 }));
 }
 async function discoverClaudeWorkspaces(projectsDir = projects()) {
   const workspaces = /* @__PURE__ */ new Map();
-  for await (const { path, stat: stat12 } of files(projectsDir, "*/*.jsonl")) {
-    const { cwd: cwd2 } = await summarize(path, stat12);
-    if (!cwd2) continue;
+  for (const { cwd: cwd2, parentNativeId, updatedAt } of await sessionCatalog(projectsDir, true)) {
+    if (parentNativeId) continue;
     const workspace2 = workspaces.get(cwd2) ?? { path: cwd2, title: basename6(cwd2) || cwd2, sessionCount: 0, updatedAt: 0 };
     workspace2.sessionCount++;
-    workspace2.updatedAt = Math.max(workspace2.updatedAt, stat12.mtimeMs);
+    workspace2.updatedAt = Math.max(workspace2.updatedAt, updatedAt);
     workspaces.set(cwd2, workspace2);
   }
   return [...workspaces.values()].sort((a, b) => b.updatedAt - a.updatedAt).map(({ updatedAt, ...workspace2 }) => workspace2);
@@ -96055,6 +96112,26 @@ async function readAgyModels(binary) {
     throw new Error("The installed AGY model catalog is unavailable. Retry after checking the Host CLI.");
   }
 }
+function resolveAgyDisplayModel(catalog2, rawLabelOrId) {
+  const label = rawLabelOrId?.trim();
+  if (!label || label.toLowerCase() === "host-settings") return void 0;
+  const lower = label.toLowerCase();
+  for (const model of catalog2?.groups[0]?.models ?? []) {
+    const efforts2 = model.reasoning?.efforts.map((item) => item.id) ?? [];
+    const effort = efforts2.find((id6) => catalog2?.variants.get(model.id + "/" + id6)?.toLowerCase() === lower || (model.name + " (" + id6 + ")").toLowerCase() === lower);
+    if (effort || model.id.toLowerCase() === lower || model.name.toLowerCase() === lower || catalog2?.variants.get(model.id + "/")?.toLowerCase() === lower) {
+      const reasoningEffort = effort ?? model.reasoning?.defaultEffort;
+      return { provider: "antigravity", model: model.id, ...reasoningEffort && { reasoningEffort } };
+    }
+  }
+  if (catalog2 || /^\d+$/.test(label)) return void 0;
+  const variant = label.match(/^(.+?)(?:\s+\((low|medium|high|xhigh|max|thinking)\)|-(low|medium|high|xhigh|max|thinking))$/i);
+  return {
+    provider: "antigravity",
+    model: variant?.[1] ?? label,
+    ...variant && { reasoningEffort: (variant[2] ?? variant[3]).toLowerCase() }
+  };
+}
 function agySelectionArgs(catalog2, modelId, effort) {
   const model = catalog2.groups[0].models.find((item) => item.id === modelId);
   const chosenEffort = effort ?? model?.reasoning?.defaultEffort;
@@ -96173,22 +96250,702 @@ import { spawn as spawn6 } from "node:child_process";
 import { Buffer as Buffer6 } from "node:buffer";
 import { existsSync as existsSync4 } from "node:fs";
 import { stat as stat5 } from "node:fs/promises";
-import { homedir as homedir7 } from "node:os";
-import { join as join14 } from "node:path";
+import { homedir as homedir8 } from "node:os";
+import { join as join15 } from "node:path";
+
+// packages/plugin/src/acp/adapters/antigravity/transcript-loader.ts
+import { promises as fs5, constants as constants8, closeSync, openSync, readSync, realpathSync as realpathSync3, statSync as statSync4 } from "node:fs";
+import { isDeepStrictEqual as isDeepStrictEqual2 } from "node:util";
+import { isAbsolute as isAbsolute8, join as join13, relative as relative3, resolve as resolve7, sep as sep3 } from "node:path";
+import { fileURLToPath as fileURLToPath2 } from "node:url";
+import { homedir as homedir6 } from "node:os";
+import { createRequire as createRequire2 } from "node:module";
+var nodeRequire = createRequire2(import.meta.url);
+function cleanUserPrompt(raw) {
+  if (!raw) return "";
+  raw = stripAgyImageReferences(raw);
+  const match = raw.match(/<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/);
+  if (match && match[1]) {
+    return match[1].trim();
+  }
+  return raw.trim();
+}
+var MAX_CACHED_TRANSCRIPTS = 96;
+var transcripts = /* @__PURE__ */ new Map();
+var pendingReads = /* @__PURE__ */ new Map();
+var recordTimes = /* @__PURE__ */ new WeakMap();
+function identity3(record11) {
+  return JSON.stringify([record11.step_index, record11.type, record11.created_at]);
+}
+async function loadTranscriptEvents(conversationId, sessionId, baseDir = join13(homedir6(), ".gemini/antigravity-cli/brain")) {
+  const path = await transcriptPath(baseDir, conversationId);
+  if (!path) throw new RpcError("HISTORY_UNAVAILABLE", "The native transcript is unavailable.");
+  const previous = pendingReads.get(path);
+  const read = () => loadCachedTranscript(path, baseDir, conversationId, sessionId);
+  const pending2 = previous ? previous.then(read, read) : read();
+  pendingReads.set(path, pending2);
+  try {
+    return await pending2;
+  } catch (error62) {
+    if (error62 instanceof RpcError) throw error62;
+    if (error62.code) throw new RpcError("HISTORY_UNAVAILABLE", "The native transcript could not be read.");
+    throw error62;
+  } finally {
+    if (pendingReads.get(path) === pending2) pendingReads.delete(path);
+  }
+}
+function decodeCompactToolCallArgs(record11) {
+  if (!Array.isArray(record11.tool_calls) || record11.tool_calls.length === 0) return record11;
+  const truncated = record11.truncated_fields?.includes("tool_calls");
+  const calls = record11.tool_calls.map((call) => {
+    if (!call?.args || typeof call.args !== "object" || Array.isArray(call.args)) return call;
+    const entries = Object.entries(call.args);
+    if (!entries.length || !entries.every(([, v]) => typeof v === "string") || !entries.some(([, v]) => /^["{[]/.test(v))) return call;
+    const decoded = [];
+    for (const [key, value] of entries) {
+      let arg = value;
+      if (!truncated || /^(?:["{[]|-?\d|true$|false$|null$)/.test(value)) {
+        try {
+          arg = JSON.parse(value);
+        } catch {
+          if (!truncated) return call;
+        }
+      }
+      decoded.push([key, arg]);
+    }
+    return { ...call, args: Object.fromEntries(decoded) };
+  });
+  return { ...record11, tool_calls: calls };
+}
+async function loadCachedTranscript(path, baseDir, conversationId, sessionId) {
+  const stat12 = await fs5.stat(path);
+  checkSize(stat12.size);
+  let entry = transcripts.get(path);
+  if (!entry || !entry.compact || entry.compact.ino !== stat12.ino || stat12.size < entry.compact.byteOffset) {
+    entry = { rawRecords: [], truncatedIndices: [], fullByIdentity: /* @__PURE__ */ new Map(), dirty: true };
+  }
+  transcripts.delete(path);
+  transcripts.set(path, entry);
+  if (transcripts.size > MAX_CACHED_TRANSCRIPTS) transcripts.delete(transcripts.keys().next().value);
+  if (!sameFile(entry.compact, stat12)) {
+    const delta = await readDelta(path, stat12, entry.compact);
+    if (!delta.append) {
+      entry.rawRecords = [];
+      entry.truncatedIndices = [];
+    }
+    for (const record11 of delta.records) {
+      if (record11.truncated_fields?.length) entry.truncatedIndices.push(entry.rawRecords.length);
+      entry.rawRecords.push(decodeCompactToolCallArgs(record11));
+    }
+    entry.compact = delta.cursor;
+    entry.dirty = true;
+    requireComplete(delta.cursor);
+  }
+  if (entry.truncatedIndices.length) {
+    try {
+      const fullPath = await transcriptPath(baseDir, conversationId, "transcript_full.jsonl");
+      if (!fullPath) throw new RpcError("HISTORY_INCOMPLETE", "The full native transcript is unavailable.");
+      const fullStat = await fs5.stat(fullPath);
+      checkSize(fullStat.size);
+      if (!sameFile(entry.full, fullStat)) {
+        const delta = await readDelta(fullPath, fullStat, entry.full);
+        if (!delta.append) entry.fullByIdentity.clear();
+        for (const record11 of delta.records) entry.fullByIdentity.set(identity3(record11), record11);
+        entry.full = delta.cursor;
+        entry.dirty = true;
+        requireComplete(delta.cursor);
+      }
+    } catch (error62) {
+      if (error62 instanceof RpcError && error62.code !== "HISTORY_UNAVAILABLE") throw error62;
+      throw new RpcError("HISTORY_INCOMPLETE", "The full native transcript is unavailable.");
+    }
+  }
+  const previous = entry.hydrated;
+  if (!entry.dirty && previous?.sessionId === sessionId && !previous.trailingUnflushedTruncated) {
+    return previous.events.map((e) => ({ ...e }));
+  }
+  const records = entry.truncatedIndices.length ? entry.rawRecords.slice() : entry.rawRecords;
+  let trailingUnflushedTruncated = false;
+  for (const index of entry.truncatedIndices) {
+    const record11 = records[index];
+    const restored = entry.fullByIdentity.get(identity3(record11));
+    if (!restored && index > 0 && entry.fullByIdentity.size > 0 && records.slice(index + 1).every((next) => next.type === "GENERIC")) {
+      trailingUnflushedTruncated = true;
+      continue;
+    }
+    if (!restored || restored.truncated_fields?.length || record11.truncated_fields.some((field) => !(field in restored))) {
+      throw new RpcError("HISTORY_INCOMPLETE", "The full native transcript has not completed this record.");
+    }
+    records[index] = restored;
+  }
+  entry.hydrated = await hydrateRecords(
+    conversationId,
+    sessionId,
+    records,
+    trailingUnflushedTruncated,
+    previous?.sessionId === sessionId ? previous : void 0
+  );
+  entry.dirty = false;
+  return entry.hydrated.events.map((e) => ({ ...e }));
+}
+async function hydrateRecords(conversationId, sessionId, records, trailingUnflushedTruncated, previous) {
+  let checkpoint = { recordIndex: 0, seq: 0, turn: 0, step: 1, turnOpen: false, plannerSeen: false };
+  if (previous && previous.checkpoint.recordIndex < records.length) {
+    const end = previous.checkpoint.recordIndex;
+    let i2 = 0;
+    while (i2 < end && previous.records[i2] === records[i2]) i2++;
+    if (i2 === end) checkpoint = previous.checkpoint;
+  }
+  const events = previous?.events.slice(0, checkpoint.seq) ?? [];
+  let currentSeq = checkpoint.seq;
+  let currentTurn = checkpoint.turn;
+  let currentStep = checkpoint.step;
+  let { turnOpen, plannerSeen } = checkpoint;
+  const replayStart = currentSeq;
+  const push2 = (type, data2, time3, surface = false) => {
+    events.push({
+      type: "event",
+      event: {
+        type,
+        seq: currentSeq++,
+        time: time3,
+        data: data2,
+        ...surface ? { surfaceOp: "append" } : {}
+      }
+    });
+  };
+  for (let recordIndex = checkpoint.recordIndex; recordIndex < records.length; recordIndex++) {
+    const record11 = records[recordIndex];
+    if (record11.type === "PLANNER_RESPONSE" || record11.type === "USER_INPUT") {
+      checkpoint = { recordIndex, seq: currentSeq, turn: currentTurn, step: currentStep, turnOpen, plannerSeen };
+    }
+    const time3 = record11.created_at ? new Date(record11.created_at).getTime() : recordTimes.get(record11) ?? Date.now();
+    if (!record11.created_at) recordTimes.set(record11, time3);
+    if (record11.type === "USER_INPUT") {
+      if (turnOpen) {
+        push2("step/end", { turn: currentTurn, step: currentStep }, time3);
+        push2("turn/end", { turn: currentTurn, reason: { kind: "completed" } }, time3);
+        turnOpen = false;
+      }
+      currentTurn += 1;
+      currentStep = 1;
+      plannerSeen = false;
+      turnOpen = true;
+      push2("turn/start", { turn: currentTurn }, time3);
+      push2("step/start", { turn: currentTurn, step: currentStep }, time3);
+      const text = cleanUserPrompt(record11.content);
+      const images = await Promise.all(agyImageReferences(record11.content ?? "").map((path) => readAgyImage(conversationId, path)));
+      if (images.some((image) => image === void 0)) throw new RpcError("HISTORY_INCOMPLETE", "A native transcript image is unavailable.");
+      push2("user/message", {
+        id: `user:${record11.step_index}`,
+        role: "user",
+        content: [...text ? [{ type: "text", text }] : [], ...images],
+        source: { kind: "user" }
+      }, time3, true);
+    } else if (record11.type === "PLANNER_RESPONSE") {
+      if (!turnOpen) {
+        currentTurn += 1;
+        turnOpen = true;
+        push2("turn/start", { turn: currentTurn }, time3);
+        push2("step/start", { turn: currentTurn, step: currentStep }, time3);
+      }
+      if (plannerSeen) {
+        push2("step/end", { turn: currentTurn, step: currentStep }, time3);
+        currentStep += 1;
+        push2("step/start", { turn: currentTurn, step: currentStep }, time3);
+      }
+      plannerSeen = true;
+      if (record11.content?.trim() || record11.thinking?.trim() || record11.tool_calls?.length) {
+        const contentBlocks2 = [];
+        if (record11.thinking && record11.thinking.trim() !== "") {
+          contentBlocks2.push({ type: "reasoning", text: record11.thinking.trim() });
+        }
+        if (record11.content?.trim()) contentBlocks2.push({ type: "text", text: record11.content });
+        const names = /* @__PURE__ */ new Map();
+        for (const call of record11.tool_calls ?? []) {
+          const name2 = typeof call.name === "string" && call.name.length > 0 ? call.name : "tool";
+          const index = names.get(name2) ?? 0;
+          names.set(name2, index + 1);
+          contentBlocks2.push({
+            type: "tool-call",
+            id: `${record11.step_index}:${name2}${index ? `:${index}` : ""}`,
+            name: name2,
+            arguments: typeof call.args === "object" && call.args !== null ? JSON.stringify(call.args) : "{}"
+          });
+        }
+        push2("assistant/message", {
+          turn: currentTurn,
+          step: currentStep,
+          message: {
+            id: `${sessionId}:${record11.step_index}`,
+            role: "assistant",
+            content: contentBlocks2,
+            source: { kind: "model", provider: "antigravity", model: typeof record11.model === "string" ? record11.model : "" }
+          },
+          // The official reader requires both the model route and an iterable
+          // stream even when restoring history without token usage samples.
+          stream: []
+        }, time3, true);
+      }
+      if (Array.isArray(record11.tool_calls)) {
+        const returns = [];
+        let settledBatch = false;
+        for (let index = recordIndex + 1; index < records.length; index++) {
+          const next = records[index];
+          if (next.type === "PLANNER_RESPONSE" || next.type === "USER_INPUT") {
+            settledBatch = true;
+            break;
+          }
+          if (next.type === "GENERIC") returns.push(next);
+        }
+        let toolIndex = 0;
+        const names = /* @__PURE__ */ new Map();
+        for (const call of record11.tool_calls) {
+          const nativeReturn = toolIndex < returns.length ? returns[toolIndex] : void 0;
+          toolIndex += 1;
+          const missingSettledReturn = settledBatch && returns.length > 0 && nativeReturn === void 0 && call.result === void 0;
+          const pendingLiveReturn = !settledBatch && returns.length > 0 && nativeReturn === void 0 && call.result === void 0;
+          const output2 = call.result ?? nativeReturn?.content ?? (missingSettledReturn ? "Tool execution was interrupted before returning output." : void 0);
+          const header = typeof output2 === "string" ? output2.replace(/^(?:(?:Created|Completed) At: [^\n]*\n)+/, "") : "";
+          const exitCode = /^Command exited with code (-?\d+)\./.exec(header)?.[1];
+          const failed = missingSettledReturn || call.status === "ERROR" || nativeReturn?.status === "ERROR" || exitCode !== void 0 && Number(exitCode) !== 0;
+          const toolName = typeof call.name === "string" && call.name.length > 0 ? call.name : "tool";
+          const index = names.get(toolName) ?? 0;
+          names.set(toolName, index + 1);
+          const callId = `${record11.step_index}:${toolName}${index ? `:${index}` : ""}`;
+          push2("tool/call", {
+            turn: currentTurn,
+            step: currentStep,
+            callId,
+            name: toolName,
+            arguments: typeof call.args === "object" && call.args !== null ? JSON.stringify(call.args) : "{}",
+            toolCallId: callId,
+            toolName,
+            status: failed ? "failed" : pendingLiveReturn || call.status === "CALLING" || call.status === "EXECUTING" ? "pending" : "finished"
+          }, time3, false);
+          if (output2 !== void 0) push2("tool/result", {
+            turn: currentTurn,
+            step: currentStep,
+            message: {
+              id: `${callId}:result`,
+              role: "user",
+              content: [{
+                type: "tool-result",
+                toolCallId: callId,
+                content: [{ type: "text", text: typeof output2 === "string" ? output2 : JSON.stringify(output2) }],
+                ...failed ? { isError: true } : {}
+              }],
+              source: { kind: "tool", callId }
+            }
+          }, nativeReturn?.created_at ? new Date(nativeReturn.created_at).getTime() : time3, true);
+        }
+      }
+    }
+  }
+  if (turnOpen) {
+    const settledAt = events.at(-1)?.event.time ?? Date.now();
+    push2("step/end", { turn: currentTurn, step: currentStep }, settledAt);
+    push2("turn/end", { turn: currentTurn, reason: { kind: "completed" } }, settledAt);
+  }
+  let i = replayStart;
+  while (previous && i < events.length && i < previous.events.length && isDeepStrictEqual2(previous.events[i].event, events[i].event)) {
+    events[i] = previous.events[i];
+    i++;
+  }
+  for (; i < events.length; i++) freezeEvent(events[i].event);
+  return { sessionId, trailingUnflushedTruncated, records, events, checkpoint };
+}
+async function querySqliteJson(dbPath, sql, params = []) {
+  try {
+    const { DatabaseSync } = nodeRequire("node:sqlite");
+    const db = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      const stmt = db.prepare(sql);
+      const rows = stmt.all(...params);
+      return rows;
+    } finally {
+      db.close();
+    }
+  } catch {
+  }
+  try {
+    const { execFile: execFile4 } = await import("node:child_process");
+    const { promisify: promisify5 } = await import("node:util");
+    const execFileAsync3 = promisify5(execFile4);
+    let formattedSql = sql;
+    for (const p of params) {
+      const val = typeof p === "number" ? String(p) : `'${String(p).replace(/'/g, "''")}'`;
+      formattedSql = formattedSql.replace("?", val);
+    }
+    const { stdout } = await execFileAsync3("sqlite3", [dbPath, "-json", formattedSql]);
+    return JSON.parse(stdout || "[]");
+  } catch {
+    throw new RpcError("HISTORY_UNAVAILABLE", "The native conversation database could not be read.");
+  }
+}
+async function discoverAntigravityWorkspaces(dbPath = join13(homedir6(), ".gemini/antigravity-cli/conversation_summaries.db"), baseDir = join13(homedir6(), ".gemini/antigravity-cli/brain")) {
+  try {
+    await fs5.stat(dbPath);
+  } catch (error62) {
+    if (error62.code === "ENOENT") return [];
+    throw new RpcError("HISTORY_UNAVAILABLE", "The native workspace index could not be read.");
+  }
+  const sql = "SELECT conversation_id, workspace_uris, step_count, title FROM conversation_summaries ORDER BY step_count DESC;";
+  const rows = await querySqliteJson(dbPath, sql);
+  const paths = /* @__PURE__ */ new Set();
+  for (const row of rows) {
+    if (!row?.workspace_uris) continue;
+    if (!(row.step_count && row.step_count > 0) && !row.title?.trim() && !await readTranscriptSummary(baseDir, row.conversation_id)) continue;
+    try {
+      const uris = JSON.parse(row.workspace_uris);
+      if (Array.isArray(uris)) {
+        for (const u of uris) {
+          if (typeof u === "string" && u.startsWith("file://")) {
+            try {
+              const p = fileURLToPath2(u);
+              const imageRelative = relative3(AGY_IMAGE_ROOT, p);
+              const imageCache = imageRelative === "" || !isAbsolute8(imageRelative) && imageRelative !== ".." && !imageRelative.startsWith(`..${sep3}`);
+              if (!imageCache) paths.add(p);
+            } catch {
+            }
+          }
+        }
+      }
+    } catch {
+    }
+  }
+  const verified = [];
+  for (const p of paths) {
+    try {
+      const s = await fs5.stat(p);
+      if (s.isDirectory()) verified.push(p);
+    } catch {
+    }
+  }
+  return verified;
+}
+async function readTranscriptSummary(baseDir, conversationId) {
+  const path = await transcriptPath(baseDir, conversationId);
+  if (path === void 0) return void 0;
+  try {
+    const stat12 = await fs5.stat(path);
+    const handle = await fs5.open(path, "r");
+    let firstLine;
+    try {
+      const parts = [];
+      let size2 = 0;
+      while (true) {
+        const buffer3 = Buffer.alloc(Math.min(4096, MAX_AGENT_ACP_TRANSFER_BYTES + 1 - size2));
+        const { bytesRead } = await handle.read(buffer3);
+        if (!bytesRead) break;
+        const newline = buffer3.subarray(0, bytesRead).indexOf(10);
+        const part = buffer3.subarray(0, newline < 0 ? bytesRead : newline);
+        size2 += part.length;
+        if (size2 > MAX_AGENT_ACP_TRANSFER_BYTES) throw new RpcError("HISTORY_TOO_LARGE", "The native transcript summary exceeds the history limit.");
+        parts.push(part);
+        if (newline >= 0) break;
+      }
+      firstLine = Buffer.concat(parts).toString("utf8");
+    } finally {
+      await handle.close();
+    }
+    return parseSummary(firstLine, conversationId, stat12.mtimeMs);
+  } catch (error62) {
+    if (error62 instanceof RpcError) throw error62;
+    throw new RpcError("HISTORY_UNAVAILABLE", "The native transcript summary could not be read.");
+  }
+}
+function parseSummary(firstLine, conversationId, mtimeMs) {
+  if (!firstLine.trim()) return void 0;
+  let record11;
+  try {
+    record11 = JSON.parse(firstLine);
+  } catch {
+    throw new RpcError("HISTORY_INCOMPLETE", "The native transcript summary contains an invalid record.");
+  }
+  if (!record11 || typeof record11.type !== "string" || record11.content !== void 0 && typeof record11.content !== "string") {
+    throw new RpcError("HISTORY_INCOMPLETE", "The native transcript summary contains an invalid record.");
+  }
+  const title = record11.type === "USER_INPUT" ? cleanUserPrompt(record11.content).split("\n")[0]?.trim().slice(0, 40) || (agyImageReferences(record11.content ?? "").length > 0 ? "Image" : "Untitled Session") : "Untitled Session";
+  return { conversationId, title, createdAt: record11.created_at ? new Date(record11.created_at).getTime() : mtimeMs, updatedAt: mtimeMs };
+}
+var lineageIndexes = /* @__PURE__ */ new Map();
+function decodeCompactString(value) {
+  if (typeof value !== "string") return "";
+  const trimmed = value.trim();
+  if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (typeof parsed === "string") return parsed.trim();
+    } catch {
+    }
+  }
+  return trimmed;
+}
+function subagentLinks(bytes) {
+  if (!bytes.includes("invoke_subagent")) return [];
+  const links = [];
+  let calls;
+  let index = 0;
+  for (const line of bytes.toString("utf8").split("\n")) {
+    if (!line.trim()) continue;
+    let record11;
+    try {
+      record11 = JSON.parse(line);
+    } catch {
+      break;
+    }
+    if (record11?.type === "PLANNER_RESPONSE") {
+      calls = Array.isArray(record11.tool_calls) ? record11.tool_calls : void 0;
+      index = 0;
+    } else if (record11?.type === "USER_INPUT") {
+      calls = void 0;
+    } else if (record11?.type === "GENERIC" && calls) {
+      const call = calls[index++];
+      if (call?.name !== "invoke_subagent" || typeof record11.content !== "string") continue;
+      const childId = /"conversationId"\s*:\s*"([a-zA-Z0-9_-]{1,256})"/.exec(record11.content)?.[1];
+      if (!childId) continue;
+      const role2 = decodeCompactString(call.args?.Role);
+      const typeName = decodeCompactString(call.args?.TypeName);
+      links.push({ childId, ...role2 && { role: role2 }, ...typeName && { typeName } });
+    }
+  }
+  return links;
+}
+var defaultBrain = () => join13(homedir6(), ".gemini/antigravity-cli/brain");
+var catalogsByBrain = /* @__PURE__ */ new Map();
+function transcriptModel(bytes) {
+  if (!bytes.includes("<USER_SETTINGS_CHANGE>")) return void 0;
+  let latest;
+  for (const line of bytes.toString("utf8").split("\n")) {
+    if (!line.includes("<USER_SETTINGS_CHANGE>")) continue;
+    let row;
+    try {
+      row = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (typeof row?.content !== "string") continue;
+    for (const change of row.content.matchAll(/<USER_SETTINGS_CHANGE>([\s\S]*?)(?:<\/USER_SETTINGS_CHANGE>|$)/g)) {
+      const label = /The user changed setting `Model Selection` from [^\n]*? to ([^\n]+?)\.(?=\s|$)/.exec(change[1])?.[1];
+      if (label) latest = label.trim().replace(/^`(.*)`$/, "$1");
+    }
+  }
+  return latest;
+}
+async function settingsModel(brain) {
+  const path = join13(brain, "..", "settings.json");
+  try {
+    const stat12 = await fs5.lstat(path);
+    if (!stat12.isFile() || stat12.size > 1024 * 1024) return void 0;
+    const { model } = JSON.parse((await readRange(path, stat12, 0)).toString("utf8"));
+    return typeof model === "string" ? model : void 0;
+  } catch {
+    return void 0;
+  }
+}
+async function effectiveAgySelection(id6, brain = defaultBrain(), catalog2) {
+  if (catalog2) catalogsByBrain.set(resolve7(brain), catalog2);
+  const path = await transcriptPath(brain, id6);
+  let label;
+  if (path) {
+    const stat12 = await fs5.stat(path);
+    const cached2 = lineageIndexes.get(await fs5.realpath(brain))?.get(id6);
+    label = cached2 && cached2.ino === stat12.ino && cached2.size === stat12.size && cached2.mtimeMs === stat12.mtimeMs ? cached2.modelLabel : stat12.size <= MAX_AGENT_ACP_TRANSFER_BYTES ? transcriptModel(await readRange(path, stat12, 0)) : void 0;
+  }
+  return resolveAgyDisplayModel(catalog2, label ?? await settingsModel(brain)) ?? resolveAgyDisplayModel(catalog2, catalog2?.groups[0]?.models[0]?.id);
+}
+function readSmallTranscript(path, size2) {
+  const fd = openSync(path, constants8.O_RDONLY | (constants8.O_NOFOLLOW ?? 0));
+  try {
+    const bytes = Buffer.allocUnsafe(size2);
+    if (readSync(fd, bytes, 0, size2, 0) !== size2) {
+      throw new RpcError("HISTORY_INCOMPLETE", "The native transcript changed during the read.");
+    }
+    return bytes;
+  } finally {
+    closeSync(fd);
+  }
+}
+async function scanLineage(baseDir, needsSummary) {
+  const files2 = /* @__PURE__ */ new Map();
+  const children = /* @__PURE__ */ new Map();
+  let root2;
+  let ids;
+  try {
+    root2 = await fs5.realpath(baseDir);
+    ids = await fs5.readdir(root2);
+  } catch (error62) {
+    if (error62.code === "ENOENT") return { files: files2, children };
+    throw new RpcError("HISTORY_UNAVAILABLE", "The native history directory could not be read.");
+  }
+  const previous = lineageIndexes.get(root2);
+  for (const id6 of ids) {
+    if (id6 === "tempmediaStorage" || !/^[a-zA-Z0-9_-]{1,256}$/.test(id6)) continue;
+    const path = join13(root2, id6, ".system_generated", "logs", "transcript.jsonl");
+    let file2;
+    try {
+      if (realpathSync3.native(path) !== path) continue;
+      const stat12 = statSync4(path);
+      if (!stat12.isFile()) continue;
+      file2 = previous?.get(id6);
+      if (!file2 || file2.ino !== stat12.ino || file2.size !== stat12.size || file2.mtimeMs !== stat12.mtimeMs) {
+        file2 = { ino: stat12.ino, size: stat12.size, mtimeMs: stat12.mtimeMs, links: [] };
+        if (stat12.size <= MAX_AGENT_ACP_TRANSFER_BYTES) {
+          const bytes = stat12.size <= 4096 ? readSmallTranscript(path, stat12.size) : await readRange(path, stat12, 0);
+          file2.links = subagentLinks(bytes);
+          file2.modelLabel = transcriptModel(bytes);
+          if (needsSummary(id6)) {
+            const end = bytes.indexOf(10);
+            file2.summary = parseSummary(bytes.toString("utf8", 0, end < 0 ? bytes.length : end), id6, stat12.mtimeMs) ?? null;
+          }
+        }
+      }
+      if (needsSummary(id6) && file2.summary === void 0) file2.summary = await readTranscriptSummary(baseDir, id6) ?? null;
+    } catch (error62) {
+      if (error62.code === "ENOENT" || error62.code === "ENOTDIR") continue;
+      if (!needsSummary(id6)) continue;
+      if (error62 instanceof RpcError) throw error62;
+      throw new RpcError("HISTORY_UNAVAILABLE", "The native transcript summary could not be read.");
+    }
+    files2.set(id6, file2);
+    for (const link3 of file2.links) children.set(link3.childId, { parentNativeId: id6, role: link3.role });
+  }
+  lineageIndexes.delete(root2);
+  lineageIndexes.set(root2, files2);
+  if (lineageIndexes.size > MAX_CACHED_TRANSCRIPTS) lineageIndexes.delete(lineageIndexes.keys().next().value);
+  return { files: files2, children };
+}
+async function applyLineage(sessions, children, files2, brain) {
+  const fallback = await settingsModel(brain);
+  const catalog2 = catalogsByBrain.get(resolve7(brain));
+  return sessions.map((session2) => {
+    const selection = resolveAgyDisplayModel(catalog2, files2.get(session2.conversationId)?.modelLabel ?? fallback) ?? resolveAgyDisplayModel(catalog2, catalog2?.groups[0]?.models[0]?.id);
+    if (selection) session2 = { ...session2, selection };
+    const child = children.get(session2.conversationId);
+    if (!child) return session2;
+    const defaultTitle = !session2.title || session2.title === "Antigravity" || session2.title === "Untitled Session";
+    return {
+      ...session2,
+      parentNativeId: child.parentNativeId,
+      ...child.role && { agentRole: child.role },
+      title: defaultTitle && child.role ? child.role : session2.title
+    };
+  });
+}
+async function discoverAntigravitySessions(workspacePath, limit = 30, baseDir = join13(homedir6(), ".gemini/antigravity-cli/brain"), dbPath = join13(homedir6(), ".gemini/antigravity-cli/conversation_summaries.db")) {
+  const requestedWorkspace = workspacePath.trim() === "" ? void 0 : resolve7(workspacePath);
+  try {
+    await fs5.stat(dbPath);
+    const rows = await querySqliteJson(
+      dbPath,
+      "SELECT conversation_id, title, workspace_uris, step_count, last_modified_time FROM conversation_summaries ORDER BY last_modified_time DESC;"
+    );
+    const scoped = requestedWorkspace === void 0 ? rows : rows.filter((row) => workspaceMatches(row.workspace_uris, requestedWorkspace));
+    if (!scoped.length) return [];
+    const untitled = new Set(scoped.filter((row) => !row.title?.trim()).map((row) => row.conversation_id));
+    const { files: files3, children: children2 } = await scanLineage(baseDir, (id6) => untitled.has(id6));
+    const summaries2 = [];
+    for (const row of scoped) {
+      const transcript = files3.get(row.conversation_id)?.summary ?? void 0;
+      if (!row.step_count && !row.title?.trim()) {
+        if (transcript !== void 0) summaries2.push({ ...transcript });
+        continue;
+      }
+      const time3 = row.last_modified_time ? new Date(row.last_modified_time).getTime() : Date.now();
+      summaries2.push({
+        conversationId: row.conversation_id,
+        title: row.title?.trim() || transcript?.title || "Untitled Session",
+        createdAt: time3,
+        updatedAt: time3
+      });
+    }
+    const selected = summaries2.sort((a, b) => b.updatedAt - a.updatedAt).slice(0, limit);
+    for (const item of selected.slice(0, 32)) {
+      const file2 = files3.get(item.conversationId);
+      if (file2 && file2.mtimeMs > item.updatedAt) item.updatedAt = file2.mtimeMs;
+    }
+    return applyLineage(selected.sort((a, b) => b.updatedAt - a.updatedAt), children2, files3, baseDir);
+  } catch (error62) {
+    if (error62.code !== "ENOENT") throw error62;
+    if (requestedWorkspace !== void 0) throw new RpcError("HISTORY_UNAVAILABLE", "The native workspace history index is unavailable.");
+  }
+  if (requestedWorkspace !== void 0) throw new RpcError("HISTORY_UNAVAILABLE", "The native workspace history index is unavailable.");
+  const { files: files2, children } = await scanLineage(baseDir, (id6) => id6.includes("-"));
+  const results = [];
+  for (const [id6, file2] of files2) {
+    if (id6.includes("-") && file2.summary) results.push({ ...file2.summary });
+  }
+  results.sort((a, b) => b.updatedAt - a.updatedAt);
+  return applyLineage(results.slice(0, limit), children, files2, baseDir);
+}
+function workspaceMatches(rawUris, requestedWorkspace) {
+  if (rawUris === void 0) return false;
+  try {
+    const uris = JSON.parse(rawUris);
+    return Array.isArray(uris) && uris.some((uri) => {
+      if (typeof uri !== "string") return false;
+      try {
+        return resolve7(fileURLToPath2(uri)) === requestedWorkspace;
+      } catch {
+        return false;
+      }
+    });
+  } catch {
+    return false;
+  }
+}
+async function transcriptPath(baseDir, conversationId, name2 = "transcript.jsonl") {
+  if (!/^[a-zA-Z0-9_-]{1,256}$/.test(conversationId)) return void 0;
+  try {
+    const root2 = await fs5.realpath(baseDir);
+    const expected = join13(root2, conversationId, ".system_generated", "logs", name2);
+    return await fs5.realpath(expected) === expected ? expected : void 0;
+  } catch (error62) {
+    if (error62.code === "ENOENT") return void 0;
+    throw new RpcError("HISTORY_UNAVAILABLE", "The native transcript path could not be read.");
+  }
+}
+async function isUninitializedAntigravityTranscript(conversationId, baseDir = join13(homedir6(), ".gemini/antigravity-cli/brain")) {
+  if (!/^[a-zA-Z0-9_-]{1,256}$/.test(conversationId)) return false;
+  try {
+    const root2 = await fs5.realpath(baseDir).catch((err5) => {
+      if (err5.code === "ENOENT") return resolve7(baseDir);
+      throw err5;
+    });
+    const convDir = join13(root2, conversationId);
+    const convStat = await fs5.lstat(convDir).catch((err5) => {
+      if (err5.code === "ENOENT") return null;
+      throw err5;
+    });
+    if (convStat !== null) {
+      if (convStat.isSymbolicLink() || !convStat.isDirectory()) return false;
+      if (await fs5.realpath(convDir) !== convDir) return false;
+    }
+    const logPath = join13(convDir, ".system_generated", "logs", "transcript.jsonl");
+    const logStat = await fs5.lstat(logPath).catch((err5) => {
+      if (err5.code === "ENOENT") return null;
+      throw err5;
+    });
+    return logStat === null;
+  } catch {
+    return false;
+  }
+}
 
 // packages/plugin/src/acp/adapters/antigravity/transcript-watcher.ts
-import { promises as fs5 } from "node:fs";
-import { join as join13 } from "node:path";
+import { promises as fs6 } from "node:fs";
+import { join as join14 } from "node:path";
 import { EventEmitter as EventEmitter2 } from "node:events";
-import { homedir as homedir6 } from "node:os";
+import { homedir as homedir7 } from "node:os";
 var TranscriptWatcher = class extends EventEmitter2 {
-  constructor(conversationId, baseDir = join13(homedir6(), ".gemini/antigravity-cli/brain")) {
+  constructor(conversationId, baseDir = join14(homedir7(), ".gemini/antigravity-cli/brain")) {
     super();
     this.conversationId = conversationId;
     this.baseDir = baseDir;
-    const brainDir = join13(this.baseDir, conversationId, ".system_generated/logs");
-    this.transcriptPath = join13(brainDir, "transcript.jsonl");
-    this.transcriptFullPath = join13(brainDir, "transcript_full.jsonl");
+    const brainDir = join14(this.baseDir, conversationId, ".system_generated/logs");
+    this.transcriptPath = join14(brainDir, "transcript.jsonl");
+    this.transcriptFullPath = join14(brainDir, "transcript_full.jsonl");
   }
   offset = 0;
   lineRemainder = "";
@@ -96235,12 +96992,12 @@ var TranscriptWatcher = class extends EventEmitter2 {
   async readNewLines() {
     let stat12;
     try {
-      stat12 = await fs5.stat(this.transcriptPath);
+      stat12 = await fs6.stat(this.transcriptPath);
     } catch {
       return;
     }
     if (stat12.size <= this.offset) return;
-    const handle = await fs5.open(this.transcriptPath, "r");
+    const handle = await fs6.open(this.transcriptPath, "r");
     try {
       const bytesToRead = stat12.size - this.offset;
       const buffer3 = Buffer.alloc(bytesToRead);
@@ -96304,7 +97061,7 @@ var TranscriptWatcher = class extends EventEmitter2 {
   }
   async enrichFromFullTranscript(record11) {
     try {
-      const content = await fs5.readFile(this.transcriptFullPath, "utf-8");
+      const content = await fs6.readFile(this.transcriptFullPath, "utf-8");
       const lines = content.split("\n");
       for (const line of lines) {
         const trimmed = line.trim();
@@ -96332,9 +97089,9 @@ var AntigravityAcpError = class extends Error {
     this.name = "AntigravityAcpError";
   }
 };
-function antigravitySpawnEnv(baseEnv = process.env, homeDir = homedir7()) {
+function antigravitySpawnEnv(baseEnv = process.env, homeDir = homedir8()) {
   if (process.platform === "linux" && !baseEnv.SSH_CONNECTION && !baseEnv.SSH_CLIENT && !baseEnv.SSH_TTY) {
-    if (!baseEnv.DISPLAY && !baseEnv.WAYLAND_DISPLAY || Boolean(baseEnv.INVOCATION_ID || baseEnv.JOURNAL_STREAM) || existsSync4(join14(baseEnv.HOME || homeDir, ".gemini/antigravity-cli/antigravity-oauth-token"))) {
+    if (!baseEnv.DISPLAY && !baseEnv.WAYLAND_DISPLAY || Boolean(baseEnv.INVOCATION_ID || baseEnv.JOURNAL_STREAM) || existsSync4(join15(baseEnv.HOME || homeDir, ".gemini/antigravity-cli/antigravity-oauth-token"))) {
       return { ...baseEnv, SSH_CONNECTION: "127.0.0.1 0 127.0.0.1 22" };
     }
   }
@@ -96414,9 +97171,9 @@ var AntigravityAcpClient = class _AntigravityAcpClient {
   }
   async readTranscriptMtimeMs(conversationId = this.activeConversationId) {
     if (!conversationId) return 0;
-    const brain = this.brainDir ?? join14(homedir7(), ".gemini/antigravity-cli/brain");
+    const brain = this.brainDir ?? join15(homedir8(), ".gemini/antigravity-cli/brain");
     try {
-      return (await stat5(join14(brain, conversationId, ".system_generated/logs/transcript.jsonl"))).mtimeMs;
+      return (await stat5(join15(brain, conversationId, ".system_generated/logs/transcript.jsonl"))).mtimeMs;
     } catch (error62) {
       if (error62.code === "ENOENT") return 0;
       throw error62;
@@ -96533,11 +97290,12 @@ var AntigravityAcpClient = class _AntigravityAcpClient {
     }
     if (method === "dsh/sessionModels") {
       const sessionId2 = String(params.sessionId);
-      const catalog2 = await this.readModels();
+      const catalog2 = await this.readModels().catch(() => void 0);
+      const current = this.selections.get(sessionId2) ?? await effectiveAgySelection(sessionId2, this.brainDir, catalog2);
       return {
-        current: this.selections.get(sessionId2) ?? { provider: "antigravity", model: "host-settings" },
-        routable: true,
-        groups: catalog2.groups,
+        current: current ?? { provider: "antigravity", model: "host-settings" },
+        routable: Boolean(catalog2),
+        groups: catalog2?.groups ?? [],
         failures: []
       };
     }
@@ -97677,638 +98435,6 @@ function sessionIdFromParams(method, params) {
 }
 function isSessionMutation(method) {
   return method === "session/prompt" || method === "session/cancel" || method === "dsh/selectModel" || method === "dsh/selectPermission" || method === "dsh/toolCall";
-}
-
-// packages/plugin/src/acp/adapters/antigravity/transcript-loader.ts
-import { promises as fs6, constants as constants8, closeSync, openSync, readSync, realpathSync as realpathSync3, statSync as statSync4 } from "node:fs";
-import { isDeepStrictEqual as isDeepStrictEqual2 } from "node:util";
-import { isAbsolute as isAbsolute8, join as join15, relative as relative3, resolve as resolve7, sep as sep3 } from "node:path";
-import { fileURLToPath as fileURLToPath2 } from "node:url";
-import { homedir as homedir8 } from "node:os";
-import { createRequire as createRequire2 } from "node:module";
-var nodeRequire = createRequire2(import.meta.url);
-function cleanUserPrompt(raw) {
-  if (!raw) return "";
-  raw = stripAgyImageReferences(raw);
-  const match = raw.match(/<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/);
-  if (match && match[1]) {
-    return match[1].trim();
-  }
-  return raw.trim();
-}
-var MAX_CACHED_TRANSCRIPTS = 96;
-var transcripts = /* @__PURE__ */ new Map();
-var pendingReads = /* @__PURE__ */ new Map();
-var recordTimes = /* @__PURE__ */ new WeakMap();
-function identity3(record11) {
-  return JSON.stringify([record11.step_index, record11.type, record11.created_at]);
-}
-async function loadTranscriptEvents(conversationId, sessionId, baseDir = join15(homedir8(), ".gemini/antigravity-cli/brain")) {
-  const path = await transcriptPath(baseDir, conversationId);
-  if (!path) throw new RpcError("HISTORY_UNAVAILABLE", "The native transcript is unavailable.");
-  const previous = pendingReads.get(path);
-  const read = () => loadCachedTranscript(path, baseDir, conversationId, sessionId);
-  const pending2 = previous ? previous.then(read, read) : read();
-  pendingReads.set(path, pending2);
-  try {
-    return await pending2;
-  } catch (error62) {
-    if (error62 instanceof RpcError) throw error62;
-    if (error62.code) throw new RpcError("HISTORY_UNAVAILABLE", "The native transcript could not be read.");
-    throw error62;
-  } finally {
-    if (pendingReads.get(path) === pending2) pendingReads.delete(path);
-  }
-}
-function decodeCompactToolCallArgs(record11) {
-  if (!Array.isArray(record11.tool_calls) || record11.tool_calls.length === 0) return record11;
-  const truncated = record11.truncated_fields?.includes("tool_calls");
-  const calls = record11.tool_calls.map((call) => {
-    if (!call?.args || typeof call.args !== "object" || Array.isArray(call.args)) return call;
-    const entries = Object.entries(call.args);
-    if (!entries.length || !entries.every(([, v]) => typeof v === "string") || !entries.some(([, v]) => /^["{[]/.test(v))) return call;
-    const decoded = [];
-    for (const [key, value] of entries) {
-      let arg = value;
-      if (!truncated || /^(?:["{[]|-?\d|true$|false$|null$)/.test(value)) {
-        try {
-          arg = JSON.parse(value);
-        } catch {
-          if (!truncated) return call;
-        }
-      }
-      decoded.push([key, arg]);
-    }
-    return { ...call, args: Object.fromEntries(decoded) };
-  });
-  return { ...record11, tool_calls: calls };
-}
-async function loadCachedTranscript(path, baseDir, conversationId, sessionId) {
-  const stat12 = await fs6.stat(path);
-  checkSize(stat12.size);
-  let entry = transcripts.get(path);
-  if (!entry || !entry.compact || entry.compact.ino !== stat12.ino || stat12.size < entry.compact.byteOffset) {
-    entry = { rawRecords: [], truncatedIndices: [], fullByIdentity: /* @__PURE__ */ new Map(), dirty: true };
-  }
-  transcripts.delete(path);
-  transcripts.set(path, entry);
-  if (transcripts.size > MAX_CACHED_TRANSCRIPTS) transcripts.delete(transcripts.keys().next().value);
-  if (!sameFile(entry.compact, stat12)) {
-    const delta = await readDelta(path, stat12, entry.compact);
-    if (!delta.append) {
-      entry.rawRecords = [];
-      entry.truncatedIndices = [];
-    }
-    for (const record11 of delta.records) {
-      if (record11.truncated_fields?.length) entry.truncatedIndices.push(entry.rawRecords.length);
-      entry.rawRecords.push(decodeCompactToolCallArgs(record11));
-    }
-    entry.compact = delta.cursor;
-    entry.dirty = true;
-    requireComplete(delta.cursor);
-  }
-  if (entry.truncatedIndices.length) {
-    try {
-      const fullPath = await transcriptPath(baseDir, conversationId, "transcript_full.jsonl");
-      if (!fullPath) throw new RpcError("HISTORY_INCOMPLETE", "The full native transcript is unavailable.");
-      const fullStat = await fs6.stat(fullPath);
-      checkSize(fullStat.size);
-      if (!sameFile(entry.full, fullStat)) {
-        const delta = await readDelta(fullPath, fullStat, entry.full);
-        if (!delta.append) entry.fullByIdentity.clear();
-        for (const record11 of delta.records) entry.fullByIdentity.set(identity3(record11), record11);
-        entry.full = delta.cursor;
-        entry.dirty = true;
-        requireComplete(delta.cursor);
-      }
-    } catch (error62) {
-      if (error62 instanceof RpcError && error62.code !== "HISTORY_UNAVAILABLE") throw error62;
-      throw new RpcError("HISTORY_INCOMPLETE", "The full native transcript is unavailable.");
-    }
-  }
-  const previous = entry.hydrated;
-  if (!entry.dirty && previous?.sessionId === sessionId && !previous.trailingUnflushedTruncated) {
-    return previous.events.map((e) => ({ ...e }));
-  }
-  const records = entry.truncatedIndices.length ? entry.rawRecords.slice() : entry.rawRecords;
-  let trailingUnflushedTruncated = false;
-  for (const index of entry.truncatedIndices) {
-    const record11 = records[index];
-    const restored = entry.fullByIdentity.get(identity3(record11));
-    if (!restored && index > 0 && entry.fullByIdentity.size > 0 && records.slice(index + 1).every((next) => next.type === "GENERIC")) {
-      trailingUnflushedTruncated = true;
-      continue;
-    }
-    if (!restored || restored.truncated_fields?.length || record11.truncated_fields.some((field) => !(field in restored))) {
-      throw new RpcError("HISTORY_INCOMPLETE", "The full native transcript has not completed this record.");
-    }
-    records[index] = restored;
-  }
-  entry.hydrated = await hydrateRecords(
-    conversationId,
-    sessionId,
-    records,
-    trailingUnflushedTruncated,
-    previous?.sessionId === sessionId ? previous : void 0
-  );
-  entry.dirty = false;
-  return entry.hydrated.events.map((e) => ({ ...e }));
-}
-async function hydrateRecords(conversationId, sessionId, records, trailingUnflushedTruncated, previous) {
-  let checkpoint = { recordIndex: 0, seq: 0, turn: 0, step: 1, turnOpen: false, plannerSeen: false };
-  if (previous && previous.checkpoint.recordIndex < records.length) {
-    const end = previous.checkpoint.recordIndex;
-    let i2 = 0;
-    while (i2 < end && previous.records[i2] === records[i2]) i2++;
-    if (i2 === end) checkpoint = previous.checkpoint;
-  }
-  const events = previous?.events.slice(0, checkpoint.seq) ?? [];
-  let currentSeq = checkpoint.seq;
-  let currentTurn = checkpoint.turn;
-  let currentStep = checkpoint.step;
-  let { turnOpen, plannerSeen } = checkpoint;
-  const replayStart = currentSeq;
-  const push2 = (type, data2, time3, surface = false) => {
-    events.push({
-      type: "event",
-      event: {
-        type,
-        seq: currentSeq++,
-        time: time3,
-        data: data2,
-        ...surface ? { surfaceOp: "append" } : {}
-      }
-    });
-  };
-  for (let recordIndex = checkpoint.recordIndex; recordIndex < records.length; recordIndex++) {
-    const record11 = records[recordIndex];
-    if (record11.type === "PLANNER_RESPONSE" || record11.type === "USER_INPUT") {
-      checkpoint = { recordIndex, seq: currentSeq, turn: currentTurn, step: currentStep, turnOpen, plannerSeen };
-    }
-    const time3 = record11.created_at ? new Date(record11.created_at).getTime() : recordTimes.get(record11) ?? Date.now();
-    if (!record11.created_at) recordTimes.set(record11, time3);
-    if (record11.type === "USER_INPUT") {
-      if (turnOpen) {
-        push2("step/end", { turn: currentTurn, step: currentStep }, time3);
-        push2("turn/end", { turn: currentTurn, reason: { kind: "completed" } }, time3);
-        turnOpen = false;
-      }
-      currentTurn += 1;
-      currentStep = 1;
-      plannerSeen = false;
-      turnOpen = true;
-      push2("turn/start", { turn: currentTurn }, time3);
-      push2("step/start", { turn: currentTurn, step: currentStep }, time3);
-      const text = cleanUserPrompt(record11.content);
-      const images = await Promise.all(agyImageReferences(record11.content ?? "").map((path) => readAgyImage(conversationId, path)));
-      if (images.some((image) => image === void 0)) throw new RpcError("HISTORY_INCOMPLETE", "A native transcript image is unavailable.");
-      push2("user/message", {
-        id: `user:${record11.step_index}`,
-        role: "user",
-        content: [...text ? [{ type: "text", text }] : [], ...images],
-        source: { kind: "user" }
-      }, time3, true);
-    } else if (record11.type === "PLANNER_RESPONSE") {
-      if (!turnOpen) {
-        currentTurn += 1;
-        turnOpen = true;
-        push2("turn/start", { turn: currentTurn }, time3);
-        push2("step/start", { turn: currentTurn, step: currentStep }, time3);
-      }
-      if (plannerSeen) {
-        push2("step/end", { turn: currentTurn, step: currentStep }, time3);
-        currentStep += 1;
-        push2("step/start", { turn: currentTurn, step: currentStep }, time3);
-      }
-      plannerSeen = true;
-      if (record11.content?.trim() || record11.thinking?.trim() || record11.tool_calls?.length) {
-        const contentBlocks2 = [];
-        if (record11.thinking && record11.thinking.trim() !== "") {
-          contentBlocks2.push({ type: "reasoning", text: record11.thinking.trim() });
-        }
-        if (record11.content?.trim()) contentBlocks2.push({ type: "text", text: record11.content });
-        const names = /* @__PURE__ */ new Map();
-        for (const call of record11.tool_calls ?? []) {
-          const name2 = typeof call.name === "string" && call.name.length > 0 ? call.name : "tool";
-          const index = names.get(name2) ?? 0;
-          names.set(name2, index + 1);
-          contentBlocks2.push({
-            type: "tool-call",
-            id: `${record11.step_index}:${name2}${index ? `:${index}` : ""}`,
-            name: name2,
-            arguments: typeof call.args === "object" && call.args !== null ? JSON.stringify(call.args) : "{}"
-          });
-        }
-        push2("assistant/message", {
-          turn: currentTurn,
-          step: currentStep,
-          message: {
-            id: `${sessionId}:${record11.step_index}`,
-            role: "assistant",
-            content: contentBlocks2,
-            source: { kind: "model", provider: "antigravity", model: typeof record11.model === "string" ? record11.model : "" }
-          },
-          // The official reader requires both the model route and an iterable
-          // stream even when restoring history without token usage samples.
-          stream: []
-        }, time3, true);
-      }
-      if (Array.isArray(record11.tool_calls)) {
-        const returns = [];
-        let settledBatch = false;
-        for (let index = recordIndex + 1; index < records.length; index++) {
-          const next = records[index];
-          if (next.type === "PLANNER_RESPONSE" || next.type === "USER_INPUT") {
-            settledBatch = true;
-            break;
-          }
-          if (next.type === "GENERIC") returns.push(next);
-        }
-        let toolIndex = 0;
-        const names = /* @__PURE__ */ new Map();
-        for (const call of record11.tool_calls) {
-          const nativeReturn = toolIndex < returns.length ? returns[toolIndex] : void 0;
-          toolIndex += 1;
-          const missingSettledReturn = settledBatch && returns.length > 0 && nativeReturn === void 0 && call.result === void 0;
-          const pendingLiveReturn = !settledBatch && returns.length > 0 && nativeReturn === void 0 && call.result === void 0;
-          const output2 = call.result ?? nativeReturn?.content ?? (missingSettledReturn ? "Tool execution was interrupted before returning output." : void 0);
-          const header = typeof output2 === "string" ? output2.replace(/^(?:(?:Created|Completed) At: [^\n]*\n)+/, "") : "";
-          const exitCode = /^Command exited with code (-?\d+)\./.exec(header)?.[1];
-          const failed = missingSettledReturn || call.status === "ERROR" || nativeReturn?.status === "ERROR" || exitCode !== void 0 && Number(exitCode) !== 0;
-          const toolName = typeof call.name === "string" && call.name.length > 0 ? call.name : "tool";
-          const index = names.get(toolName) ?? 0;
-          names.set(toolName, index + 1);
-          const callId = `${record11.step_index}:${toolName}${index ? `:${index}` : ""}`;
-          push2("tool/call", {
-            turn: currentTurn,
-            step: currentStep,
-            callId,
-            name: toolName,
-            arguments: typeof call.args === "object" && call.args !== null ? JSON.stringify(call.args) : "{}",
-            toolCallId: callId,
-            toolName,
-            status: failed ? "failed" : pendingLiveReturn || call.status === "CALLING" || call.status === "EXECUTING" ? "pending" : "finished"
-          }, time3, false);
-          if (output2 !== void 0) push2("tool/result", {
-            turn: currentTurn,
-            step: currentStep,
-            message: {
-              id: `${callId}:result`,
-              role: "user",
-              content: [{
-                type: "tool-result",
-                toolCallId: callId,
-                content: [{ type: "text", text: typeof output2 === "string" ? output2 : JSON.stringify(output2) }],
-                ...failed ? { isError: true } : {}
-              }],
-              source: { kind: "tool", callId }
-            }
-          }, nativeReturn?.created_at ? new Date(nativeReturn.created_at).getTime() : time3, true);
-        }
-      }
-    }
-  }
-  if (turnOpen) {
-    const settledAt = events.at(-1)?.event.time ?? Date.now();
-    push2("step/end", { turn: currentTurn, step: currentStep }, settledAt);
-    push2("turn/end", { turn: currentTurn, reason: { kind: "completed" } }, settledAt);
-  }
-  let i = replayStart;
-  while (previous && i < events.length && i < previous.events.length && isDeepStrictEqual2(previous.events[i].event, events[i].event)) {
-    events[i] = previous.events[i];
-    i++;
-  }
-  for (; i < events.length; i++) freezeEvent(events[i].event);
-  return { sessionId, trailingUnflushedTruncated, records, events, checkpoint };
-}
-async function querySqliteJson(dbPath, sql, params = []) {
-  try {
-    const { DatabaseSync } = nodeRequire("node:sqlite");
-    const db = new DatabaseSync(dbPath, { readOnly: true });
-    try {
-      const stmt = db.prepare(sql);
-      const rows = stmt.all(...params);
-      return rows;
-    } finally {
-      db.close();
-    }
-  } catch {
-  }
-  try {
-    const { execFile: execFile4 } = await import("node:child_process");
-    const { promisify: promisify5 } = await import("node:util");
-    const execFileAsync3 = promisify5(execFile4);
-    let formattedSql = sql;
-    for (const p of params) {
-      const val = typeof p === "number" ? String(p) : `'${String(p).replace(/'/g, "''")}'`;
-      formattedSql = formattedSql.replace("?", val);
-    }
-    const { stdout } = await execFileAsync3("sqlite3", [dbPath, "-json", formattedSql]);
-    return JSON.parse(stdout || "[]");
-  } catch {
-    throw new RpcError("HISTORY_UNAVAILABLE", "The native conversation database could not be read.");
-  }
-}
-async function discoverAntigravityWorkspaces(dbPath = join15(homedir8(), ".gemini/antigravity-cli/conversation_summaries.db"), baseDir = join15(homedir8(), ".gemini/antigravity-cli/brain")) {
-  try {
-    await fs6.stat(dbPath);
-  } catch (error62) {
-    if (error62.code === "ENOENT") return [];
-    throw new RpcError("HISTORY_UNAVAILABLE", "The native workspace index could not be read.");
-  }
-  const sql = "SELECT conversation_id, workspace_uris, step_count, title FROM conversation_summaries ORDER BY step_count DESC;";
-  const rows = await querySqliteJson(dbPath, sql);
-  const paths = /* @__PURE__ */ new Set();
-  for (const row of rows) {
-    if (!row?.workspace_uris) continue;
-    if (!(row.step_count && row.step_count > 0) && !row.title?.trim() && !await readTranscriptSummary(baseDir, row.conversation_id)) continue;
-    try {
-      const uris = JSON.parse(row.workspace_uris);
-      if (Array.isArray(uris)) {
-        for (const u of uris) {
-          if (typeof u === "string" && u.startsWith("file://")) {
-            try {
-              const p = fileURLToPath2(u);
-              const imageRelative = relative3(AGY_IMAGE_ROOT, p);
-              const imageCache = imageRelative === "" || !isAbsolute8(imageRelative) && imageRelative !== ".." && !imageRelative.startsWith(`..${sep3}`);
-              if (!imageCache) paths.add(p);
-            } catch {
-            }
-          }
-        }
-      }
-    } catch {
-    }
-  }
-  const verified = [];
-  for (const p of paths) {
-    try {
-      const s = await fs6.stat(p);
-      if (s.isDirectory()) verified.push(p);
-    } catch {
-    }
-  }
-  return verified;
-}
-async function readTranscriptSummary(baseDir, conversationId) {
-  const path = await transcriptPath(baseDir, conversationId);
-  if (path === void 0) return void 0;
-  try {
-    const stat12 = await fs6.stat(path);
-    const handle = await fs6.open(path, "r");
-    let firstLine;
-    try {
-      const parts = [];
-      let size2 = 0;
-      while (true) {
-        const buffer3 = Buffer.alloc(Math.min(4096, MAX_AGENT_ACP_TRANSFER_BYTES + 1 - size2));
-        const { bytesRead } = await handle.read(buffer3);
-        if (!bytesRead) break;
-        const newline = buffer3.subarray(0, bytesRead).indexOf(10);
-        const part = buffer3.subarray(0, newline < 0 ? bytesRead : newline);
-        size2 += part.length;
-        if (size2 > MAX_AGENT_ACP_TRANSFER_BYTES) throw new RpcError("HISTORY_TOO_LARGE", "The native transcript summary exceeds the history limit.");
-        parts.push(part);
-        if (newline >= 0) break;
-      }
-      firstLine = Buffer.concat(parts).toString("utf8");
-    } finally {
-      await handle.close();
-    }
-    return parseSummary(firstLine, conversationId, stat12.mtimeMs);
-  } catch (error62) {
-    if (error62 instanceof RpcError) throw error62;
-    throw new RpcError("HISTORY_UNAVAILABLE", "The native transcript summary could not be read.");
-  }
-}
-function parseSummary(firstLine, conversationId, mtimeMs) {
-  if (!firstLine.trim()) return void 0;
-  let record11;
-  try {
-    record11 = JSON.parse(firstLine);
-  } catch {
-    throw new RpcError("HISTORY_INCOMPLETE", "The native transcript summary contains an invalid record.");
-  }
-  if (!record11 || typeof record11.type !== "string" || record11.content !== void 0 && typeof record11.content !== "string") {
-    throw new RpcError("HISTORY_INCOMPLETE", "The native transcript summary contains an invalid record.");
-  }
-  const title = record11.type === "USER_INPUT" ? cleanUserPrompt(record11.content).split("\n")[0]?.trim().slice(0, 40) || (agyImageReferences(record11.content ?? "").length > 0 ? "Image" : "Untitled Session") : "Untitled Session";
-  return { conversationId, title, createdAt: record11.created_at ? new Date(record11.created_at).getTime() : mtimeMs, updatedAt: mtimeMs };
-}
-var lineageIndexes = /* @__PURE__ */ new Map();
-function decodeCompactString(value) {
-  if (typeof value !== "string") return "";
-  const trimmed = value.trim();
-  if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
-    try {
-      const parsed = JSON.parse(trimmed);
-      if (typeof parsed === "string") return parsed.trim();
-    } catch {
-    }
-  }
-  return trimmed;
-}
-function subagentLinks(bytes) {
-  if (!bytes.includes("invoke_subagent")) return [];
-  const links = [];
-  let calls;
-  let index = 0;
-  for (const line of bytes.toString("utf8").split("\n")) {
-    if (!line.trim()) continue;
-    let record11;
-    try {
-      record11 = JSON.parse(line);
-    } catch {
-      break;
-    }
-    if (record11?.type === "PLANNER_RESPONSE") {
-      calls = Array.isArray(record11.tool_calls) ? record11.tool_calls : void 0;
-      index = 0;
-    } else if (record11?.type === "USER_INPUT") {
-      calls = void 0;
-    } else if (record11?.type === "GENERIC" && calls) {
-      const call = calls[index++];
-      if (call?.name !== "invoke_subagent" || typeof record11.content !== "string") continue;
-      const childId = /"conversationId"\s*:\s*"([a-zA-Z0-9_-]{1,256})"/.exec(record11.content)?.[1];
-      if (!childId) continue;
-      const role2 = decodeCompactString(call.args?.Role);
-      const typeName = decodeCompactString(call.args?.TypeName);
-      links.push({ childId, ...role2 && { role: role2 }, ...typeName && { typeName } });
-    }
-  }
-  return links;
-}
-function readSmallTranscript(path, size2) {
-  const fd = openSync(path, constants8.O_RDONLY | (constants8.O_NOFOLLOW ?? 0));
-  try {
-    const bytes = Buffer.allocUnsafe(size2);
-    if (readSync(fd, bytes, 0, size2, 0) !== size2) {
-      throw new RpcError("HISTORY_INCOMPLETE", "The native transcript changed during the read.");
-    }
-    return bytes;
-  } finally {
-    closeSync(fd);
-  }
-}
-async function scanLineage(baseDir, needsSummary) {
-  const files2 = /* @__PURE__ */ new Map();
-  const children = /* @__PURE__ */ new Map();
-  let root2;
-  let ids;
-  try {
-    root2 = await fs6.realpath(baseDir);
-    ids = await fs6.readdir(root2);
-  } catch (error62) {
-    if (error62.code === "ENOENT") return { files: files2, children };
-    throw new RpcError("HISTORY_UNAVAILABLE", "The native history directory could not be read.");
-  }
-  const previous = lineageIndexes.get(root2);
-  for (const id6 of ids) {
-    if (id6 === "tempmediaStorage" || !/^[a-zA-Z0-9_-]{1,256}$/.test(id6)) continue;
-    const path = join15(root2, id6, ".system_generated", "logs", "transcript.jsonl");
-    let file2;
-    try {
-      if (realpathSync3.native(path) !== path) continue;
-      const stat12 = statSync4(path);
-      if (!stat12.isFile()) continue;
-      file2 = previous?.get(id6);
-      if (!file2 || file2.ino !== stat12.ino || file2.size !== stat12.size || file2.mtimeMs !== stat12.mtimeMs) {
-        file2 = { ino: stat12.ino, size: stat12.size, mtimeMs: stat12.mtimeMs, links: [] };
-        if (stat12.size <= MAX_AGENT_ACP_TRANSFER_BYTES) {
-          const bytes = stat12.size <= 4096 ? readSmallTranscript(path, stat12.size) : await readRange(path, stat12, 0);
-          file2.links = subagentLinks(bytes);
-          if (needsSummary(id6)) {
-            const end = bytes.indexOf(10);
-            file2.summary = parseSummary(bytes.toString("utf8", 0, end < 0 ? bytes.length : end), id6, stat12.mtimeMs) ?? null;
-          }
-        }
-      }
-      if (needsSummary(id6) && file2.summary === void 0) file2.summary = await readTranscriptSummary(baseDir, id6) ?? null;
-    } catch (error62) {
-      if (error62.code === "ENOENT" || error62.code === "ENOTDIR") continue;
-      if (!needsSummary(id6)) continue;
-      if (error62 instanceof RpcError) throw error62;
-      throw new RpcError("HISTORY_UNAVAILABLE", "The native transcript summary could not be read.");
-    }
-    files2.set(id6, file2);
-    for (const link3 of file2.links) children.set(link3.childId, { parentNativeId: id6, role: link3.role });
-  }
-  lineageIndexes.delete(root2);
-  lineageIndexes.set(root2, files2);
-  if (lineageIndexes.size > MAX_CACHED_TRANSCRIPTS) lineageIndexes.delete(lineageIndexes.keys().next().value);
-  return { files: files2, children };
-}
-function applyLineage(sessions, children) {
-  return sessions.map((session2) => {
-    const child = children.get(session2.conversationId);
-    if (!child) return session2;
-    const defaultTitle = !session2.title || session2.title === "Antigravity" || session2.title === "Untitled Session";
-    return {
-      ...session2,
-      parentNativeId: child.parentNativeId,
-      ...child.role && { agentRole: child.role },
-      title: defaultTitle && child.role ? child.role : session2.title
-    };
-  });
-}
-async function discoverAntigravitySessions(workspacePath, limit = 30, baseDir = join15(homedir8(), ".gemini/antigravity-cli/brain"), dbPath = join15(homedir8(), ".gemini/antigravity-cli/conversation_summaries.db")) {
-  const requestedWorkspace = workspacePath.trim() === "" ? void 0 : resolve7(workspacePath);
-  try {
-    await fs6.stat(dbPath);
-    const rows = await querySqliteJson(
-      dbPath,
-      "SELECT conversation_id, title, workspace_uris, step_count, last_modified_time FROM conversation_summaries ORDER BY last_modified_time DESC;"
-    );
-    const scoped = requestedWorkspace === void 0 ? rows : rows.filter((row) => workspaceMatches(row.workspace_uris, requestedWorkspace));
-    if (!scoped.length) return [];
-    const untitled = new Set(scoped.filter((row) => !row.title?.trim()).map((row) => row.conversation_id));
-    const { files: files3, children: children2 } = await scanLineage(baseDir, (id6) => untitled.has(id6));
-    const summaries2 = [];
-    for (const row of scoped) {
-      const transcript = files3.get(row.conversation_id)?.summary ?? void 0;
-      if (!row.step_count && !row.title?.trim()) {
-        if (transcript !== void 0) summaries2.push({ ...transcript });
-        continue;
-      }
-      const time3 = row.last_modified_time ? new Date(row.last_modified_time).getTime() : Date.now();
-      summaries2.push({
-        conversationId: row.conversation_id,
-        title: row.title?.trim() || transcript?.title || "Untitled Session",
-        createdAt: time3,
-        updatedAt: time3
-      });
-    }
-    const selected = summaries2.sort((a, b) => b.updatedAt - a.updatedAt).slice(0, limit);
-    for (const item of selected.slice(0, 32)) {
-      const file2 = files3.get(item.conversationId);
-      if (file2 && file2.mtimeMs > item.updatedAt) item.updatedAt = file2.mtimeMs;
-    }
-    return applyLineage(selected.sort((a, b) => b.updatedAt - a.updatedAt), children2);
-  } catch (error62) {
-    if (error62.code !== "ENOENT") throw error62;
-    if (requestedWorkspace !== void 0) throw new RpcError("HISTORY_UNAVAILABLE", "The native workspace history index is unavailable.");
-  }
-  if (requestedWorkspace !== void 0) throw new RpcError("HISTORY_UNAVAILABLE", "The native workspace history index is unavailable.");
-  const { files: files2, children } = await scanLineage(baseDir, (id6) => id6.includes("-"));
-  const results = [];
-  for (const [id6, file2] of files2) {
-    if (id6.includes("-") && file2.summary) results.push({ ...file2.summary });
-  }
-  results.sort((a, b) => b.updatedAt - a.updatedAt);
-  return applyLineage(results.slice(0, limit), children);
-}
-function workspaceMatches(rawUris, requestedWorkspace) {
-  if (rawUris === void 0) return false;
-  try {
-    const uris = JSON.parse(rawUris);
-    return Array.isArray(uris) && uris.some((uri) => {
-      if (typeof uri !== "string") return false;
-      try {
-        return resolve7(fileURLToPath2(uri)) === requestedWorkspace;
-      } catch {
-        return false;
-      }
-    });
-  } catch {
-    return false;
-  }
-}
-async function transcriptPath(baseDir, conversationId, name2 = "transcript.jsonl") {
-  if (!/^[a-zA-Z0-9_-]{1,256}$/.test(conversationId)) return void 0;
-  try {
-    const root2 = await fs6.realpath(baseDir);
-    const expected = join15(root2, conversationId, ".system_generated", "logs", name2);
-    return await fs6.realpath(expected) === expected ? expected : void 0;
-  } catch (error62) {
-    if (error62.code === "ENOENT") return void 0;
-    throw new RpcError("HISTORY_UNAVAILABLE", "The native transcript path could not be read.");
-  }
-}
-async function isUninitializedAntigravityTranscript(conversationId, baseDir = join15(homedir8(), ".gemini/antigravity-cli/brain")) {
-  if (!/^[a-zA-Z0-9_-]{1,256}$/.test(conversationId)) return false;
-  try {
-    const root2 = await fs6.realpath(baseDir).catch((err5) => {
-      if (err5.code === "ENOENT") return resolve7(baseDir);
-      throw err5;
-    });
-    const convDir = join15(root2, conversationId);
-    const convStat = await fs6.lstat(convDir).catch((err5) => {
-      if (err5.code === "ENOENT") return null;
-      throw err5;
-    });
-    if (convStat !== null) {
-      if (convStat.isSymbolicLink() || !convStat.isDirectory()) return false;
-      if (await fs6.realpath(convDir) !== convDir) return false;
-    }
-    const logPath = join15(convDir, ".system_generated", "logs", "transcript.jsonl");
-    const logStat = await fs6.lstat(logPath).catch((err5) => {
-      if (err5.code === "ENOENT") return null;
-      throw err5;
-    });
-    return logStat === null;
-  } catch {
-    return false;
-  }
 }
 
 // packages/plugin/src/acp/peer-bridge.ts
@@ -105844,6 +105970,8 @@ function createAcpSourcePort(createPeer, host, backend) {
   const facade = new AcpVirtualHarness(new AgentAcpClient(core, [backend === "claude" ? "agent.acp.claude.v1" : "agent.acp.antigravity.model-load.v1"]), host, backend);
   return {
     list: () => facade.sourceCatalog(),
+    resolve: (nativeId) => facade.sourceMetadata(nativeId),
+    approve: (nativeId, requestId, decision, signal) => facade.sourceApprove(nativeId, requestId, decision, signal),
     read: (nativeId) => facade.sourceSnapshot(nativeId),
     create: (cwd2, signal) => facade.sourceCreate(cwd2, signal),
     call: (nativeId, endpoint, args, signal) => facade.sourceCall(nativeId, endpoint, args, signal),

@@ -132,6 +132,7 @@ test('a cold end-only Review page anchors the start to its exact first native it
         const tail = await f.source.read({ sessionId: f.sessionId, after: 49 * 8, limit: 8 });
         const start = tail.entries.find(entry => entry.event.type === 'turn/start' && entry.event.data.turn === 50);
         assert.equal(start?.event.seq, 38 * 8, 'a terminal-only selected page must retain the real first-item boundary');
+        assert.equal(tail.turns?.find(turn => turn.turn === 50)?.anchorSeq, 38 * 8 + 2);
         const page = await f.source.read({ sessionId: f.sessionId, after: 0, limit: 160 });
         assertReview(page);
     } finally { await f.dispose(); }
@@ -148,6 +149,12 @@ test('sparse native pages materialize an 80-tool turn through its boundary and s
         const request = { sessionId: f.sessionId };
         const latest = await f.source.read(request);
         assert.equal(latest.hasBefore, true);
+        assert.deepEqual(latest.turns?.map(({ turn, anchorSeq, toolCount, time }) => ({ turn, anchorSeq, toolCount, time })), [
+            { turn: 1, anchorSeq: 9 * 8 + 1, toolCount: 0, time: 1000 },
+            { turn: 40, anchorSeq: 41 * 8 + 1, toolCount: 80, time: 1000 },
+        ]);
+        assert.ok(f.calls.filter(call => call.method === 'thread/items/list').length <= 7);
+        assert.ok(!latest.entries.some(row => row.event.type === 'user/message'));
         assert.ok(f.calls.filter(call => call.method === 'thread/items/list').every(call => (call.params as { limit: number }).limit <= 20));
         const older = await f.source.read({ ...request, before: latest.after! + 1 });
         const summary = older.turns?.find(row => row.turn === 40);
@@ -162,5 +169,20 @@ test('sparse native pages materialize an 80-tool turn through its boundary and s
             assert.ok(page.entries.some(row => row.event.seq === summary.anchorSeq));
             assert.match(JSON.stringify(page.entries), /Checks complete/);
         }
+    } finally { await f.dispose(); }
+});
+
+test('a partial prefix cannot replace a later native user anchor with an earlier assistant item', async () => {
+    const f = await fixture();
+    try {
+        f.turn('mixed', 'completed', 40, 100);
+        for (let ordinal = 41; ordinal < 100; ordinal++) {
+            if (ordinal === 55) f.item('mixed', ordinal, 'userMessage', { content: [{ type: 'text', text: 'Exact user anchor' }] });
+            else f.item('mixed', ordinal, 'agentMessage', { text: 'Other body' });
+        }
+        await f.source.read({ sessionId: f.sessionId });
+        const prefix = await f.source.read({ sessionId: f.sessionId, around: 42 * 8 + 1, limit: 2 });
+        assert.ok(prefix.entries.some(row => row.event.type === 'assistant/message'));
+        assert.equal(prefix.turns?.find(turn => turn.turn === 40)?.anchorSeq, 55 * 8 + 1);
     } finally { await f.dispose(); }
 });

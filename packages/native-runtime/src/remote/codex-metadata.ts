@@ -5,7 +5,13 @@ import { z } from 'zod';
 import { readNativeMetadata, readNativeLifecycles, readNativeQuestions, NativeMetadataIndexMissing, type NativeLifecycleRequest, type NativeMetadataPage, type NativeMetadataRequest, type NativeQuestionsRequest, type NativeQuestionsPage } from './codex-metadata-core.mjs';
 import { NativeHistorySearch, NativeSearchError, type NativeHistorySearchPage, type NativeHistorySearchRequest } from './codex-search-core.mjs';
 import { SourceError, waitFor } from './errors.ts';
-import type { DirectCodexConfig } from './protocol.ts';
+import type { DirectCodexConfig, SourceTurnSummary } from './protocol.ts';
+
+export type NativeTurnDirectory = Array<Omit<SourceTurnSummary, 'title'> & { title?: string | undefined }>;
+declare module './codex-metadata-core.mjs' {
+    interface NativeMetadataPage { turnDirectory?: NativeTurnDirectory | undefined }
+}
+export type { NativeMetadataPage };
 
 const ordinal = z.number().int().nonnegative().max(Math.floor((Number.MAX_SAFE_INTEGER - 7) / 8));
 const nullableTime = z.number().finite().nullable();
@@ -14,6 +20,7 @@ const metadataPage = z.object({
         completedAtMs: nullableTime, revision: z.number().int().nonnegative(), predecessorId: z.string().nullable() })),
     turns: z.array(z.object({ id: z.string(), status: z.enum(['inProgress', 'completed', 'interrupted', 'failed']),
         startedAt: nullableTime, completedAt: nullableTime, ordinal, endOrdinal: ordinal.nullable(), error: z.unknown().optional() })),
+    turnDirectory: z.array(z.object({ turn: ordinal, anchorSeq: z.number().int().nonnegative().safe(), time: z.number().finite(), toolCount: z.number().int().nonnegative(), title: z.string().max(200).optional() })).max(1000).optional(),
     hasBefore: z.boolean(), hasAfter: z.boolean(), coordinates: z.string(), positionMissing: z.boolean().optional(), first: ordinal.nullable().optional(), last: ordinal.nullable().optional(),
 });
 const searchPage = z.object({ data: z.array(z.object({ threadId: z.string().min(1), snippet: z.string().max(8192) })).max(100), nextCursor: z.string().max(256).nullable() });

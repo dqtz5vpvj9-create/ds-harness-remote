@@ -48,7 +48,7 @@ test('retains lineage with and without a model selection and detects an interior
     const comparisons: number[] = [];
     Object.defineProperty(value.entries[0]!, 'type', { enumerable: true, get() { started = performance.now(); return 'event'; } });
     Object.defineProperty(value.entries.at(-1)!, 'type', { enumerable: true, get() { comparisons.push(performance.now() - started); return 'event'; } });
-    for (let i = 0; i < 25; ++i) await adapter.resolve(sessionId);
+    for (let i = 0; i < 25; ++i) await adapter.read({ sessionId, limit: 1 });
     const warmSamples = comparisons.slice(-15).sort((a, b) => a - b);
     t.diagnostic(`3,000-event warm prefix comparison median ${warmSamples[7]!.toFixed(3)} ms`);
 
@@ -70,7 +70,7 @@ test('retains lineage with and without a model selection and detects an interior
     assert.ok(changed.entries.some(row => row.event.type === 'turn/start' && row.event.data.turn === 9001));
     const mutable = { turn: 42 };
     value.entries[1499] = { type: 'event', event: Object.freeze({ ...entry(1499).event, data: mutable }) };
-    await adapter.resolve(sessionId);
+    await adapter.read({ sessionId, limit: 1 });
     mutable.turn = 9002;
     const mutated = await adapter.read({ sessionId, around: 1500, limit: 3 });
     assert.ok(mutated.entries.some(row => row.event.type === 'turn/start' && row.event.data.turn === 9002));
@@ -178,3 +178,67 @@ for (const subagent of [false, true]) {
         } finally { signal.abort(); await stream.return(undefined); }
     });
 }
+
+test('catalog resolution avoids history and approval receipts dispatch a single session-bound decision', async t => {
+    const directory = await mkdtemp(join(tmpdir(), 'acp-resolution-'));
+    const config = { id: 'claude', machineId: 'test', engine: 'claude' as const };
+    const sessionId = sourceSessionId({ sourceId: config.id, machineId: config.machineId, engine: config.engine, nativeId: 'saved' });
+    const value: AcpSourceSnapshot = { nativeId: 'saved', cwd: directory, title: 'Review', updatedAt: 1, running: true,
+        pendingRequests: [{ id: 'req', turnId: null, itemId: null, method: 'session/request_permission', params: { toolName: 'Edit' } }] };
+    let resolves = 0, reads = 0, approvals = 0;
+    const adapter = new DirectAcpAdapter(config, directory, () => ({
+        list: async () => [value], resolve: async id => { resolves++; return id === 'saved' ? value : undefined; },
+        read: async () => { reads++; throw Error('metadata must not read history'); },
+        approve: async (id, handle, decision) => {
+            assert.deepEqual([id, handle, decision], ['saved', 'req', 'accept']);
+            approvals++; value.pendingRequests = [];
+        },
+        call: async () => undefined, close: async () => {}, create: async () => value,
+    }), true);
+    t.after(async () => { await adapter.dispose(); await rm(directory, { recursive: true, force: true }); });
+    const resolved = await adapter.resolve(sessionId);
+    assert.equal(resolved.capabilities.approve, true);
+    assert.equal(resolved.pendingRequests[0]?.id, 'req');
+    assert.equal(await adapter.resolve(sessionId), resolved);
+    const [listed] = await adapter.list();
+    assert.equal(await adapter.resolve(sessionId), listed);
+    assert.equal(resolves, 1);
+    await assert.rejects(adapter.resolve(sessionId + '-absent'), { code: 'HISTORY_UNAVAILABLE' });
+    const operation = { sessionId, operationId: 'permission-once', kind: 'approve' as const, requestId: 'req', decision: 'accept' as const };
+    const first = await adapter.operate(operation);
+    assert.equal(first.status, 'accepted');
+    assert.deepEqual(await adapter.operate(operation), first);
+    await assert.rejects(adapter.operate({ ...operation, decision: 'acceptForSession' }), { code: 'INVALID_REQUEST' });
+    assert.deepEqual((await adapter.resolve(sessionId)).pendingRequests, []);
+    assert.equal(approvals, 1);
+    assert.equal(reads, 0);
+});
+
+test('evicts idle SQLite indexes in access order while a change subscriber retains its index', async t => {
+    const directory = await mkdtemp(join(tmpdir(), 'acp-index-lru-'));
+    const config = { id: 'agy', machineId: 'test', engine: 'antigravity' as const };
+    const id = (n: number) => sourceSessionId({ sourceId: config.id, machineId: config.machineId, engine: config.engine, nativeId: String(n) });
+    const snapshot = (nativeId: string) => ({ nativeId, cwd: directory, title: nativeId, updatedAt: 1, running: false, entries: [entry(0)] });
+    let reads = 0;
+    const adapter = new DirectAcpAdapter(config, directory, () => ({
+        list: async () => [], read: async nativeId => { reads++; return snapshot(nativeId); }, create: async () => snapshot('0'),
+        call: async () => undefined, close: async () => {},
+    }), true);
+    t.after(async () => { await adapter.dispose(); await rm(directory, { recursive: true, force: true }); });
+    const page = await adapter.read({ sessionId: id(0) });
+    const abort = new AbortController();
+    const stream = adapter.changes({ sessionId: id(0), epoch: page.epoch, version: page.version }, abort.signal);
+    const next = stream.next().catch(() => undefined);
+    try {
+        while (reads < 2) await delay(2);
+        for (let n = 1; n <= 23; n++) await adapter.read({ sessionId: id(n) });
+        await adapter.read({ sessionId: id(1) });
+        await adapter.read({ sessionId: id(24) });
+        const { indexes } = adapter as unknown as { indexes: Map<string, unknown> };
+        assert.equal(indexes.size, 24);
+        assert.ok(indexes.has('0') && indexes.has('1') && !indexes.has('2'));
+        const reopened = await adapter.read({ sessionId: id(2) });
+        assert.equal(reopened.entries.length, 1);
+        assert.equal(indexes.size, 24);
+    } finally { abort.abort(); await next; await stream.return(undefined); }
+});
