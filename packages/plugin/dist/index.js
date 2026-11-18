@@ -7337,15 +7337,15 @@ function createCipher2(cipher) {
   }
   return null;
 }
-function createAEADCipher(id6, name2, block, kx, constants8, hash22 = "sha256") {
+function createAEADCipher(id6, name2, block, kx, constants10, hash22 = "sha256") {
   const cipher = new AEADCipher();
   cipher.id = id6;
   cipher.name = name2;
   cipher.blockAlgorithm = block;
   cipher.kx = kx;
   cipher.hashAlgorithm = hash22;
-  cipher.keyLength = constants8.K_LEN;
-  cipher.nonceLength = constants8.N_MAX;
+  cipher.keyLength = constants10.K_LEN;
+  cipher.nonceLength = constants10.N_MAX;
   cipher.nonceImplicitLength = 4;
   cipher.nonceExplicitLength = 8;
   cipher.ivLength = cipher.nonceImplicitLength;
@@ -8772,14 +8772,14 @@ function addressFromSocket(socket) {
   return [socket.remoteAddress, socket.remotePort];
 }
 async function waitForListening(server, host, port) {
-  return await new Promise((resolve10, reject) => {
+  return await new Promise((resolve11, reject) => {
     const onError = (error62) => {
       server.off("listening", onListening);
       reject(error62);
     };
     const onListening = () => {
       server.off("error", onError);
-      resolve10();
+      resolve11();
     };
     server.once("error", onError);
     server.once("listening", onListening);
@@ -10109,18 +10109,18 @@ function normalizeCandidateUfrag(message) {
   return { ...init, usernameFragment: fromString };
 }
 function settledState(event, current, done) {
-  return new Promise((resolve10) => {
+  return new Promise((resolve11) => {
     if (done(current()) || event.ended) {
-      resolve10(current());
+      resolve11(current());
       return;
     }
     const { unSubscribe } = event.subscribe(
       (state2) => {
         if (!done(state2)) return;
         unSubscribe();
-        resolve10(state2);
+        resolve11(state2);
       },
-      () => resolve10(current())
+      () => resolve11(current())
     );
   });
 }
@@ -10635,7 +10635,7 @@ var init_lib = __esm({
           error62
         );
       };
-      watch = (cb, timeLimit) => new Promise((resolve10, reject) => {
+      watch = (cb, timeLimit) => new Promise((resolve11, reject) => {
         const timeout = timeLimit && setTimeout(() => {
           reject("Event watch timeout");
         }, timeLimit);
@@ -10644,22 +10644,22 @@ var init_lib = __esm({
           if (done) {
             if (timeout) clearTimeout(timeout);
             unSubscribe();
-            resolve10(args);
+            resolve11(args);
           }
         });
       });
-      asPromise = (timeLimit) => new Promise((resolve10, reject) => {
+      asPromise = (timeLimit) => new Promise((resolve11, reject) => {
         const timeout = timeLimit && setTimeout(() => {
           reject("Event asPromise timeout");
         }, timeLimit);
         this.once(
           (...args) => {
             if (timeout) clearTimeout(timeout);
-            resolve10(args);
+            resolve11(args);
           },
           () => {
             if (timeout) clearTimeout(timeout);
-            resolve10([]);
+            resolve11([]);
           },
           (err5) => {
             if (timeout) clearTimeout(timeout);
@@ -10961,7 +10961,7 @@ var init_lib = __esm({
         if (this.closed) {
           throw new Error("udp transport closed");
         }
-        await new Promise((resolve10, reject) => {
+        await new Promise((resolve11, reject) => {
           let settled = false;
           const settle2 = (error62) => {
             if (settled) return;
@@ -10969,7 +10969,7 @@ var init_lib = __esm({
             this.socket.off("listening", onListening);
             this.socket.off("error", onBindError);
             this.socket.off("close", onClose);
-            error62 ? reject(error62) : resolve10();
+            error62 ? reject(error62) : resolve11();
           };
           const onListening = () => {
             this.listening = true;
@@ -11167,7 +11167,7 @@ var init_lib = __esm({
         }
         const client = this.createClient();
         this.client = client;
-        this.connecting = new Promise((resolve10, reject) => {
+        this.connecting = new Promise((resolve11, reject) => {
           let settled = false;
           const settle2 = (error62) => {
             if (settled) return;
@@ -11176,7 +11176,7 @@ var init_lib = __esm({
             client.off(this.connectEvent, onConnect);
             client.off("error", onConnectError);
             this.rejectConnecting = void 0;
-            error62 ? reject(error62) : resolve10();
+            error62 ? reject(error62) : resolve11();
           };
           const onConnect = () => {
             settle2();
@@ -11223,13 +11223,13 @@ var init_lib = __esm({
       send = async (data2, addr) => {
         void addr;
         await this.connecting;
-        await new Promise((resolve10, reject) => {
+        await new Promise((resolve11, reject) => {
           this.client.write(data2, (err5) => {
             if (err5) {
               reject(err5);
               return;
             }
-            resolve10();
+            resolve11();
           });
         });
       };
@@ -12944,12 +12944,12 @@ var init_lib = __esm({
         this.talkspurtPending = false;
         return marker;
       }
-      buildPacket(payload, timestamp, marker) {
+      buildPacket(payload, timestamp2, marker) {
         const packet = new RtpPacket(
           new RtpHeader({
             payloadType: this.payloadType,
             sequenceNumber: this.sequenceNumber,
-            timestamp,
+            timestamp: timestamp2,
             marker,
             ssrc: this.ssrc
           }),
@@ -13052,11 +13052,11 @@ var init_lib = __esm({
       }
       static getFrame(payloads) {
         const frames = [];
-        let pending = [];
+        let pending2 = [];
         const flushLost = () => {
-          if (pending.length > 0) {
+          if (pending2.length > 0) {
             log4("fragment lost, maybe packet lost");
-            pending = [];
+            pending2 = [];
           }
         };
         for (const {
@@ -13072,20 +13072,20 @@ var init_lib = __esm({
           }
           if (!isContinuation) {
             flushLost();
-            pending = [data2];
-          } else if (pending.length === 0) {
+            pending2 = [data2];
+          } else if (pending2.length === 0) {
             log4("fragment lost, maybe packet lost");
             continue;
           } else {
-            pending.push(data2);
+            pending2.push(data2);
           }
           if (!continues) {
-            if (pending.length > 1) {
-              frames.push(Buffer.concat(pending));
+            if (pending2.length > 1) {
+              frames.push(Buffer.concat(pending2));
             } else {
               log4("fragment lost, maybe packet lost");
             }
-            pending = [];
+            pending2 = [];
           }
         }
         flushLost();
@@ -13890,16 +13890,16 @@ var init_lib = __esm({
         );
         const isKey = options.isKeyframe ?? this.defaultIsKeyframe ?? hasIdr;
         if (isKey && this.parameterSets.length > 0) {
-          const missing = selectMissingH264ParameterSets(
+          const missing2 = selectMissingH264ParameterSets(
             this.parameterSets,
             nalUnits
           );
-          if (missing.length > 0) {
+          if (missing2.length > 0) {
             const at = nalUnits.findIndex((n) => h264NalType(n) !== 9);
             const insertAt = at === -1 ? nalUnits.length : at;
             nalUnits = [
               ...nalUnits.slice(0, insertAt),
-              ...missing,
+              ...missing2,
               ...nalUnits.slice(insertAt)
             ];
           }
@@ -14141,7 +14141,7 @@ var init_lib = __esm({
       tsOf(base, auIndex) {
         return (base >>> 0) + auIndex * this.auDurationInSamples >>> 0;
       }
-      fragmentAu(au, timestamp) {
+      fragmentAu(au, timestamp2) {
         const maxData = this.maxPayloadSize - 4;
         if (maxData <= 0) {
           throw new Error("invalid AAC RTP maxPayloadSize for fragmentation");
@@ -14152,7 +14152,7 @@ var init_lib = __esm({
           packets.push(
             this.buildPacket(
               buildAuPayload([au], chunk),
-              timestamp,
+              timestamp2,
               offset + chunk.length >= au.length
             )
           );
@@ -16857,8 +16857,8 @@ var init_lib = __esm({
         const samples = this.betweenCount * (this.betweenSamples ?? 0) + this.advancedSamples;
         return toUint322(this.baseTimestamp + Math.round(samples));
       }
-      set timestamp(timestamp) {
-        this.baseTimestamp = toUint322(Math.round(timestamp));
+      set timestamp(timestamp2) {
+        this.baseTimestamp = toUint322(Math.round(timestamp2));
         this.betweenCount = 0;
         this.advancedSamples = 0;
       }
@@ -17005,10 +17005,10 @@ var init_lib = __esm({
         return buf;
       }
       sendCertificateVerify() {
-        const cache = Buffer.concat(
+        const cache2 = Buffer.concat(
           this.dtls.sortedHandshakeCache.map((v) => v.serialize())
         );
-        const signed = this.cipher.signatureData(cache, "sha256");
+        const signed = this.cipher.signatureData(cache2, "sha256");
         const signatureScheme = (() => {
           switch (this.cipher.signatureHashAlgorithm?.signature) {
             case SignatureAlgorithm.ecdsa_3:
@@ -17039,10 +17039,10 @@ var init_lib = __esm({
         return buf;
       }
       sendFinished() {
-        const cache = Buffer.concat(
+        const cache2 = Buffer.concat(
           this.dtls.sortedHandshakeCache.map((v) => v.serialize())
         );
-        const localVerifyData = this.cipher.verifyData(cache);
+        const localVerifyData = this.cipher.verifyData(cache2);
         const finish = new Finished(localVerifyData);
         this.dtls.epoch = 1;
         const [packet] = this.createPacket([finish]);
@@ -18102,10 +18102,10 @@ var init_lib = __esm({
         return buf;
       }
       sendFinished() {
-        const cache = Buffer.concat(
+        const cache2 = Buffer.concat(
           this.dtls.sortedHandshakeCache.map((v) => v.serialize())
         );
-        const localVerifyData = this.cipher.verifyData(cache);
+        const localVerifyData = this.cipher.verifyData(cache2);
         const finish = new Finished(localVerifyData);
         this.dtls.epoch = 1;
         const [packet] = this.createPacket([finish]);
@@ -18480,10 +18480,10 @@ var init_lib = __esm({
       }
     };
     cancelable = (ex) => {
-      let resolve10;
+      let resolve11;
       let reject;
       const p = new Promise((r, f) => {
-        resolve10 = r;
+        resolve11 = r;
         reject = f;
       });
       p.then(() => {
@@ -18494,9 +18494,9 @@ var init_lib = __esm({
         onCancel.complete();
       });
       const onCancel = new Event2();
-      ex(resolve10, reject, onCancel).catch(() => {
+      ex(resolve11, reject, onCancel).catch(() => {
       });
-      return { awaitable: p, resolve: resolve10, reject };
+      return { awaitable: p, resolve: resolve11, reject };
     };
     COOKIE = 554869826;
     FINGERPRINT_LENGTH = 8;
@@ -18989,21 +18989,21 @@ var init_lib = __esm({
           clearTimeout(this.waitTimer);
           this.waitTimer = void 0;
         }
-        const resolve10 = this.waitResolve;
+        const resolve11 = this.waitResolve;
         this.waitResolve = void 0;
-        resolve10?.();
+        resolve11?.();
       }
       wait(ms) {
-        return new Promise((resolve10) => {
+        return new Promise((resolve11) => {
           if (this.ended || this.signal?.aborted) {
-            resolve10();
+            resolve11();
             return;
           }
-          this.waitResolve = resolve10;
+          this.waitResolve = resolve11;
           this.waitTimer = setTimeout(() => {
             this.waitTimer = void 0;
             this.waitResolve = void 0;
-            resolve10();
+            resolve11();
           }, ms);
         });
       }
@@ -19284,13 +19284,13 @@ var init_lib = __esm({
       async sendFrame(data2, addr) {
         const entry = await this.getSocket(addr);
         try {
-          await new Promise((resolve10, reject) => {
+          await new Promise((resolve11, reject) => {
             entry.socket.write(encodeTcpFrame(data2), (error62) => {
               if (error62) {
                 reject(error62);
                 return;
               }
-              resolve10();
+              resolve11();
             });
           });
         } catch (error62) {
@@ -19369,11 +19369,11 @@ var init_lib = __esm({
         if (existing) {
           return existing;
         }
-        const pending = this.pendingSockets.get(key);
-        if (pending) {
-          return await pending;
+        const pending2 = this.pendingSockets.get(key);
+        if (pending2) {
+          return await pending2;
         }
-        const connecting = new Promise((resolve10, reject) => {
+        const connecting = new Promise((resolve11, reject) => {
           const socket = connect3({
             host: addr[0],
             port: addr[1],
@@ -19386,7 +19386,7 @@ var init_lib = __esm({
           };
           const onConnect = () => {
             socket.off("error", onError);
-            resolve10(entry);
+            resolve11(entry);
           };
           socket.once("error", onError);
           socket.once("connect", onConnect);
@@ -19435,8 +19435,8 @@ var init_lib = __esm({
       }
       async close() {
         await super.close();
-        await new Promise((resolve10) => {
-          this.server.close(() => resolve10());
+        await new Promise((resolve11) => {
+          this.server.close(() => resolve11());
         });
       }
     };
@@ -20091,8 +20091,8 @@ var init_lib = __esm({
     Connection = class {
       constructor(_iceControlling, options) {
         this._iceControlling = _iceControlling;
-        this.closedSignal = new Promise((resolve10) => {
-          this.signalClosed = resolve10;
+        this.closedSignal = new Promise((resolve11) => {
+          this.signalClosed = resolve11;
         });
         this.options = {
           ...defaultOptions,
@@ -21058,8 +21058,8 @@ var init_lib = __esm({
               serverReflexiveCandidate(protocol, stunServer).catch(
                 () => void 0
               ),
-              new Promise((resolve10) => {
-                timer2 = setTimeout(() => resolve10(void 0), timeout * 1e3);
+              new Promise((resolve11) => {
+                timer2 = setTimeout(() => resolve11(void 0), timeout * 1e3);
               })
             ]);
             clearTimeout(timer2);
@@ -21325,14 +21325,14 @@ var init_lib = __esm({
         return this.consentFresh;
       }
       abortableDelay(ms, signal) {
-        return new Promise((resolve10, reject) => {
+        return new Promise((resolve11, reject) => {
           if (signal.aborted) {
             reject(new DOMException("The operation was aborted", "AbortError"));
             return;
           }
           const timer2 = setTimeout(() => {
             signal.removeEventListener("abort", onAbort);
-            resolve10();
+            resolve11();
           }, ms);
           const onAbort = () => {
             clearTimeout(timer2);
@@ -23359,8 +23359,8 @@ var init_lib = __esm({
           this.outboundStreamSeq[streamId] = uint16Add(streamSeqNum, 1);
         }
         const lastChunk = chunks[chunks.length - 1];
-        const sent = lastChunk && !this.isStopped ? new Promise((resolve10) => {
-          this.sendWaiters.push({ chunk: lastChunk, resolve: resolve10 });
+        const sent = lastChunk && !this.isStopped ? new Promise((resolve11) => {
+          this.sendWaiters.push({ chunk: lastChunk, resolve: resolve11 });
         }) : void 0;
         await this.transmit();
         await sent;
@@ -24407,10 +24407,10 @@ var init_lib = __esm({
         )?.payloadType;
       }
       getCodecStats() {
-        const timestamp = getStatsTimestamp();
-        return this.collectCodecStats(timestamp);
+        const timestamp2 = getStatsTimestamp();
+        return this.collectCodecStats(timestamp2);
       }
-      collectCodecStats(timestamp) {
+      collectCodecStats(timestamp2) {
         const stats = [];
         if (!this.dtlsTransport) {
           return stats;
@@ -24420,7 +24420,7 @@ var init_lib = __esm({
           const codecStats = {
             type: "codec",
             id: generateCodecStatsId(transportId, codec2.payloadType, this.id),
-            timestamp,
+            timestamp: timestamp2,
             payloadType: codec2.payloadType,
             transportId,
             mimeType: codec2.mimeType,
@@ -25069,13 +25069,13 @@ var init_lib = __esm({
         await this.iceTransport.stop();
         this.dtls?.close();
       }
-      async getStats(timestamp = getStatsTimestamp()) {
+      async getStats(timestamp2 = getStatsTimestamp()) {
         const stats = [];
         const transportId = generateStatsId("transport", this.id);
         const transportStats = {
           type: "transport",
           id: transportId,
-          timestamp,
+          timestamp: timestamp2,
           bytesSent: this.bytesSent,
           bytesReceived: this.bytesReceived,
           packetsSent: this.packetsSent,
@@ -25103,7 +25103,7 @@ var init_lib = __esm({
             const certStats = {
               type: "certificate",
               id: generateStatsId("certificate", this.id, "local"),
-              timestamp,
+              timestamp: timestamp2,
               fingerprint: fingerprints[0].value,
               fingerprintAlgorithm: fingerprints[0].algorithm,
               base64Certificate: Buffer.from(
@@ -25117,7 +25117,7 @@ var init_lib = __esm({
           const certStats = {
             type: "certificate",
             id: generateStatsId("certificate", this.id, "remote"),
-            timestamp,
+            timestamp: timestamp2,
             fingerprint: this.remoteParameters.fingerprints[0].value,
             fingerprintAlgorithm: this.remoteParameters.fingerprints[0].algorithm,
             base64Certificate: Buffer.from(this.dtls.remoteCertificate).toString(
@@ -25126,7 +25126,7 @@ var init_lib = __esm({
           };
           stats.push(certStats);
         }
-        const iceStats = await this.iceTransport.getStats(timestamp, transportId);
+        const iceStats = await this.iceTransport.getStats(timestamp2, transportId);
         stats.push(...iceStats);
         return stats;
       }
@@ -25378,15 +25378,15 @@ var init_lib = __esm({
             complete: this.gatheringState === "complete" || this.connection.localCandidatesEnd
           };
         }
-        const pending = this.stagedGatherPending();
+        const pending2 = this.stagedGatherPending();
         return {
           parameters: new RTCIceParameters({
             iceLite: this.connection.iceLite,
             usernameFragment: staged.usernameFragment,
             password: staged.password
           }),
-          candidates: pending ? staged.candidates.filter((candidate) => candidate.type !== "relay") : staged.candidates,
-          complete: this.gatheringState === "complete" && !pending
+          candidates: pending2 ? staged.candidates.filter((candidate) => candidate.type !== "relay") : staged.candidates,
+          complete: this.gatheringState === "complete" && !pending2
         };
       }
       /**
@@ -25782,13 +25782,13 @@ var init_lib = __esm({
         this.onIceCandidate.complete();
         this.onNegotiationNeeded.complete();
       }
-      async getStats(timestamp = getStatsTimestamp(), transportId = generateStatsId("transport", this.id)) {
+      async getStats(timestamp2 = getStatsTimestamp(), transportId = generateStatsId("transport", this.id)) {
         const stats = [];
         for (const candidate of this.connection.localCandidates) {
           const candidateStats = {
             type: "local-candidate",
             id: generateStatsId("local-candidate", candidate.id),
-            timestamp,
+            timestamp: timestamp2,
             transportId,
             address: candidate.host,
             port: candidate.port,
@@ -25807,7 +25807,7 @@ var init_lib = __esm({
           const candidateStats = {
             type: "remote-candidate",
             id: generateStatsId("remote-candidate", candidate.id),
-            timestamp,
+            timestamp: timestamp2,
             transportId,
             address: candidate.host,
             port: candidate.port,
@@ -25830,7 +25830,7 @@ var init_lib = __esm({
           const pairStats = {
             type: "candidate-pair",
             id: generateStatsId("candidate-pair", pair.id),
-            timestamp,
+            timestamp: timestamp2,
             transportId,
             localCandidateId: generateStatsId(
               "local-candidate",
@@ -27100,16 +27100,16 @@ var init_lib = __esm({
         let lastPacketStatus;
         const recvDeltas = [];
         for (let i = minTSN; i <= maxTSN; i++) {
-          const timestamp = this.extensionInfo[i]?.timestamp;
-          if (timestamp) {
+          const timestamp2 = this.extensionInfo[i]?.timestamp;
+          if (timestamp2) {
             if (!this.lastTimestamp) {
-              this.lastTimestamp = timestamp;
+              this.lastTimestamp = timestamp2;
             }
             if (!referenceTime) {
               referenceTime = this.lastTimestamp;
             }
-            const delta = timestamp - this.lastTimestamp;
-            this.lastTimestamp = timestamp;
+            const delta = timestamp2 - this.lastTimestamp;
+            this.lastTimestamp = timestamp2;
             const recvDelta = new RecvDelta({
               delta: Number(delta)
             });
@@ -27581,7 +27581,7 @@ var init_lib = __esm({
       getStatsRootIds(selector) {
         return this.tracks.filter((track) => !selector ? true : track === selector).filter((track) => track.ssrc).map((track) => this.getInboundRtpStatsId(track));
       }
-      collectStats(timestamp) {
+      collectStats(timestamp2) {
         const stats = [];
         const transportId = this.dtlsTransport ? generateStatsId("transport", this.dtlsTransport.id) : void 0;
         const activeCodec = this.codecArray[0];
@@ -27601,7 +27601,7 @@ var init_lib = __esm({
             const codecStats = {
               type: "codec",
               id: codecId,
-              timestamp,
+              timestamp: timestamp2,
               payloadType: activeCodec.payloadType,
               transportId,
               mimeType: activeCodec.mimeType,
@@ -27614,7 +27614,7 @@ var init_lib = __esm({
           const inboundRtpStats = {
             type: "inbound-rtp",
             id: this.getInboundRtpStatsId(track),
-            timestamp,
+            timestamp: timestamp2,
             ssrc: track.ssrc,
             kind: this.kind,
             transportId,
@@ -27636,7 +27636,7 @@ var init_lib = __esm({
             const remoteOutboundStats = {
               type: "remote-outbound-rtp",
               id: this.getRemoteOutboundRtpStatsId(track),
-              timestamp,
+              timestamp: timestamp2,
               ssrc: track.ssrc,
               kind: this.kind,
               transportId,
@@ -27653,10 +27653,10 @@ var init_lib = __esm({
         return stats;
       }
       async getStats() {
-        const timestamp = getStatsTimestamp();
-        const stats = this.collectStats(timestamp);
+        const timestamp2 = getStatsTimestamp();
+        const stats = this.collectStats(timestamp2);
         if (this.dtlsTransport) {
-          stats.push(...await this.dtlsTransport.getStats(timestamp));
+          stats.push(...await this.dtlsTransport.getStats(timestamp2));
         }
         return buildStatsReport(stats, this.getStatsRootIds());
       }
@@ -28915,16 +28915,16 @@ var init_lib = __esm({
         }
         return this.transceivers.some((t) => t.stopping && !t.stopped);
       }
-      collectStats(timestamp) {
+      collectStats(timestamp2) {
         const stats = [];
         for (const transceiver of this.transceivers) {
           if (transceiver.sender) {
-            stats.push(...transceiver.sender.collectStats(timestamp));
+            stats.push(...transceiver.sender.collectStats(timestamp2));
           }
           if (transceiver.receiver) {
-            stats.push(...transceiver.receiver.collectStats(timestamp));
+            stats.push(...transceiver.receiver.collectStats(timestamp2));
           }
-          const codecStats = transceiver.collectCodecStats(timestamp);
+          const codecStats = transceiver.collectCodecStats(timestamp2);
           if (codecStats) {
             stats.push(...codecStats);
           }
@@ -29335,9 +29335,9 @@ var init_lib = __esm({
           this.settlePendingRtp(item);
         }
       }
-      enqueuePendingRtp(rtp, resolve10, reject) {
+      enqueuePendingRtp(rtp, resolve11, reject) {
         const packet = Buffer.isBuffer(rtp) ? RtpPacket.deSerialize(rtp) : rtp.clone();
-        this.pendingRtp.push({ packet, resolve: resolve10, reject });
+        this.pendingRtp.push({ packet, resolve: resolve11, reject });
         while (this.pendingRtp.length > this.pendingRtpMaxLength) {
           const dropped = this.pendingRtp.shift();
           if (dropped) {
@@ -29540,8 +29540,8 @@ var init_lib = __esm({
           await this.dispatchRtp(rtp);
           return;
         }
-        await new Promise((resolve10, reject) => {
-          this.enqueuePendingRtp(rtp, resolve10, reject);
+        await new Promise((resolve11, reject) => {
+          this.enqueuePendingRtp(rtp, resolve11, reject);
           void this.drainPendingRtp();
         });
       }
@@ -29815,7 +29815,7 @@ var init_lib = __esm({
       getStatsRootIds() {
         return [this.outboundRtpStatsId];
       }
-      collectStats(timestamp) {
+      collectStats(timestamp2) {
         const stats = [];
         const transportId = this.dtlsTransport ? generateStatsId("transport", this.dtlsTransport.id) : void 0;
         const codecId = this.codec && transportId ? generateCodecStatsId(
@@ -29826,7 +29826,7 @@ var init_lib = __esm({
         const outboundRtpStats = {
           type: "outbound-rtp",
           id: this.outboundRtpStatsId,
-          timestamp,
+          timestamp: timestamp2,
           ssrc: this.ssrc,
           kind: this.kind,
           transportId,
@@ -29849,7 +29849,7 @@ var init_lib = __esm({
           const mediaSourceStats = {
             type: "media-source",
             id: this.mediaSourceStatsId,
-            timestamp,
+            timestamp: timestamp2,
             trackIdentifier: this.track.id ?? this.trackId,
             kind: this.kind
           };
@@ -29859,7 +29859,7 @@ var init_lib = __esm({
           const codecStats = {
             type: "codec",
             id: codecId,
-            timestamp,
+            timestamp: timestamp2,
             payloadType: this.codec.payloadType,
             transportId,
             mimeType: this.codec.mimeType,
@@ -29873,7 +29873,7 @@ var init_lib = __esm({
           const remoteInboundStats = {
             type: "remote-inbound-rtp",
             id: this.remoteInboundRtpStatsId,
-            timestamp,
+            timestamp: timestamp2,
             ssrc: this.ssrc,
             kind: this.kind,
             transportId,
@@ -29890,10 +29890,10 @@ var init_lib = __esm({
         return stats;
       }
       async getStats() {
-        const timestamp = getStatsTimestamp();
-        const stats = this.collectStats(timestamp);
+        const timestamp2 = getStatsTimestamp();
+        const stats = this.collectStats(timestamp2);
         if (this.dtlsTransport) {
-          stats.push(...await this.dtlsTransport.getStats(timestamp));
+          stats.push(...await this.dtlsTransport.getStats(timestamp2));
         }
         return buildStatsReport(stats, this.getStatsRootIds());
       }
@@ -30382,11 +30382,11 @@ var init_lib = __esm({
     IceRestartRequest = class {
       requested = false;
       toReplace = /* @__PURE__ */ new Set();
-      request(current, pending) {
+      request(current, pending2) {
         this.requested = true;
         this.toReplace = /* @__PURE__ */ new Set([
           ...localIceUfrags(current),
-          ...localIceUfrags(pending)
+          ...localIceUfrags(pending2)
         ]);
       }
       /** The local ufrags the next offer must not carry again. */
@@ -30489,7 +30489,7 @@ var init_lib = __esm({
       /** Route a trickled candidate or end-of-candidates to its ICE generation. */
       async apply(candidateMessage) {
         const current = this.sdp.currentRemoteDescription;
-        const pending = this.sdp.pendingRemoteDescription;
+        const pending2 = this.sdp.pendingRemoteDescription;
         const ufrag = candidateMessage?.usernameFragment;
         const sdpMid = candidateMessage?.sdpMid;
         const sdpMLineIndex = candidateMessage?.sdpMLineIndex;
@@ -30497,11 +30497,11 @@ var init_lib = __esm({
         const matchesUfrag = (description) => targetMedia(description).some(
           (media) => media.iceParams?.usernameFragment === ufrag
         );
-        const sdp = ufrag && current && matchesUfrag(current) && (!pending || !matchesUfrag(pending)) ? current : pending ?? current;
+        const sdp = ufrag && current && matchesUfrag(current) && (!pending2 || !matchesUfrag(pending2)) ? current : pending2 ?? current;
         if (!sdp) {
           return;
         }
-        const stageOnly = sdp === pending && !!current && (pending?.type === "offer" || pending?.type === "pranswer");
+        const stageOnly = sdp === pending2 && !!current && (pending2?.type === "offer" || pending2?.type === "pranswer");
         const appliedCandidate = await this.secure.addIceCandidate(
           sdp,
           candidateMessage,
@@ -30658,10 +30658,10 @@ var init_lib = __esm({
        * it is recorded in the current SDP and handed to the live checklist once,
        * so the committed session can use it while the proposal is pending.
        */
-      async deliverSameGenerationCandidate(pending, current, applied) {
+      async deliverSameGenerationCandidate(pending2, current, applied) {
         for (const index of applied.mediaIndices) {
-          const mid = pending.media[index]?.rtp.muxId;
-          const ufrag = pending.media[index]?.iceParams?.usernameFragment;
+          const mid = pending2.media[index]?.rtp.muxId;
+          const ufrag = pending2.media[index]?.iceParams?.usernameFragment;
           const currentMedia = current.media.find(
             (media) => media.rtp.muxId === mid
           );
@@ -31242,7 +31242,7 @@ var init_lib = __esm({
       }
       /** Connect a provisional ICE/DTLS generation without changing live bindings. */
       async connectPending() {
-        const pending = [
+        const pending2 = [
           ...new Set(this.negotiation.transportByMid.values())
         ].filter(
           (transport) => this.negotiation.isPendingOnlyTransport(transport.iceTransport.id)
@@ -31253,7 +31253,7 @@ var init_lib = __esm({
           }
         }
         await Promise.all(
-          pending.map(async (transport) => {
+          pending2.map(async (transport) => {
             const { iceTransport } = transport;
             if (!iceTransport.checksStarted) {
               if (!iceTransport.getRemoteParameters()) return;
@@ -31851,17 +31851,17 @@ var init_lib = __esm({
       async close() {
         if (this.sctpTransport) {
           await this.sctpTransport.stop();
-          await new Promise((resolve10) => setImmediate(resolve10));
+          await new Promise((resolve11) => setImmediate(resolve11));
         }
         this.onDataChannel.allUnsubscribe();
       }
-      async getStats(timestamp = getStatsTimestamp()) {
+      async getStats(timestamp2 = getStatsTimestamp()) {
         const stats = [];
         for (const channel of this.dataChannels) {
           const channelStats = {
             type: "data-channel",
             id: generateStatsId("data-channel", channel.id ?? channel.statsId),
-            timestamp,
+            timestamp: timestamp2,
             label: channel.label,
             protocol: channel.protocol,
             dataChannelIdentifier: channel.id ?? void 0,
@@ -33261,10 +33261,10 @@ var init_lib = __esm({
         this.connectionState = state2;
         this.connectionStateChange.execute(state2);
       }
-      async getStats(timestamp) {
+      async getStats(timestamp2) {
         const stats = [];
         for (const dtlsTransport of this.dtlsTransports) {
-          const transportStats = await dtlsTransport.getStats(timestamp);
+          const transportStats = await dtlsTransport.getStats(timestamp2);
           if (transportStats) {
             stats.push(...transportStats);
           }
@@ -33818,11 +33818,11 @@ var init_lib = __esm({
         const previous = this.descriptionTail;
         let releaseDone;
         let releaseApplied;
-        const done = new Promise((resolve10) => {
-          releaseDone = resolve10;
+        const done = new Promise((resolve11) => {
+          releaseDone = resolve11;
         });
-        const applied = new Promise((resolve10) => {
-          releaseApplied = resolve10;
+        const applied = new Promise((resolve11) => {
+          releaseApplied = resolve11;
         });
         this.descriptionTail = afterApplied ? {
           done: Promise.all([previous.done, done]).then(() => void 0),
@@ -33933,9 +33933,9 @@ var init_lib = __esm({
         const negotiatedMids = new Set(
           (this.sdpManager.currentLocalDescription?.media ?? []).filter((media) => media.port !== 0 && media.rtp.muxId).map((media) => media.rtp.muxId)
         );
-        const pending = this.transceiverManager.settleStoppingTransceivers(negotiatedMids);
+        const pending2 = this.transceiverManager.settleStoppingTransceivers(negotiatedMids);
         this.closeIdleTransports();
-        return pending;
+        return pending2;
       }
       /**停止した transceiver の transport のうち、live な利用者がいないものを閉じる */
       closeIdleTransports(candidates = this.transceiverManager.getTransceivers().filter((t) => t.stopped).map((t) => t.dtlsTransport)) {
@@ -34394,7 +34394,7 @@ var init_lib = __esm({
             this.negotiationNeed.discardPendingOffer();
             this.negotiationNeed.recheck = true;
             this.setSignalingState("stable");
-            await new Promise((resolve10) => setImmediate(resolve10));
+            await new Promise((resolve11) => setImmediate(resolve11));
             this.assertOpenAfterYield();
           }
           if (remoteSdp.type === "offer" && this.signalingState === "have-remote-offer") {
@@ -34666,26 +34666,26 @@ var init_lib = __esm({
         }
         this.emit("signalingstatechange");
       }
-      createPeerConnectionStats(timestamp) {
+      createPeerConnectionStats(timestamp2) {
         return {
           type: "peer-connection",
           id: generateStatsId("peer-connection", this.id),
-          timestamp,
+          timestamp: timestamp2,
           dataChannelsOpened: this.sctpManager.dataChannelsOpened,
           dataChannelsClosed: this.sctpManager.dataChannelsClosed
         };
       }
       async getStats(selector) {
-        const timestamp = getStatsTimestamp();
+        const timestamp2 = getStatsTimestamp();
         const stats = [];
         if (!selector) {
-          stats.push(this.createPeerConnectionStats(timestamp));
+          stats.push(this.createPeerConnectionStats(timestamp2));
         }
-        stats.push(...this.transceiverManager.collectStats(timestamp));
-        const transportStats = await this.secureManager.getStats(timestamp);
+        stats.push(...this.transceiverManager.collectStats(timestamp2));
+        const transportStats = await this.secureManager.getStats(timestamp2);
         stats.push(...transportStats);
         if (!selector && this.sctpTransport) {
-          const dataChannelStats = await this.sctpManager.getStats(timestamp);
+          const dataChannelStats = await this.sctpManager.getStats(timestamp2);
           if (dataChannelStats) {
             stats.push(...dataChannelStats);
           }
@@ -42469,7 +42469,7 @@ var require_crc = __commonJS({
 var require_parser = __commonJS({
   "node_modules/pngjs/lib/parser.js"(exports, module) {
     "use strict";
-    var constants8 = require_constants2();
+    var constants10 = require_constants2();
     var CrcCalculator = require_crc();
     var Parser = module.exports = function(options, dependencies) {
       this._options = options;
@@ -42480,12 +42480,12 @@ var require_parser = __commonJS({
       this._palette = [];
       this._colorType = 0;
       this._chunks = {};
-      this._chunks[constants8.TYPE_IHDR] = this._handleIHDR.bind(this);
-      this._chunks[constants8.TYPE_IEND] = this._handleIEND.bind(this);
-      this._chunks[constants8.TYPE_IDAT] = this._handleIDAT.bind(this);
-      this._chunks[constants8.TYPE_PLTE] = this._handlePLTE.bind(this);
-      this._chunks[constants8.TYPE_tRNS] = this._handleTRNS.bind(this);
-      this._chunks[constants8.TYPE_gAMA] = this._handleGAMA.bind(this);
+      this._chunks[constants10.TYPE_IHDR] = this._handleIHDR.bind(this);
+      this._chunks[constants10.TYPE_IEND] = this._handleIEND.bind(this);
+      this._chunks[constants10.TYPE_IDAT] = this._handleIDAT.bind(this);
+      this._chunks[constants10.TYPE_PLTE] = this._handlePLTE.bind(this);
+      this._chunks[constants10.TYPE_tRNS] = this._handleTRNS.bind(this);
+      this._chunks[constants10.TYPE_gAMA] = this._handleGAMA.bind(this);
       this.read = dependencies.read;
       this.error = dependencies.error;
       this.metadata = dependencies.metadata;
@@ -42500,10 +42500,10 @@ var require_parser = __commonJS({
       };
     };
     Parser.prototype.start = function() {
-      this.read(constants8.PNG_SIGNATURE.length, this._parseSignature.bind(this));
+      this.read(constants10.PNG_SIGNATURE.length, this._parseSignature.bind(this));
     };
     Parser.prototype._parseSignature = function(data2) {
-      let signature = constants8.PNG_SIGNATURE;
+      let signature = constants10.PNG_SIGNATURE;
       for (let i = 0; i < signature.length; i++) {
         if (data2[i] !== signature[i]) {
           this.error(new Error("Invalid file signature"));
@@ -42520,7 +42520,7 @@ var require_parser = __commonJS({
         name2 += String.fromCharCode(data2[i]);
       }
       let ancillary = Boolean(data2[4] & 32);
-      if (!this._hasIHDR && type !== constants8.TYPE_IHDR) {
+      if (!this._hasIHDR && type !== constants10.TYPE_IHDR) {
         this.error(new Error("Expected IHDR on beggining"));
         return;
       }
@@ -42568,7 +42568,7 @@ var require_parser = __commonJS({
         this.error(new Error("Unsupported bit depth " + depth));
         return;
       }
-      if (!(colorType in constants8.COLORTYPE_TO_BPP_MAP)) {
+      if (!(colorType in constants10.COLORTYPE_TO_BPP_MAP)) {
         this.error(new Error("Unsupported color type"));
         return;
       }
@@ -42585,16 +42585,16 @@ var require_parser = __commonJS({
         return;
       }
       this._colorType = colorType;
-      let bpp = constants8.COLORTYPE_TO_BPP_MAP[this._colorType];
+      let bpp = constants10.COLORTYPE_TO_BPP_MAP[this._colorType];
       this._hasIHDR = true;
       this.metadata({
         width,
         height,
         depth,
         interlace: Boolean(interlace),
-        palette: Boolean(colorType & constants8.COLORTYPE_PALETTE),
-        color: Boolean(colorType & constants8.COLORTYPE_COLOR),
-        alpha: Boolean(colorType & constants8.COLORTYPE_ALPHA),
+        palette: Boolean(colorType & constants10.COLORTYPE_PALETTE),
+        color: Boolean(colorType & constants10.COLORTYPE_COLOR),
+        alpha: Boolean(colorType & constants10.COLORTYPE_ALPHA),
         bpp,
         colorType
       });
@@ -42618,7 +42618,7 @@ var require_parser = __commonJS({
     };
     Parser.prototype._parseTRNS = function(data2) {
       this._crc.write(data2);
-      if (this._colorType === constants8.COLORTYPE_PALETTE_COLOR) {
+      if (this._colorType === constants10.COLORTYPE_PALETTE_COLOR) {
         if (this._palette.length === 0) {
           this.error(new Error("Transparency chunk must be after palette"));
           return;
@@ -42632,10 +42632,10 @@ var require_parser = __commonJS({
         }
         this.palette(this._palette);
       }
-      if (this._colorType === constants8.COLORTYPE_GRAYSCALE) {
+      if (this._colorType === constants10.COLORTYPE_GRAYSCALE) {
         this.transColor([data2.readUInt16BE(0)]);
       }
-      if (this._colorType === constants8.COLORTYPE_COLOR) {
+      if (this._colorType === constants10.COLORTYPE_COLOR) {
         this.transColor([
           data2.readUInt16BE(0),
           data2.readUInt16BE(2),
@@ -42649,7 +42649,7 @@ var require_parser = __commonJS({
     };
     Parser.prototype._parseGAMA = function(data2) {
       this._crc.write(data2);
-      this.gamma(data2.readUInt32BE(0) / constants8.GAMMA_DIVISION);
+      this.gamma(data2.readUInt32BE(0) / constants10.GAMMA_DIVISION);
       this._handleChunkEnd();
     };
     Parser.prototype._handleIDAT = function(length) {
@@ -42661,7 +42661,7 @@ var require_parser = __commonJS({
     };
     Parser.prototype._parseIDAT = function(length, data2) {
       this._crc.write(data2);
-      if (this._colorType === constants8.COLORTYPE_PALETTE_COLOR && this._palette.length === 0) {
+      if (this._colorType === constants10.COLORTYPE_PALETTE_COLOR && this._palette.length === 0) {
         throw new Error("Expected palette not found");
       }
       this.inflateData(data2);
@@ -43145,9 +43145,9 @@ var require_parser_async = __commonJS({
 var require_bitpacker = __commonJS({
   "node_modules/pngjs/lib/bitpacker.js"(exports, module) {
     "use strict";
-    var constants8 = require_constants2();
+    var constants10 = require_constants2();
     module.exports = function(dataIn, width, height, options) {
-      let outHasAlpha = [constants8.COLORTYPE_COLOR_ALPHA, constants8.COLORTYPE_ALPHA].indexOf(
+      let outHasAlpha = [constants10.COLORTYPE_COLOR_ALPHA, constants10.COLORTYPE_ALPHA].indexOf(
         options.colorType
       ) !== -1;
       if (options.colorType === options.inputColorType) {
@@ -43167,11 +43167,11 @@ var require_bitpacker = __commonJS({
       }
       let data2 = options.bitDepth !== 16 ? dataIn : new Uint16Array(dataIn.buffer);
       let maxValue = 255;
-      let inBpp = constants8.COLORTYPE_TO_BPP_MAP[options.inputColorType];
+      let inBpp = constants10.COLORTYPE_TO_BPP_MAP[options.inputColorType];
       if (inBpp === 4 && !options.inputHasAlpha) {
         inBpp = 3;
       }
-      let outBpp = constants8.COLORTYPE_TO_BPP_MAP[options.colorType];
+      let outBpp = constants10.COLORTYPE_TO_BPP_MAP[options.colorType];
       if (options.bitDepth === 16) {
         maxValue = 65535;
         outBpp *= 2;
@@ -43195,24 +43195,24 @@ var require_bitpacker = __commonJS({
         let blue;
         let alpha = maxValue;
         switch (options.inputColorType) {
-          case constants8.COLORTYPE_COLOR_ALPHA:
+          case constants10.COLORTYPE_COLOR_ALPHA:
             alpha = data2[inIndex + 3];
             red = data2[inIndex];
             green = data2[inIndex + 1];
             blue = data2[inIndex + 2];
             break;
-          case constants8.COLORTYPE_COLOR:
+          case constants10.COLORTYPE_COLOR:
             red = data2[inIndex];
             green = data2[inIndex + 1];
             blue = data2[inIndex + 2];
             break;
-          case constants8.COLORTYPE_ALPHA:
+          case constants10.COLORTYPE_ALPHA:
             alpha = data2[inIndex + 1];
             red = data2[inIndex];
             green = red;
             blue = red;
             break;
-          case constants8.COLORTYPE_GRAYSCALE:
+          case constants10.COLORTYPE_GRAYSCALE:
             red = data2[inIndex];
             green = red;
             blue = red;
@@ -43245,8 +43245,8 @@ var require_bitpacker = __commonJS({
         for (let x = 0; x < width; x++) {
           let rgba = getRGBA(data2, inIndex);
           switch (options.colorType) {
-            case constants8.COLORTYPE_COLOR_ALPHA:
-            case constants8.COLORTYPE_COLOR:
+            case constants10.COLORTYPE_COLOR_ALPHA:
+            case constants10.COLORTYPE_COLOR:
               if (options.bitDepth === 8) {
                 outData[outIndex] = rgba.red;
                 outData[outIndex + 1] = rgba.green;
@@ -43263,8 +43263,8 @@ var require_bitpacker = __commonJS({
                 }
               }
               break;
-            case constants8.COLORTYPE_ALPHA:
-            case constants8.COLORTYPE_GRAYSCALE: {
+            case constants10.COLORTYPE_ALPHA:
+            case constants10.COLORTYPE_GRAYSCALE: {
               let grayscale = (rgba.red + rgba.green + rgba.blue) / 3;
               if (options.bitDepth === 8) {
                 outData[outIndex] = grayscale;
@@ -43437,7 +43437,7 @@ var require_filter_pack = __commonJS({
 var require_packer = __commonJS({
   "node_modules/pngjs/lib/packer.js"(exports, module) {
     "use strict";
-    var constants8 = require_constants2();
+    var constants10 = require_constants2();
     var CrcStream = require_crc();
     var bitPacker = require_bitpacker();
     var filter = require_filter_pack();
@@ -43450,23 +43450,23 @@ var require_packer = __commonJS({
       options.inputHasAlpha = options.inputHasAlpha != null ? options.inputHasAlpha : true;
       options.deflateFactory = options.deflateFactory || zlib.createDeflate;
       options.bitDepth = options.bitDepth || 8;
-      options.colorType = typeof options.colorType === "number" ? options.colorType : constants8.COLORTYPE_COLOR_ALPHA;
-      options.inputColorType = typeof options.inputColorType === "number" ? options.inputColorType : constants8.COLORTYPE_COLOR_ALPHA;
+      options.colorType = typeof options.colorType === "number" ? options.colorType : constants10.COLORTYPE_COLOR_ALPHA;
+      options.inputColorType = typeof options.inputColorType === "number" ? options.inputColorType : constants10.COLORTYPE_COLOR_ALPHA;
       if ([
-        constants8.COLORTYPE_GRAYSCALE,
-        constants8.COLORTYPE_COLOR,
-        constants8.COLORTYPE_COLOR_ALPHA,
-        constants8.COLORTYPE_ALPHA
+        constants10.COLORTYPE_GRAYSCALE,
+        constants10.COLORTYPE_COLOR,
+        constants10.COLORTYPE_COLOR_ALPHA,
+        constants10.COLORTYPE_ALPHA
       ].indexOf(options.colorType) === -1) {
         throw new Error(
           "option color type:" + options.colorType + " is not supported at present"
         );
       }
       if ([
-        constants8.COLORTYPE_GRAYSCALE,
-        constants8.COLORTYPE_COLOR,
-        constants8.COLORTYPE_COLOR_ALPHA,
-        constants8.COLORTYPE_ALPHA
+        constants10.COLORTYPE_GRAYSCALE,
+        constants10.COLORTYPE_COLOR,
+        constants10.COLORTYPE_COLOR_ALPHA,
+        constants10.COLORTYPE_ALPHA
       ].indexOf(options.inputColorType) === -1) {
         throw new Error(
           "option input color type:" + options.inputColorType + " is not supported at present"
@@ -43490,7 +43490,7 @@ var require_packer = __commonJS({
     };
     Packer.prototype.filterData = function(data2, width, height) {
       let packedData = bitPacker(data2, width, height, this._options);
-      let bpp = constants8.COLORTYPE_TO_BPP_MAP[this._options.colorType];
+      let bpp = constants10.COLORTYPE_TO_BPP_MAP[this._options.colorType];
       let filteredData = filter(packedData, width, height, this._options, bpp);
       return filteredData;
     };
@@ -43510,8 +43510,8 @@ var require_packer = __commonJS({
     };
     Packer.prototype.packGAMA = function(gamma) {
       let buf = Buffer.alloc(4);
-      buf.writeUInt32BE(Math.floor(gamma * constants8.GAMMA_DIVISION), 0);
-      return this._packChunk(constants8.TYPE_gAMA, buf);
+      buf.writeUInt32BE(Math.floor(gamma * constants10.GAMMA_DIVISION), 0);
+      return this._packChunk(constants10.TYPE_gAMA, buf);
     };
     Packer.prototype.packIHDR = function(width, height) {
       let buf = Buffer.alloc(13);
@@ -43522,13 +43522,13 @@ var require_packer = __commonJS({
       buf[10] = 0;
       buf[11] = 0;
       buf[12] = 0;
-      return this._packChunk(constants8.TYPE_IHDR, buf);
+      return this._packChunk(constants10.TYPE_IHDR, buf);
     };
     Packer.prototype.packIDAT = function(data2) {
-      return this._packChunk(constants8.TYPE_IDAT, data2);
+      return this._packChunk(constants10.TYPE_IDAT, data2);
     };
     Packer.prototype.packIEND = function() {
-      return this._packChunk(constants8.TYPE_IEND, null);
+      return this._packChunk(constants10.TYPE_IEND, null);
     };
   }
 });
@@ -43539,7 +43539,7 @@ var require_packer_async = __commonJS({
     "use strict";
     var util = __require("util");
     var Stream = __require("stream");
-    var constants8 = require_constants2();
+    var constants10 = require_constants2();
     var Packer = require_packer();
     var PackerAsync = module.exports = function(opt) {
       Stream.call(this);
@@ -43550,7 +43550,7 @@ var require_packer_async = __commonJS({
     };
     util.inherits(PackerAsync, Stream);
     PackerAsync.prototype.pack = function(data2, width, height, gamma) {
-      this.emit("data", Buffer.from(constants8.PNG_SIGNATURE));
+      this.emit("data", Buffer.from(constants10.PNG_SIGNATURE));
       this.emit("data", this._packer.packIHDR(width, height));
       if (gamma) {
         this.emit("data", this._packer.packGAMA(gamma));
@@ -43874,7 +43874,7 @@ var require_packer_sync = __commonJS({
     if (!zlib.deflateSync) {
       hasSyncZlib = false;
     }
-    var constants8 = require_constants2();
+    var constants10 = require_constants2();
     var Packer = require_packer();
     module.exports = function(metaData, opt) {
       if (!hasSyncZlib) {
@@ -43885,7 +43885,7 @@ var require_packer_sync = __commonJS({
       let options = opt || {};
       let packer = new Packer(options);
       let chunks = [];
-      chunks.push(Buffer.from(constants8.PNG_SIGNATURE));
+      chunks.push(Buffer.from(constants10.PNG_SIGNATURE));
       chunks.push(packer.packIHDR(metaData.width, metaData.height));
       if (metaData.gamma) {
         chunks.push(packer.packGAMA(metaData.gamma));
@@ -44145,7 +44145,7 @@ var require_utils2 = __commonJS({
 // node_modules/qrcode/lib/renderer/png.js
 var require_png2 = __commonJS({
   "node_modules/qrcode/lib/renderer/png.js"(exports) {
-    var fs4 = __require("fs");
+    var fs7 = __require("fs");
     var PNG = require_png().PNG;
     var Utils = require_utils2();
     exports.render = function render(qrData, options) {
@@ -44197,7 +44197,7 @@ var require_png2 = __commonJS({
         called = true;
         cb.apply(null, args);
       };
-      const stream = fs4.createWriteStream(path);
+      const stream = fs7.createWriteStream(path);
       stream.on("error", done);
       stream.on("close", done);
       exports.renderToFileStream(stream, qrData, options);
@@ -44225,31 +44225,31 @@ var require_utf8 = __commonJS({
       WW: "\u2588",
       WB: "\u2580"
     };
-    function getBlockChar(top, bottom, blocks) {
-      if (top && bottom) return blocks.BB;
-      if (top && !bottom) return blocks.BW;
-      if (!top && bottom) return blocks.WB;
-      return blocks.WW;
+    function getBlockChar(top, bottom, blocks2) {
+      if (top && bottom) return blocks2.BB;
+      if (top && !bottom) return blocks2.BW;
+      if (!top && bottom) return blocks2.WB;
+      return blocks2.WW;
     }
     exports.render = function(qrData, options, cb) {
       const opts = Utils.getOptions(options);
-      let blocks = BLOCK_CHAR;
+      let blocks2 = BLOCK_CHAR;
       if (opts.color.dark.hex === "#ffffff" || opts.color.light.hex === "#000000") {
-        blocks = INVERTED_BLOCK_CHAR;
+        blocks2 = INVERTED_BLOCK_CHAR;
       }
       const size2 = qrData.modules.size;
       const data2 = qrData.modules.data;
       let output2 = "";
-      let hMargin = Array(size2 + opts.margin * 2 + 1).join(blocks.WW);
+      let hMargin = Array(size2 + opts.margin * 2 + 1).join(blocks2.WW);
       hMargin = Array(opts.margin / 2 + 1).join(hMargin + "\n");
-      const vMargin = Array(opts.margin + 1).join(blocks.WW);
+      const vMargin = Array(opts.margin + 1).join(blocks2.WW);
       output2 += hMargin;
       for (let i = 0; i < size2; i += 2) {
         output2 += vMargin;
         for (let j = 0; j < size2; j++) {
           const topModule = data2[i * size2 + j];
           const bottomModule = data2[(i + 1) * size2 + j];
-          output2 += getBlockChar(topModule, bottomModule, blocks);
+          output2 += getBlockChar(topModule, bottomModule, blocks2);
         }
         output2 += vMargin + "\n";
       }
@@ -44264,9 +44264,9 @@ var require_utf8 = __commonJS({
         cb = options;
         options = void 0;
       }
-      const fs4 = __require("fs");
+      const fs7 = __require("fs");
       const utf8 = exports.render(qrData, options);
-      fs4.writeFile(path, utf8, cb);
+      fs7.writeFile(path, utf8, cb);
     };
   }
 });
@@ -44440,10 +44440,10 @@ var require_svg = __commonJS({
         cb = options;
         options = void 0;
       }
-      const fs4 = __require("fs");
+      const fs7 = __require("fs");
       const svgTag = exports.render(qrData, options);
       const xmlStr = '<?xml version="1.0" encoding="utf-8"?><!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">' + svgTag;
-      fs4.writeFile(path, xmlStr, cb);
+      fs7.writeFile(path, xmlStr, cb);
     };
   }
 });
@@ -44546,10 +44546,10 @@ var require_browser = __commonJS({
           text = canvas;
           canvas = void 0;
         }
-        return new Promise(function(resolve10, reject) {
+        return new Promise(function(resolve11, reject) {
           try {
             const data2 = QRCode.create(text, opts);
-            resolve10(renderFunc(data2, canvas, opts));
+            resolve11(renderFunc(data2, canvas, opts));
           } catch (e) {
             reject(e);
           }
@@ -44630,11 +44630,11 @@ var require_server = __commonJS({
     }
     function render(renderFunc, text, params) {
       if (!params.cb) {
-        return new Promise(function(resolve10, reject) {
+        return new Promise(function(resolve11, reject) {
           try {
             const data2 = QRCode.create(text, params.opts);
             return renderFunc(data2, params.opts, function(err5, data3) {
-              return err5 ? reject(err5) : resolve10(data3);
+              return err5 ? reject(err5) : resolve11(data3);
             });
           } catch (e) {
             reject(e);
@@ -46783,8 +46783,8 @@ function emoji() {
 }
 var ipv4 = /^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])$/;
 var ipv6 = /^(([0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,7}:|([0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,5}(:[0-9a-fA-F]{1,4}){1,2}|([0-9a-fA-F]{1,4}:){1,4}(:[0-9a-fA-F]{1,4}){1,3}|([0-9a-fA-F]{1,4}:){1,3}(:[0-9a-fA-F]{1,4}){1,4}|([0-9a-fA-F]{1,4}:){1,2}(:[0-9a-fA-F]{1,4}){1,5}|[0-9a-fA-F]{1,4}:((:[0-9a-fA-F]{1,4}){1,6})|:((:[0-9a-fA-F]{1,4}){1,7}|:))$/;
-var mac = (delimiter3) => {
-  const escapedDelim = escapeRegex(delimiter3 ?? ":");
+var mac = (delimiter4) => {
+  const escapedDelim = escapeRegex(delimiter4 ?? ":");
   return new RegExp(`^(?:[0-9A-F]{2}${escapedDelim}){5}[0-9A-F]{2}$|^(?:[0-9a-f]{2}${escapedDelim}){5}[0-9a-f]{2}$`);
 };
 var cidrv4 = /^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])\/([0-9]|[1-2][0-9]|3[0-2])$/;
@@ -49840,7 +49840,7 @@ var recursive = /* @__PURE__ */ new WeakMap();
 var NONE = 0;
 var ASSUMED = 1;
 var PROVEN = 2;
-function isRecursive(inst, stack, resolve10) {
+function isRecursive(inst, stack, resolve11) {
   const cached2 = recursive.get(inst);
   if (cached2 !== void 0)
     return cached2 ? PROVEN : NONE;
@@ -49850,7 +49850,7 @@ function isRecursive(inst, stack, resolve10) {
   let result = NONE;
   const check2 = (child) => {
     if (result !== PROVEN && child?._zod) {
-      const answer = isRecursive(child, stack, resolve10);
+      const answer = isRecursive(child, stack, resolve11);
       if (answer > result)
         result = answer;
     }
@@ -49861,7 +49861,7 @@ function isRecursive(inst, stack, resolve10) {
       const desc = Object.getOwnPropertyDescriptor(sh, key);
       if (spread && !desc.enumerable)
         continue;
-      const child = desc.get ? ASSUMED : desc.value?._zod ? isRecursive(desc.value, stack, resolve10) : NONE;
+      const child = desc.get ? ASSUMED : desc.value?._zod ? isRecursive(desc.value, stack, resolve11) : NONE;
       if (child > answer)
         answer = child;
     }
@@ -49925,7 +49925,7 @@ function isRecursive(inst, stack, resolve10) {
       break;
     // `$ZodLazy` caches its inner on the def, so a resolved edge is followed exactly
     case "lazy": {
-      const inner = def._cachedInner ?? (resolve10 ? inst._zod.innerType : void 0);
+      const inner = def._cachedInner ?? (resolve11 ? inst._zod.innerType : void 0);
       merge3(inner ? isRecursive(inner, stack, false) : ASSUMED);
       break;
     }
@@ -61466,13 +61466,13 @@ var recordProcessor = (schema, ctx, _json, params) => {
         ...params,
         path: [...params.path, "propertyNames"]
       });
-      let pending = pendingRecords.get(ctx);
-      if (!pending) {
-        pending = [];
-        pendingRecords.set(ctx, pending);
+      let pending2 = pendingRecords.get(ctx);
+      if (!pending2) {
+        pending2 = [];
+        pendingRecords.set(ctx, pending2);
         ctx.deferred.push(() => rewriteKeyNames(ctx));
       }
-      pending.push(schema);
+      pending2.push(schema);
     }
     json2.additionalProperties = processSchema(def.valueType, ctx, {
       ...params,
@@ -64275,21 +64275,21 @@ function visit(schema, fnOrHandlers) {
     const h = fnOrHandlers[node2._zod.def.type];
     return h ? h(node2, rewritten) : node2;
   };
-  const cache = /* @__PURE__ */ new Map();
+  const cache2 = /* @__PURE__ */ new Map();
   function run(s) {
-    const cached2 = cache.get(s);
+    const cached2 = cache2.get(s);
     if (cached2 === RESOLVING) {
       return new $ZodLazy({
         type: "lazy",
-        getter: () => cache.get(s)
+        getter: () => cache2.get(s)
       });
     }
     if (cached2 !== void 0)
       return cached2;
-    cache.set(s, RESOLVING);
+    cache2.set(s, RESOLVING);
     const inner = mapInner(s);
     const mapped = fn(inner, inner !== s);
-    cache.set(s, mapped);
+    cache2.set(s, mapped);
     return mapped;
   }
   function mapInner(s) {
@@ -64583,10 +64583,10 @@ function uuidV7(now = Date.now()) {
     throw new RangeError("UUIDv7 timestamp must be a non-negative 48-bit integer");
   }
   const bytes = randomBytes(16);
-  let timestamp = BigInt(now);
+  let timestamp2 = BigInt(now);
   for (let index = 5; index >= 0; index -= 1) {
-    bytes[index] = Number(timestamp & 0xffn);
-    timestamp >>= 8n;
+    bytes[index] = Number(timestamp2 & 0xffn);
+    timestamp2 >>= 8n;
   }
   bytes[6] = 112 | bytes[6] & 15;
   bytes[8] = 128 | bytes[8] & 63;
@@ -64650,8 +64650,8 @@ var Queue = class {
         this.bytes -= entry.bytes;
         yield entry.value;
       } else if (this.closed) break;
-      else await new Promise((resolve10) => {
-        this.wake = resolve10;
+      else await new Promise((resolve11) => {
+        this.wake = resolve11;
       });
     }
     if (this.error) throw this.error;
@@ -64674,7 +64674,7 @@ var TerminalCarrierCompat = class {
     const lifetime = AbortSignal.any([signal, control.signal]);
     const close = () => {
       queue.close(void 0, true);
-      for (const pending of entry.pending.values()) pending.reject(new RpcError("TRANSPORT_CLOSED", "The terminal attachment closed. Input will not be replayed."));
+      for (const pending2 of entry.pending.values()) pending2.reject(new RpcError("TRANSPORT_CLOSED", "The terminal attachment closed. Input will not be replayed."));
       entry.pending.clear();
       if (this.attachments.get(key) === entry) this.attachments.delete(key);
     };
@@ -64694,11 +64694,11 @@ var TerminalCarrierCompat = class {
         for await (const value of source) {
           if (lifetime.aborted) break;
           if (isRecord(value) && value.type === "ack") {
-            const pending = entry.pending.get(Number(value.sequence));
-            if (!pending) throw new RpcError("INVALID_MESSAGE", "Unexpected terminal input acknowledgement.");
+            const pending2 = entry.pending.get(Number(value.sequence));
+            if (!pending2) throw new RpcError("INVALID_MESSAGE", "Unexpected terminal input acknowledgement.");
             entry.pending.delete(Number(value.sequence));
-            if (value.refusal) pending.reject(new RpcError("PERMISSION_DENIED", "Terminal input was refused."));
-            else pending.resolve();
+            if (value.refusal) pending2.reject(new RpcError("PERMISSION_DENIED", "Terminal input was refused."));
+            else pending2.resolve();
           } else if (isRecord(value) && (value.type === "snapshot" || value.type === "state") && isRecord(value.info)) {
             entry.writable = value.writable === true;
             yield { ...value, info: { ...value.info, ...entry.writable ? { controllerId: args.attachmentId } : {} } };
@@ -64728,8 +64728,8 @@ var TerminalCarrierCompat = class {
     const abort = () => entry.control.abort();
     signal.addEventListener("abort", abort, { once: true });
     try {
-      await new Promise((resolve10, reject) => {
-        entry.pending.set(sequence2, { resolve: resolve10, reject });
+      await new Promise((resolve11, reject) => {
+        entry.pending.set(sequence2, { resolve: resolve11, reject });
         try {
           entry.queue.push(value);
         } catch (error62) {
@@ -64766,8 +64766,8 @@ async function openRemoteTerminal(target3, payload, signal, uplink, namespace = 
     throw error62;
   }
   let startInput;
-  const ready = new Promise((resolve10) => {
-    startInput = resolve10;
+  const ready = new Promise((resolve11) => {
+    startInput = resolve11;
   });
   lifetime.addEventListener("abort", startInput, { once: true });
   if (lifetime.aborted) startInput();
@@ -66647,7 +66647,7 @@ var AgentAcpClient = class {
     return Array.isArray(result) ? result : [];
   }
   async listSessions(path, backend, limit, signal) {
-    if (backend === "antigravity" && limit !== void 0 && limit > 100) {
+    if ((backend === "antigravity" || backend === "claude") && limit !== void 0 && limit > 100) {
       const sessions = [];
       while (sessions.length < limit) {
         const count = Math.min(100, limit - sessions.length);
@@ -66841,7 +66841,7 @@ async function waitForRelayCapacity(socket) {
   while ((socket.bufferedAmount ?? 0) > 512 * 1024) {
     if (socket.readyState !== 1 || Date.now() - started > 1e4)
       throw new Error("Relay consumer is too slow or disconnected");
-    await new Promise((resolve10) => setTimeout(resolve10, 10));
+    await new Promise((resolve11) => setTimeout(resolve11, 10));
   }
   if (socket.readyState !== 1)
     throw new Error("Relay transport closed");
@@ -67587,8 +67587,8 @@ var RtcDataChannelTransport = class {
     if (this.connectPromise !== void 0)
       return this.connectPromise;
     this.armAbort(signal);
-    this.connectPromise = new Promise((resolve10, reject) => {
-      this.openResolve = resolve10;
+    this.connectPromise = new Promise((resolve11, reject) => {
+      this.openResolve = resolve11;
       this.openReject = reject;
       this.negotiateTimer = setTimeout(() => {
         void this.failOpenAfterStats(new RtcConnectError("RTC_CONNECT_TIMEOUT", `WebRTC negotiation timed out after ${this.negotiateTimeoutMs}ms.`));
@@ -67813,14 +67813,14 @@ var RtcDataChannelTransport = class {
       if (this.closed || this.opened)
         return;
       this.opened = true;
-      const resolve10 = this.openResolve;
+      const resolve11 = this.openResolve;
       this.clearNegotiation();
       void this.resolveSelectedTransport().then(() => {
         if (this.closed)
           return;
         this.openResolve = void 0;
         this.openReject = void 0;
-        resolve10?.();
+        resolve11?.();
       });
     };
     channel.onmessage = (event) => {
@@ -67948,9 +67948,9 @@ var RtcDataChannelTransport = class {
     this.lastBufferedAmount = 0;
   }
   async refreshStatsDiagnostics() {
-    const stats = [...await new Promise((resolve10, reject) => {
+    const stats = [...await new Promise((resolve11, reject) => {
       const timer2 = setTimeout(() => reject(new Error("WebRTC statistics timed out.")), 250);
-      Promise.resolve().then(() => this.pc.getStats()).then(resolve10, reject).finally(() => clearTimeout(timer2));
+      Promise.resolve().then(() => this.pc.getStats()).then(resolve11, reject).finally(() => clearTimeout(timer2));
     })];
     if (this.closed)
       return {};
@@ -68219,7 +68219,7 @@ function asError(error62) {
   return error62 instanceof Error ? error62 : new RtcConnectError("RTC_FAILED", "WebRTC negotiation failed.");
 }
 function sleep(ms) {
-  return new Promise((resolve10) => setTimeout(resolve10, ms));
+  return new Promise((resolve11) => setTimeout(resolve11, ms));
 }
 
 // packages/webrtc/dist/control-lease.js
@@ -68364,8 +68364,8 @@ var AdaptiveTransport = class extends BaseTransport {
     this.socket = (this.options.controlSocketFactory ?? ((url2) => new WebSocket(url2)))(this.url);
     this.controlFrameLimits = {};
     this.socket.binaryType = "arraybuffer";
-    await new Promise((resolve10, reject) => {
-      this.readyResolve = resolve10;
+    await new Promise((resolve11, reject) => {
+      this.readyResolve = resolve11;
       this.readyReject = reject;
       const onAbort = () => this.failConnection(new Error("Adaptive connection was aborted"));
       this.options.signal?.addEventListener("abort", onAbort, { once: true });
@@ -68846,7 +68846,7 @@ var AdaptiveTransport = class extends BaseTransport {
   async fetchIceServers(connectionId, signal) {
     if (this.options.fetchIceServers === void 0)
       return [];
-    return new Promise((resolve10, reject) => {
+    return new Promise((resolve11, reject) => {
       const request = new AbortController();
       let settled = false;
       const finish = (error62, servers = []) => {
@@ -68858,7 +68858,7 @@ var AdaptiveTransport = class extends BaseTransport {
         if (error62)
           reject(error62);
         else
-          resolve10(servers);
+          resolve11(servers);
       };
       const onAbort = () => {
         finish(new Error("ICE configuration request was aborted"));
@@ -68908,7 +68908,7 @@ var AdaptiveTransport = class extends BaseTransport {
     const socket = new WebSocket(assignment.relayEndpoint);
     socket.binaryType = "arraybuffer";
     this.dataSocket = socket;
-    await new Promise((resolve10, reject) => {
+    await new Promise((resolve11, reject) => {
       const timer2 = setTimeout(() => {
         reject(new Error("Relay data attach timed out"));
         socket.close();
@@ -68930,7 +68930,7 @@ var AdaptiveTransport = class extends BaseTransport {
             }
             clearTimeout(timer2);
             this.dataReady = true;
-            resolve10();
+            resolve11();
             return;
           }
           void this.handleDataSocketFrame(data2.type, data2.payload).catch((error62) => {
@@ -69171,26 +69171,26 @@ var RemoteClientCore = class {
     }
     const timeoutMs = typeof options === "number" ? options : callTimeoutMs(this.timeoutMs, options);
     const request = createRpcRequest(method, params);
-    const result = new Promise((resolve10, reject) => {
+    const result = new Promise((resolve11, reject) => {
       const timer2 = setTimeout(() => {
         this.rejectPending(request.id, new RemoteClientError("RPC_TIMEOUT", `RPC ${method} timed out after ${timeoutMs}ms`));
       }, timeoutMs);
-      const pending = {
+      const pending2 = {
         method,
-        resolve: resolve10,
+        resolve: resolve11,
         reject,
         timer: timer2
       };
       if (signal !== void 0) {
         const onAbort = () => {
-          if (this.pending.get(request.id) !== pending)
+          if (this.pending.get(request.id) !== pending2)
             return;
           this.rejectPending(request.id, rpcAbortedError(method, signal.reason));
         };
         signal.addEventListener("abort", onAbort, { once: true });
-        pending.removeAbort = () => signal.removeEventListener("abort", onAbort);
+        pending2.removeAbort = () => signal.removeEventListener("abort", onAbort);
       }
-      this.pending.set(request.id, pending);
+      this.pending.set(request.id, pending2);
     });
     try {
       const send = this.transport.send(encodeMessage(request));
@@ -69219,13 +69219,13 @@ var RemoteClientCore = class {
     this.unsubscribeTransport = void 0;
     this.unsubscribeClose?.();
     this.unsubscribeClose = void 0;
-    this.rejectAllPending((pending) => new RemoteClientError("CLIENT_CLOSED", `RPC ${pending.method} terminated because the remote client closed`));
+    this.rejectAllPending((pending2) => new RemoteClientError("CLIENT_CLOSED", `RPC ${pending2.method} terminated because the remote client closed`));
     this.notifyClose(new RemoteClientError("CLIENT_CLOSED", "The remote client was closed."));
     await this.transport.close();
   }
   handleTransportClose(error62) {
     this.terminalCode ??= "TRANSPORT_CLOSED";
-    this.rejectAllPending((pending) => new RemoteClientError("TRANSPORT_CLOSED", `RPC ${pending.method} terminated because the remote transport closed`));
+    this.rejectAllPending((pending2) => new RemoteClientError("TRANSPORT_CLOSED", `RPC ${pending2.method} terminated because the remote transport closed`));
     this.notifyClose(error62);
   }
   handleMessage(data2) {
@@ -69241,38 +69241,38 @@ var RemoteClientCore = class {
     }
   }
   handleResponse(message) {
-    const pending = this.takePending(message.payload.requestId);
-    if (pending === void 0)
+    const pending2 = this.takePending(message.payload.requestId);
+    if (pending2 === void 0)
       return;
-    pending.resolve(message.payload.result);
+    pending2.resolve(message.payload.result);
   }
   handleError(message) {
-    const pending = this.takePending(message.payload.requestId);
-    if (pending === void 0)
+    const pending2 = this.takePending(message.payload.requestId);
+    if (pending2 === void 0)
       return;
-    pending.reject(Object.assign(new Error(message.payload.message), { code: message.payload.code }));
+    pending2.reject(Object.assign(new Error(message.payload.message), { code: message.payload.code }));
   }
   takePending(requestId) {
-    const pending = this.pending.get(requestId);
-    if (pending === void 0)
+    const pending2 = this.pending.get(requestId);
+    if (pending2 === void 0)
       return void 0;
     this.pending.delete(requestId);
-    clearTimeout(pending.timer);
-    pending.removeAbort?.();
-    return pending;
+    clearTimeout(pending2.timer);
+    pending2.removeAbort?.();
+    return pending2;
   }
   rejectPending(requestId, error62) {
-    const pending = this.takePending(requestId);
-    if (pending === void 0)
+    const pending2 = this.takePending(requestId);
+    if (pending2 === void 0)
       return false;
-    pending.reject(error62);
+    pending2.reject(error62);
     return true;
   }
   rejectAllPending(createError) {
     for (const requestId of [...this.pending.keys()]) {
-      const pending = this.takePending(requestId);
-      if (pending !== void 0)
-        pending.reject(createError(pending));
+      const pending2 = this.takePending(requestId);
+      if (pending2 !== void 0)
+        pending2.reject(createError(pending2));
     }
   }
   notifyClose(error62) {
@@ -69327,7 +69327,7 @@ function attachSharedInFlight(entry, signal) {
     return Promise.reject(signal.reason ?? new DOMException("The operation was aborted.", "AbortError"));
   }
   entry.waiters += 1;
-  return new Promise((resolve10, reject) => {
+  return new Promise((resolve11, reject) => {
     let finished = false;
     const onAbort = () => {
       if (finished) return;
@@ -69344,7 +69344,7 @@ function attachSharedInFlight(entry, signal) {
         if (finished) return;
         finished = true;
         signal?.removeEventListener("abort", onAbort);
-        resolve10(cloneStructured(value));
+        resolve11(cloneStructured(value));
       },
       (error62) => {
         if (finished) return;
@@ -69494,9 +69494,9 @@ var RemoteSessionHistoryCache = class {
       this.invalidatedAt.delete(oldestKey);
     }
     entry?.unary.clear();
-    for (const [key, pending] of this.pendingUnary.entries()) {
+    for (const [key, pending2] of this.pendingUnary.entries()) {
       if (key.startsWith(`${sessionId}:`)) {
-        pending.settled = true;
+        pending2.settled = true;
         this.pendingUnary.delete(key);
       }
     }
@@ -69618,9 +69618,9 @@ var RemoteSessionHistoryCache = class {
       entry.snapshot = void 0;
       this.sessions.delete(sessionId);
     }
-    for (const [key, pending] of this.pendingUnary.entries()) {
+    for (const [key, pending2] of this.pendingUnary.entries()) {
       if (key.startsWith(`${sessionId}:`)) {
-        pending.settled = true;
+        pending2.settled = true;
         this.pendingUnary.delete(key);
       }
     }
@@ -69629,8 +69629,8 @@ var RemoteSessionHistoryCache = class {
     this.minValidEpoch = ++this.epoch;
     this.invalidatedAt.clear();
     this.sessions.clear();
-    for (const pending of this.pendingUnary.values()) {
-      pending.settled = true;
+    for (const pending2 of this.pendingUnary.values()) {
+      pending2.settled = true;
     }
     this.pendingUnary.clear();
   }
@@ -69748,9 +69748,9 @@ var CodexSessionHistoryCache = class _CodexSessionHistoryCache {
     if (entry !== void 0) {
       entry.stale = true;
     }
-    for (const [key, pending] of this.pendingPages.entries()) {
+    for (const [key, pending2] of this.pendingPages.entries()) {
       if (key.startsWith(`${threadId}:`)) {
-        pending.settled = true;
+        pending2.settled = true;
         this.pendingPages.delete(key);
       }
     }
@@ -69763,8 +69763,8 @@ var CodexSessionHistoryCache = class _CodexSessionHistoryCache {
     this.minValidEpoch = ++this.epoch;
     this.invalidatedAt.clear();
     this.threads.clear();
-    for (const pending of this.pendingPages.values()) {
-      pending.settled = true;
+    for (const pending2 of this.pendingPages.values()) {
+      pending2.settled = true;
     }
     this.pendingPages.clear();
   }
@@ -69963,15 +69963,15 @@ function nativeWorkspace(view) {
 function modelCatalog(backend = "cursor") {
   const provider = acpBackendProvider(backend);
   const name2 = acpBackendLabel(backend);
-  const models = [];
-  const defaultModel = models[0]?.id ?? "host-settings";
+  const models2 = [];
+  const defaultModel = models2[0]?.id ?? "host-settings";
   return {
     default: { provider, model: defaultModel },
     routableProviders: [],
     groups: [{
       id: provider,
       name: name2,
-      models
+      models: models2
     }],
     failures: []
   };
@@ -70160,7 +70160,7 @@ var AsyncValueQueue = class {
         continue;
       }
       if (this.closed) return;
-      const next = await new Promise((resolve10) => this.waiters.push(resolve10));
+      const next = await new Promise((resolve11) => this.waiters.push(resolve11));
       if (next.done) return;
       yield next.value;
     }
@@ -70250,11 +70250,11 @@ var AcpEventCarrier = class {
     const eventId = string4(args.eventId);
     const outcome = record2(args.outcome);
     if (eventId === void 0) throw new Error(`The ${this.context.backendLabel()} approval result is missing its event id.`);
-    const pending = this.context.pendingApprovals.get(eventId);
-    if (pending === void 0) return void 0;
+    const pending2 = this.context.pendingApprovals.get(eventId);
+    if (pending2 === void 0) return void 0;
     this.context.pendingApprovals.delete(eventId);
     const decision = outcome.kind === "result" && outcome.value === "allowed-once" ? "allow-once" : outcome.kind === "result" && outcome.value === "cancelled" ? "cancel" : "reject-once";
-    await this.context.client.respond(pending.requestHandle, decision, void 0, signal);
+    await this.context.client.respond(pending2.requestHandle, decision, void 0, signal);
     return void 0;
   }
   publishProjection(sessionId, key, value, seq = this.context.nextProjectionSeq()) {
@@ -70663,11 +70663,11 @@ var AcpLiveProjection = class {
   }
   finishPiAssistant(follow, outcome = { kind: "completed" }) {
     if (!follow.streamActive) return;
-    const blocks = [
+    const blocks2 = [
       { index: follow.reasoningBlockIndex, type: "reasoning", text: follow.piReasoning ?? "" },
       { index: follow.blockIndex, type: "text", text: follow.accumulatedText }
     ].filter((block) => block.index !== void 0).sort((a, b) => a.index - b.index);
-    for (const { index, type, text } of blocks) this.pushAssistantChunk(follow, { type: "block-end", index, block: { type, text } });
+    for (const { index, type, text } of blocks2) this.pushAssistantChunk(follow, { type: "block-end", index, block: { type, text } });
     const reason = outcome.kind === "error" ? { kind: "error", failure: outcome.error } : outcome.kind === "aborted" ? { kind: "aborted", failure: { code: "ABORTED", message: "Pi reply interrupted." } } : { kind: outcome.kind === "max-tokens" ? "max-tokens" : "stop" };
     this.pushAssistantChunk(follow, { type: "finish", reason });
     const selection = this.context.modelSelection(follow.sessionId);
@@ -70677,7 +70677,7 @@ var AcpLiveProjection = class {
       message: {
         id: `${follow.sessionId}:${follow.turn}:${follow.piStep ?? 1}`,
         role: "assistant",
-        content: blocks.map(({ type, text }) => ({ type, text })),
+        content: blocks2.map(({ type, text }) => ({ type, text })),
         source: { kind: "model", provider: selection.provider, model: selection.model }
       },
       stream: follow.assistantAttempt?.stream ?? []
@@ -70854,11 +70854,11 @@ var AcpSessionTitles = class {
   }
 };
 function waitForTitle(delay2, signal) {
-  return new Promise((resolve10) => {
+  return new Promise((resolve11) => {
     const finish = () => {
       clearTimeout(timer2);
       signal.removeEventListener("abort", finish);
-      resolve10();
+      resolve11();
     };
     const timer2 = setTimeout(finish, delay2);
     signal.addEventListener("abort", finish, { once: true });
@@ -71012,10 +71012,10 @@ var AcpVirtualHarness = class _AcpVirtualHarness {
       if (!this.workspaceById.has(workspace2.workspaceId)) this.workspaceById.set(workspace2.workspaceId, workspace2);
       workspaces.set(workspace2.workspaceId, this.workspaceById.get(workspace2.workspaceId));
     }
-    const pending = [...workspaces.values()];
+    const pending2 = [...workspaces.values()];
     let next = 0;
-    await Promise.all(Array.from({ length: Math.min(4, pending.length) }, async () => {
-      while (next < pending.length) await this.discoverAndAttachSessions(pending[next++], 1e4);
+    await Promise.all(Array.from({ length: Math.min(4, pending2.length) }, async () => {
+      while (next < pending2.length) await this.discoverAndAttachSessions(pending2[next++], 1e4);
     }));
     return [...this.sessions.values()].map((session2) => this.sourceMetadata(session2));
   }
@@ -71040,7 +71040,7 @@ var AcpVirtualHarness = class _AcpVirtualHarness {
     if (!this.sessions.has(id6)) await this.sourceCatalog();
     const session2 = this.sessions.get(id6);
     if (!session2) throw new Error("The native session was not found in this backend catalog.");
-    if (this.backend === "antigravity" && !session2.running && this.client.loadSessionHistory) {
+    if ((this.backend === "antigravity" || this.backend === "claude") && !session2.running && this.client.loadSessionHistory) {
       const baseline = session2.events;
       const count = baseline.length;
       const rows = this.client instanceof AgentAcpClient ? record2(await this.client.call("dsh/sessionHistory", { sessionId: id6, backend: this.backend })).events : await this.client.loadSessionHistory(id6, this.backend);
@@ -71060,7 +71060,7 @@ var AcpVirtualHarness = class _AcpVirtualHarness {
       }
     } else await this.hydrateSession(session2);
     if (session2.staleHistory && session2.events.length === 0) throw new Error("Authoritative native history is unavailable; the retained history has not been replaced.");
-    const entries = this.backend === "antigravity" && !session2.running ? session2.events.map((entry) => ({ ...entry })) : structuredClone(session2.events);
+    const entries = (this.backend === "antigravity" || this.backend === "claude") && !session2.running ? session2.events.map((entry) => ({ ...entry })) : structuredClone(session2.events);
     return { ...this.sourceMetadata(session2), entries };
   }
   async sourceCreate(cwd2, signal) {
@@ -71203,10 +71203,10 @@ var AcpVirtualHarness = class _AcpVirtualHarness {
           return business(await this.attachment(requestArg(args)));
         case "session/modelCatalog": {
           const sessionId = await this.preferredSessionId();
-          const catalog = modelCatalog(this.backend);
-          if (!sessionId) return business(success2(catalog));
-          const models = await this.hostSessionModels(sessionId);
-          return business(success2({ default: models.current, routableProviders: models.routable ? [models.current.provider] : [], groups: models.groups, failures: models.failures }));
+          const catalog2 = modelCatalog(this.backend);
+          if (!sessionId) return business(success2(catalog2));
+          const models2 = await this.hostSessionModels(sessionId);
+          return business(success2({ default: models2.current, routableProviders: models2.routable ? [models2.current.provider] : [], groups: models2.groups, failures: models2.failures }));
         }
         case "session/models": {
           const sessionId = this.resolveSessionId(extractSessionId(requestArg(args)));
@@ -71501,8 +71501,8 @@ var AcpVirtualHarness = class _AcpVirtualHarness {
       this.restoreCachedSession(session2, cached2, false);
       return;
     }
-    const pending = this.pendingHistory.get(session2.sessionId);
-    if (pending) return pending;
+    const pending2 = this.pendingHistory.get(session2.sessionId);
+    if (pending2) return pending2;
     const read = this.hydrateSessionOnce(session2);
     this.pendingHistory.set(session2.sessionId, read);
     try {
@@ -71666,15 +71666,15 @@ var AcpVirtualHarness = class _AcpVirtualHarness {
     const path = string4(request.path) ?? workspace2.path;
     return success2(await this.client.listDirectory(path, signal));
   }
-  registerSession(acpSessionId, cwd2, title, createdAt = Date.now(), updatedAt = Date.now(), blank = true, lineage) {
+  registerSession(acpSessionId, cwd2, title, createdAt = Date.now(), updatedAt = Date.now(), blank = true, lineage2) {
     const nativeTitle = this.titles.nativeTitle(title);
     const session2 = {
       sessionId: `${sessionPrefix(this.backend)}${acpSessionId}`,
       acpSessionId,
       cwd: cwd2,
       title: nativeTitle,
-      parentNativeId: lineage?.parentNativeId,
-      agentRole: lineage?.agentRole,
+      parentNativeId: lineage2?.parentNativeId,
+      agentRole: lineage2?.agentRole,
       blank,
       running: false,
       createdAt,
@@ -71869,26 +71869,26 @@ var AcpVirtualHarness = class _AcpVirtualHarness {
   async hostSessionModels(sessionId) {
     const resolvedId = this.resolveSessionId(sessionId);
     if (!this.client.sessionModels) {
-      const catalog = modelCatalog(this.backend);
+      const catalog2 = modelCatalog(this.backend);
       return {
         current: this.modelSelection(resolvedId),
         routable: false,
-        groups: catalog.groups,
+        groups: catalog2.groups,
         failures: []
       };
     }
-    const models = await this.client.sessionModels(nativeAcpId(resolvedId, this.backend), this.backend);
-    this.selectedModels.set(resolvedId, models.current);
-    const providerGroup = models.groups.find((group) => group.id.toLowerCase() === models.current.provider.toLowerCase());
-    const firstModel = models.current.model === "host-settings" ? providerGroup?.models[0] : void 0;
+    const models2 = await this.client.sessionModels(nativeAcpId(resolvedId, this.backend), this.backend);
+    this.selectedModels.set(resolvedId, models2.current);
+    const providerGroup = models2.groups.find((group) => group.id.toLowerCase() === models2.current.provider.toLowerCase());
+    const firstModel = models2.current.model === "host-settings" ? providerGroup?.models[0] : void 0;
     if (firstModel) {
-      const defaultEffort = models.current.reasoningEffort ?? firstModel.reasoning?.defaultEffort;
+      const defaultEffort = models2.current.reasoningEffort ?? firstModel.reasoning?.defaultEffort;
       const defaults = { defaultModel: firstModel.id, ...defaultEffort === void 0 ? {} : { defaultEffort } };
       this.modelDefaults.set(resolvedId, defaults);
-      return { ...models, ...defaults };
+      return { ...models2, ...defaults };
     }
     this.modelDefaults.delete(resolvedId);
-    return models;
+    return models2;
   }
   async selectModel(request) {
     const rawSessionId = extractSessionId(request);
@@ -71896,8 +71896,8 @@ var AcpVirtualHarness = class _AcpVirtualHarness {
     const provider = requiredString(request.provider, "provider");
     const model = requiredString(request.model, "model");
     const reasoningEffort = string4(request.reasoningEffort);
-    const catalog = await this.hostSessionModels(sessionId);
-    const group = catalog.groups.find((g) => g.id === provider || g.id.toLowerCase() === provider.toLowerCase());
+    const catalog2 = await this.hostSessionModels(sessionId);
+    const group = catalog2.groups.find((g) => g.id === provider || g.id.toLowerCase() === provider.toLowerCase());
     let targetModel = group?.models.find((item) => item.id === model);
     if (targetModel === void 0) {
       const aliases = group?.models.filter((item) => item.id.endsWith(`/${model}`) || model.endsWith(`/${item.id}`));
@@ -72015,7 +72015,7 @@ function shortId(value) {
 }
 async function waitForCodexFrames(stream, signal) {
   if (signal?.aborted) throw new ClientModeError("RPC_ABORTED", "The Codex event poll was cancelled.");
-  await new Promise((resolve10, reject) => {
+  await new Promise((resolve11, reject) => {
     const previousWake = stream.wake;
     const timer2 = setTimeout(done, 25e3);
     const onAbort = () => {
@@ -72029,7 +72029,7 @@ async function waitForCodexFrames(stream, signal) {
     }
     function done() {
       cleanup();
-      resolve10();
+      resolve11();
     }
     stream.wake = () => {
       previousWake();
@@ -79387,7 +79387,7 @@ var ClientSecureTransport = class {
   }
 };
 async function waitForResponder(inner, noise, signal) {
-  await new Promise((resolve10, reject) => {
+  await new Promise((resolve11, reject) => {
     let settled = false;
     let unsubscribe = () => {
     };
@@ -79402,7 +79402,7 @@ async function waitForResponder(inner, noise, signal) {
       unsubscribe();
       unsubscribeClose();
       signal.removeEventListener("abort", onAbort);
-      if (error62 === void 0) resolve10();
+      if (error62 === void 0) resolve11();
       else reject(error62);
     };
     unsubscribe = inner.onHandshake((step, data2) => {
@@ -79664,27 +79664,27 @@ var ClientReconnect = class {
   start(connect4, error62) {
     this.cancel();
     if (!this.config.enabled || !canReconnect(error62)) return;
-    const pending = new AbortController();
-    this.pending = pending;
-    void this.run(connect4, pending).finally(() => {
-      if (this.pending === pending) this.pending = void 0;
+    const pending2 = new AbortController();
+    this.pending = pending2;
+    void this.run(connect4, pending2).finally(() => {
+      if (this.pending === pending2) this.pending = void 0;
     });
   }
-  async run(connect4, pending) {
-    while (!pending.signal.aborted) {
+  async run(connect4, pending2) {
+    while (!pending2.signal.aborted) {
       const delay2 = Math.random() * this.config.maxDelayMs;
-      await new Promise((resolve10) => {
+      await new Promise((resolve11) => {
         const finish = () => {
           clearTimeout(timer2);
-          pending.signal.removeEventListener("abort", finish);
-          resolve10();
+          pending2.signal.removeEventListener("abort", finish);
+          resolve11();
         };
         const timer2 = setTimeout(finish, delay2);
-        pending.signal.addEventListener("abort", finish, { once: true });
+        pending2.signal.addEventListener("abort", finish, { once: true });
       });
-      if (pending.signal.aborted) return;
+      if (pending2.signal.aborted) return;
       try {
-        await connect4(pending.signal);
+        await connect4(pending2.signal);
         return;
       } catch (error62) {
         if (!canReconnect(error62)) return;
@@ -79731,10 +79731,10 @@ var ClientHosts = class {
     const work = link3.remote ? Promise.resolve(link3.remote) : link3.pending;
     if (!work) throw link3.error ?? new ClientModeError("REMOTE_NOT_CONNECTED", "This Host is reconnecting.", true);
     if (!signal) return work;
-    return new Promise((resolve10, reject) => {
+    return new Promise((resolve11, reject) => {
       const abort = () => reject(signal.reason);
       signal.addEventListener("abort", abort, { once: true });
-      void work.then(resolve10, reject).finally(() => signal.removeEventListener("abort", abort));
+      void work.then(resolve11, reject).finally(() => signal.removeEventListener("abort", abort));
     });
   }
   connect(hostId, link3, retry = false) {
@@ -79886,7 +79886,7 @@ var LoopbackHost = class {
         const response = handle.response;
         let chunk = response.read(Math.min(response.readableLength || LOOPBACK_CHUNK_BYTES, LOOPBACK_CHUNK_BYTES));
         if (chunk === null && !response.readableEnded && !response.destroyed) {
-          await new Promise((resolve10, reject) => {
+          await new Promise((resolve11, reject) => {
             const timer2 = setTimeout(() => finish(new Error("timeout")), 2e4);
             const ready = () => finish();
             const fail6 = () => finish(new Error("closed"));
@@ -79896,7 +79896,7 @@ var LoopbackHost = class {
               response.off("end", ready);
               response.off("close", ready);
               response.off("error", fail6);
-              error62 === void 0 ? resolve10() : reject(error62);
+              error62 === void 0 ? resolve11() : reject(error62);
             };
             response.once("readable", ready);
             response.once("end", ready);
@@ -79927,22 +79927,22 @@ var LoopbackHost = class {
           this.close(value.id);
           throw new RpcError("RATE_LIMITED", "Preview WebSocket buffer exceeded its limit.");
         }
-        await new Promise((resolve10, reject) => handle.socket.send(data2, { binary: value.binary }, (error62) => error62 ? reject(new RpcError("LOOPBACK_CLOSED", "Preview socket closed.")) : resolve10()));
+        await new Promise((resolve11, reject) => handle.socket.send(data2, { binary: value.binary }, (error62) => error62 ? reject(new RpcError("LOOPBACK_CLOSED", "Preview socket closed.")) : resolve11()));
         return { sent: true };
       }
       if (value.op === "ws.read") {
         if (handle.reading) throw new RpcError("REQUEST_CONFLICT", "Only one preview read may be pending.");
         handle.reading = true;
         try {
-          if (handle.messages.length === 0 && !handle.closed) await new Promise((resolve10) => {
+          if (handle.messages.length === 0 && !handle.closed) await new Promise((resolve11) => {
             const timer2 = setTimeout(() => {
               handle.wake = void 0;
-              resolve10();
+              resolve11();
             }, 2e4);
             handle.wake = () => {
               clearTimeout(timer2);
               handle.wake = void 0;
-              resolve10();
+              resolve11();
             };
           });
           let bytes = 0;
@@ -79989,7 +79989,7 @@ var LoopbackHost = class {
   openHttp(value) {
     const body = value.body === void 0 ? void 0 : Buffer.from(value.body, "base64");
     if ((body?.length ?? 0) > LOOPBACK_MAX_BODY_BYTES) throw new Error("body limit");
-    return new Promise((resolve10, reject) => {
+    return new Promise((resolve11, reject) => {
       const headers = Object.fromEntries(cleanHeaders(value.headers));
       let handle;
       const request = httpRequest({
@@ -80008,7 +80008,7 @@ var LoopbackHost = class {
         handle.response = response;
         response.on("error", () => void 0);
         clearTimeout(timer2);
-        resolve10({ status: response.statusCode ?? 502, headers: cleanHeaders(headerPairs(response.headers)) });
+        resolve11({ status: response.statusCode ?? 502, headers: cleanHeaders(headerPairs(response.headers)) });
       });
       const timer2 = setTimeout(() => {
         request.destroy();
@@ -80024,7 +80024,7 @@ var LoopbackHost = class {
     });
   }
   openWs(value) {
-    return new Promise((resolve10, reject) => {
+    return new Promise((resolve11, reject) => {
       const socket = new import_websocket.default(`ws://127.0.0.1:${value.port}${value.path}`, value.protocols, {
         headers: Object.fromEntries(cleanHeaders(value.headers)),
         followRedirects: false,
@@ -80034,7 +80034,7 @@ var LoopbackHost = class {
       });
       const handle = { kind: "ws", port: value.port, socket, messages: [], bytes: 0, reading: false, closed: false, touched: Date.now() };
       this.handles.set(value.id, handle);
-      socket.once("open", () => resolve10({ protocol: socket.protocol }));
+      socket.once("open", () => resolve11({ protocol: socket.protocol }));
       socket.on("message", (data2, binary) => {
         if (handle.closed) return;
         const message = { data: Buffer.from(data2).toString("base64"), binary };
@@ -80073,27 +80073,27 @@ var LoopbackPreview = class {
     this.lifetime.signal.throwIfAborted();
     const description = await this.client.rpc("loopback.call", { op: "describe" }, this.lifetime.signal);
     if (!description.ports.includes(port)) throw new RpcError("LOOPBACK_PORT_DENIED", "Allow this port in the Host Remote settings (loopback.ports), then save the access settings. / \u8BF7\u5728 Host Remote \u8BBE\u7F6E\u4E2D\u5141\u8BB8\u6B64\u7AEF\u53E3\uFF0C\u7136\u540E\u4FDD\u5B58\u8BBF\u95EE\u8BBE\u7F6E\u3002");
-    let pending = this.servers.get(port);
-    if (pending === void 0) {
+    let pending2 = this.servers.get(port);
+    if (pending2 === void 0) {
       if (this.servers.size >= 16) throw new RpcError("RATE_LIMITED", "Too many preview origins.");
-      pending = this.start(port);
-      this.servers.set(port, pending);
-      void pending.catch(() => {
+      pending2 = this.start(port);
+      this.servers.set(port, pending2);
+      void pending2.catch(() => {
         this.servers.delete(port);
       });
     }
-    return { url: (await pending).url };
+    return { url: (await pending2).url };
   }
   async close() {
     this.lifetime.abort();
     for (const socket of this.sockets) socket.destroy();
-    for (const pending of this.servers.values()) {
-      const running = await pending.catch(() => void 0);
+    for (const pending2 of this.servers.values()) {
+      const running = await pending2.catch(() => void 0);
       if (running === void 0) continue;
       for (const client of running.ws.clients) client.terminate();
       running.ws.close();
       running.server.closeAllConnections();
-      await new Promise((resolve10) => running.server.close(() => resolve10()));
+      await new Promise((resolve11) => running.server.close(() => resolve11()));
     }
     this.servers.clear();
   }
@@ -80148,11 +80148,11 @@ var LoopbackPreview = class {
         void this.release(id6);
       });
     });
-    await new Promise((resolve10, reject) => {
+    await new Promise((resolve11, reject) => {
       server.once("error", reject);
       server.listen(0, "127.0.0.1", () => {
         server.off("error", reject);
-        resolve10();
+        resolve11();
       });
     });
     const address2 = server.address();
@@ -80218,10 +80218,10 @@ var LoopbackPreview = class {
       while (!signal.aborted) {
         const chunk = await this.client.rpc("loopback.call", { op: "http.read", id: id6 }, signal);
         if (chunk.data !== "" && !res.write(Buffer.from(chunk.data, "base64"))) {
-          await new Promise((resolve10, reject) => {
+          await new Promise((resolve11, reject) => {
             const ready = () => {
               cleanup();
-              resolve10();
+              resolve11();
             };
             const closed = () => {
               cleanup();
@@ -80281,7 +80281,7 @@ var LoopbackPreview = class {
           const result = await this.client.rpc("loopback.call", { op: "ws.read", id: id6 }, signal);
           for (const message of result.messages) {
             if (socket.bufferedAmount > 1024 * 1024) throw new Error("slow preview");
-            await new Promise((resolve10, reject) => socket.send(Buffer.from(message.data, "base64"), { binary: message.binary }, (error62) => error62 ? reject(error62) : resolve10()));
+            await new Promise((resolve11, reject) => socket.send(Buffer.from(message.data, "base64"), { binary: message.binary }, (error62) => error62 ? reject(error62) : resolve11()));
           }
           if (result.closed) break;
         }
@@ -80969,7 +80969,7 @@ async function loadCatalog(client, signal, pendingThreads) {
     loadCodexProjects(client, signal),
     loadCodexThreads(client, signal)
   ]);
-  let projects = projectsResult;
+  let projects2 = projectsResult;
   if (pendingThreads !== void 0) {
     const listedIds = new Set(threads.map((thread) => string5(thread.id)).filter((id6) => id6 !== void 0));
     for (const [threadId, thread] of pendingThreads) {
@@ -80977,8 +80977,8 @@ async function loadCatalog(client, signal, pendingThreads) {
       else threads.unshift(thread);
     }
   }
-  if (projects.length === 0) {
-    projects = deriveCodexCwdWorkspaces(threads).map((workspace2) => ({
+  if (projects2.length === 0) {
+    projects2 = deriveCodexCwdWorkspaces(threads).map((workspace2) => ({
       id: workspace2.id,
       name: workspace2.name,
       roots: [{ path: workspace2.path }],
@@ -80991,12 +80991,12 @@ async function loadCatalog(client, signal, pendingThreads) {
     const session2 = projectCodexThread(thread);
     return session2 === void 0 ? void 0 : { thread, session: session2 };
   }).filter((value) => value !== void 0);
-  const projectWorkspaces = projects.map(projectWorkspace);
-  const workspaceByProjectId = new Map(projects.map((project2, index) => [project2.id, projectWorkspaces[index]]));
+  const projectWorkspaces = projects2.map(projectWorkspace);
+  const workspaceByProjectId = new Map(projects2.map((project2, index) => [project2.id, projectWorkspaces[index]]));
   const visibleSessionIds = /* @__PURE__ */ new Set();
   const visibleThreads = [];
   for (const { thread, session: session2 } of projected) {
-    const projectWorkspaceForSession = findProjectWorkspace(thread, session2, projects, workspaceByProjectId);
+    const projectWorkspaceForSession = findProjectWorkspace(thread, session2, projects2, workspaceByProjectId);
     if (projectWorkspaceForSession !== void 0) {
       addSessionToWorkspace(projectWorkspaceForSession, session2);
       visibleSessionIds.add(session2.id);
@@ -81007,7 +81007,7 @@ async function loadCatalog(client, signal, pendingThreads) {
   return {
     threads: visibleThreads,
     sessions,
-    projects,
+    projects: projects2,
     workspaces: projectWorkspaces
   };
 }
@@ -81032,7 +81032,7 @@ async function loadCodexThreads(client, signal) {
   return threads;
 }
 async function loadCodexProjects(client, signal) {
-  const projects = [];
+  const projects2 = [];
   let cursor3;
   try {
     for (let page = 0; page < MAX_CODEX_PAGES; page += 1) {
@@ -81041,8 +81041,8 @@ async function loadCodexProjects(client, signal) {
         ...cursor3 === void 0 ? {} : { cursor: cursor3 }
       }, signal));
       for (const value of array3(result.data)) {
-        const project2 = projectCodexProject(value, projects.length);
-        if (project2 !== void 0 && !projects.some((item) => item.id === project2.id)) projects.push(project2);
+        const project2 = projectCodexProject(value, projects2.length);
+        if (project2 !== void 0 && !projects2.some((item) => item.id === project2.id)) projects2.push(project2);
       }
       cursor3 = typeof result.nextCursor === "string" && result.nextCursor.length > 0 ? result.nextCursor : void 0;
       if (cursor3 === void 0) break;
@@ -81051,10 +81051,10 @@ async function loadCodexProjects(client, signal) {
     if (isProjectListUnsupported(error62)) return [];
     throw error62;
   }
-  return projects.sort((left, right) => left.position - right.position || left.name.localeCompare(right.name) || left.id.localeCompare(right.id));
+  return projects2.sort((left, right) => left.position - right.position || left.name.localeCompare(right.name) || left.id.localeCompare(right.id));
 }
 async function loadModelDirectory(client, signal) {
-  const models = /* @__PURE__ */ new Map();
+  const models2 = /* @__PURE__ */ new Map();
   let defaultModelId;
   let cursor3;
   for (let page = 0; page < MAX_CODEX_PAGES; page += 1) {
@@ -81067,8 +81067,8 @@ async function loadModelDirectory(client, signal) {
       const source = record5(value);
       if (source.hidden === true) continue;
       const id6 = string5(source.model) ?? string5(source.id);
-      if (id6 === void 0 || models.has(id6)) continue;
-      const efforts = array3(source.supportedReasoningEfforts).map((value2) => {
+      if (id6 === void 0 || models2.has(id6)) continue;
+      const efforts2 = array3(source.supportedReasoningEfforts).map((value2) => {
         const effort = record5(value2);
         const effortId = string5(effort.reasoningEffort);
         if (effortId === void 0) return void 0;
@@ -81085,20 +81085,20 @@ async function loadModelDirectory(client, signal) {
         id: id6,
         name: string5(source.displayName) ?? id6,
         ...description === void 0 ? {} : { description },
-        ...efforts.length === 0 ? {} : {
+        ...efforts2.length === 0 ? {} : {
           reasoning: {
-            efforts,
-            ...defaultEffort2 === void 0 || !efforts.some((effort) => effort.id === defaultEffort2) ? {} : { defaultEffort: defaultEffort2 }
+            efforts: efforts2,
+            ...defaultEffort2 === void 0 || !efforts2.some((effort) => effort.id === defaultEffort2) ? {} : { defaultEffort: defaultEffort2 }
           }
         }
       };
-      models.set(id6, model);
+      models2.set(id6, model);
       if (source.isDefault === true) defaultModelId = id6;
     }
     cursor3 = typeof result.nextCursor === "string" && result.nextCursor.length > 0 ? result.nextCursor : void 0;
     if (cursor3 === void 0) break;
   }
-  const defaultModel = models.get(defaultModelId ?? "") ?? models.values().next().value;
+  const defaultModel = models2.get(defaultModelId ?? "") ?? models2.values().next().value;
   if (defaultModel === void 0) throw new Error("CodeX did not advertise any available models.");
   const defaultEffort = defaultModel.reasoning?.defaultEffort;
   return {
@@ -81107,16 +81107,16 @@ async function loadModelDirectory(client, signal) {
       model: defaultModel.id,
       ...defaultEffort === void 0 ? {} : { reasoningEffort: defaultEffort }
     },
-    groups: [{ id: CODEX_PROVIDER, name: "CodeX", models: [...models.values()] }],
-    models
+    groups: [{ id: CODEX_PROVIDER, name: "CodeX", models: [...models2.values()] }],
+    models: models2
   };
 }
 function nativeWorkspace2(view) {
   const { sessionCount: _sessionCount, ...workspace2 } = view;
   return workspace2;
 }
-function nativeVisibleWorkspaces(catalog, selectedWorkspaceId) {
-  return catalog.workspaces.filter((workspace2) => workspace2.sessionIds.length > 0 || workspace2.workspaceId === selectedWorkspaceId);
+function nativeVisibleWorkspaces(catalog2, selectedWorkspaceId) {
+  return catalog2.workspaces.filter((workspace2) => workspace2.sessionIds.length > 0 || workspace2.workspaceId === selectedWorkspaceId);
 }
 function projectWorkspace(project2) {
   const root2 = project2.roots[0];
@@ -81145,12 +81145,12 @@ function projectCodexProject(value, fallbackPosition) {
     updatedAt: normalizeTime(source.updatedAt)
   };
 }
-function findProjectWorkspace(thread, session2, projects, workspaceByProjectId) {
+function findProjectWorkspace(thread, session2, projects2, workspaceByProjectId) {
   const explicitProjectId = string5(thread.projectId);
   const explicitWorkspace = explicitProjectId === void 0 ? void 0 : workspaceByProjectId.get(explicitProjectId);
   if (explicitWorkspace !== void 0) return explicitWorkspace;
   if (session2.cwd === void 0) return void 0;
-  const match = projects.flatMap((project2) => project2.roots.map((root2) => ({ project: project2, root: root2 }))).filter((value) => containsPath(value.root.path, session2.cwd)).sort((left, right) => {
+  const match = projects2.flatMap((project2) => project2.roots.map((root2) => ({ project: project2, root: root2 }))).filter((value) => containsPath(value.root.path, session2.cwd)).sort((left, right) => {
     const length = right.root.path.length - left.root.path.length;
     if (length !== 0) return length;
     const position = left.project.position - right.project.position;
@@ -81262,24 +81262,24 @@ function toolOutputImageBlocks(item) {
 function contentBlocks(value, attachmentSeed) {
   if (typeof value === "string") return [{ type: "text", text: value }];
   if (!Array.isArray(value)) return [];
-  const blocks = [];
+  const blocks2 = [];
   let imageIndex = 0;
   for (const raw of value) {
     if (typeof raw === "string") {
-      blocks.push({ type: "text", text: raw });
+      blocks2.push({ type: "text", text: raw });
       continue;
     }
     const block = record6(raw);
     const image = imageContentBlock(block, attachmentSeed, imageIndex);
     if (image !== void 0) {
       imageIndex += 1;
-      blocks.push(image);
+      blocks2.push(image);
       continue;
     }
     const text = string6(block.text) ?? string6(block.content);
-    if (text !== void 0) blocks.push({ type: block.type === "reasoning" ? "reasoning" : "text", text });
+    if (text !== void 0) blocks2.push({ type: block.type === "reasoning" ? "reasoning" : "text", text });
   }
-  return blocks;
+  return blocks2;
 }
 function imageContentBlock(block, attachmentSeed, index) {
   if (!isImageContent2(block)) return void 0;
@@ -81623,7 +81623,7 @@ var AsyncValueQueue2 = class {
         continue;
       }
       if (this.closed) return;
-      const next = await new Promise((resolve10) => this.waiters.push(resolve10));
+      const next = await new Promise((resolve11) => this.waiters.push(resolve11));
       if (next.done) return;
       yield next.value;
     }
@@ -81638,12 +81638,12 @@ var CodexEventCarrier = class {
   async workspaceFollow(signal) {
     const queue = new AsyncValueQueue2(signal);
     this.context.workspaceStreams.add(queue);
-    const catalog = await this.context.refreshCatalog(signal);
+    const catalog2 = await this.context.refreshCatalog(signal);
     queue.push({
       type: "baseline",
       value: {
-        items: nativeVisibleWorkspaces(catalog, this.context.selectedWorkspaceId).map(nativeWorkspace2),
-        archivedSessionIds: catalog.sessions.filter((item) => item.archived).map((item) => item.id),
+        items: nativeVisibleWorkspaces(catalog2, this.context.selectedWorkspaceId).map(nativeWorkspace2),
+        archivedSessionIds: catalog2.sessions.filter((item) => item.archived).map((item) => item.id),
         pinnedSessionIds: []
       }
     });
@@ -81690,11 +81690,11 @@ var CodexEventCarrier = class {
     const eventId = string5(args.eventId);
     const outcome = record5(args.outcome);
     if (eventId === void 0) throw new Error("The CodeX approval result is missing its event id.");
-    const pending = this.context.pendingApprovals.get(eventId);
-    if (pending === void 0) return void 0;
+    const pending2 = this.context.pendingApprovals.get(eventId);
+    if (pending2 === void 0) return void 0;
     this.context.pendingApprovals.delete(eventId);
     const decision = outcome.kind === "result" && outcome.value === "allowed-once" ? "accept" : outcome.kind === "result" && outcome.value === "cancelled" ? "cancel" : "decline";
-    await this.context.client.respond(pending.requestHandle, decision, signal);
+    await this.context.client.respond(pending2.requestHandle, decision, signal);
     return void 0;
   }
   publishProjection(sessionId, key, value, seq) {
@@ -81954,10 +81954,10 @@ function itemEvents(item, turn, step, requestId, selection = modelSelection(), s
 }
 function messageContent(item, attachmentSeed, fallbackType, fallbackText, supplementalImages = []) {
   const source = item.content ?? item.input;
-  const blocks = contentBlocks(source, attachmentSeed);
+  const blocks2 = contentBlocks(source, attachmentSeed);
   const images = contentBlocks(supplementalImages, `${attachmentSeed}:tool-output`);
-  if (blocks.length > 0 || images.length > 0) {
-    return [...blocks.length > 0 ? blocks : [{ type: fallbackType, text: fallbackText ?? "" }], ...images];
+  if (blocks2.length > 0 || images.length > 0) {
+    return [...blocks2.length > 0 ? blocks2 : [{ type: fallbackType, text: fallbackText ?? "" }], ...images];
   }
   return [{ type: fallbackType, text: fallbackText ?? "" }];
 }
@@ -82815,11 +82815,11 @@ var CodexVirtualHarness = class _CodexVirtualHarness {
     return (await this.refreshCatalog(signal)).workspaces;
   }
   async selectWorkspace(workspaceId, signal) {
-    const catalog = await this.refreshCatalog(signal);
-    const workspace2 = catalog.workspaces.find((item) => item.workspaceId === workspaceId);
+    const catalog2 = await this.refreshCatalog(signal);
+    const workspace2 = catalog2.workspaces.find((item) => item.workspaceId === workspaceId);
     if (workspace2 === void 0) throw new Error("The selected CodeX workspace is no longer available.");
     this.selectedWorkspaceId = workspace2.workspaceId;
-    this.catalog = catalog;
+    this.catalog = catalog2;
     return workspace2;
   }
   get openedSessionId() {
@@ -82842,10 +82842,10 @@ var CodexVirtualHarness = class _CodexVirtualHarness {
   }
   async preferredSessionId(signal, preferredSessionId = this.openedWorkspaceSessions.get(this.selectedWorkspaceId ?? "")) {
     signal?.throwIfAborted();
-    const catalog = this.catalog;
-    const selected = catalog?.workspaces.find((workspace2) => workspace2.workspaceId === this.selectedWorkspaceId);
+    const catalog2 = this.catalog;
+    const selected = catalog2?.workspaces.find((workspace2) => workspace2.workspaceId === this.selectedWorkspaceId);
     const selectedSessionIds = new Set(selected?.sessionIds ?? []);
-    const sessions = (catalog?.sessions ?? []).filter((session2) => selectedSessionIds.has(session2.id));
+    const sessions = (catalog2?.sessions ?? []).filter((session2) => selectedSessionIds.has(session2.id));
     if (sessions.some((session2) => session2.id === preferredSessionId)) return preferredSessionId;
     return sessions.reduce(
       (latest, session2) => latest === void 0 || session2.updatedAt > latest.updatedAt ? session2 : latest,
@@ -82876,10 +82876,10 @@ var CodexVirtualHarness = class _CodexVirtualHarness {
         case "$events/result":
           return business2(await this.events.answerRemoteEvent(args, signal));
         case "workspace/list": {
-          const catalog = await this.refreshCatalog(signal);
+          const catalog2 = await this.refreshCatalog(signal);
           return business2(success3({
-            items: nativeVisibleWorkspaces(catalog, this.selectedWorkspaceId).map(nativeWorkspace2),
-            archivedSessionIds: catalog.sessions.filter((item) => item.archived).map((item) => item.id),
+            items: nativeVisibleWorkspaces(catalog2, this.selectedWorkspaceId).map(nativeWorkspace2),
+            archivedSessionIds: catalog2.sessions.filter((item) => item.archived).map((item) => item.id),
             pinnedSessionIds: []
           }));
         }
@@ -83020,15 +83020,15 @@ var CodexVirtualHarness = class _CodexVirtualHarness {
         signal?.throwIfAborted();
       }
     }
-    const pending = this.catalogPromise;
-    if (!force && pending !== void 0) return awaitWithAbort(pending, signal);
-    const current = loadCatalog(this.client, void 0, this.pendingThreads).then((catalog) => {
-      if (this.selectedWorkspaceId !== void 0 && !catalog.workspaces.some((workspace2) => workspace2.workspaceId === this.selectedWorkspaceId)) {
+    const pending2 = this.catalogPromise;
+    if (!force && pending2 !== void 0) return awaitWithAbort(pending2, signal);
+    const current = loadCatalog(this.client, void 0, this.pendingThreads).then((catalog2) => {
+      if (this.selectedWorkspaceId !== void 0 && !catalog2.workspaces.some((workspace2) => workspace2.workspaceId === this.selectedWorkspaceId)) {
         this.selectedWorkspaceId = void 0;
       }
-      this.catalog = catalog;
+      this.catalog = catalog2;
       this.catalogLoadedAt = Date.now();
-      return catalog;
+      return catalog2;
     });
     this.catalogPromise = current;
     void current.finally(() => {
@@ -83144,8 +83144,8 @@ var CodexVirtualHarness = class _CodexVirtualHarness {
     return seq;
   }
   updateThreadName(threadId, name2) {
-    const pending = this.pendingThreads.get(threadId);
-    if (pending !== void 0) this.pendingThreads.set(threadId, { ...pending, name: name2 });
+    const pending2 = this.pendingThreads.get(threadId);
+    if (pending2 !== void 0) this.pendingThreads.set(threadId, { ...pending2, name: name2 });
     if (this.catalog === void 0) return;
     const threads = this.catalog.threads.map((thread) => string5(thread.id) === threadId ? { ...thread, name: name2 } : thread);
     const sessions = this.catalog.sessions.map((session2) => {
@@ -83156,9 +83156,9 @@ var CodexVirtualHarness = class _CodexVirtualHarness {
     this.catalog = { ...this.catalog, threads, sessions };
   }
   async sessionSummaries(signal) {
-    const catalog = await this.refreshCatalog(signal);
+    const catalog2 = await this.refreshCatalog(signal);
     const directory = await this.models(signal).catch(() => void 0);
-    return catalog.sessions.map((session2) => {
+    return catalog2.sessions.map((session2) => {
       const blank = this.blankThreads.has(session2.nativeId) || this.pendingThreads.has(session2.nativeId);
       return this.sessionSummary(session2, {
         blank,
@@ -83192,9 +83192,9 @@ var CodexVirtualHarness = class _CodexVirtualHarness {
     if (query.length === 0 || query.length > 500 || query.includes("\0")) {
       return failure3("bad-request", "The CodeX Session search query is invalid.");
     }
-    const catalog = await this.currentCatalog(signal);
+    const catalog2 = await this.currentCatalog(signal);
     const needle = query.toLocaleLowerCase();
-    const matches = catalog.threads.flatMap((thread) => {
+    const matches = catalog2.threads.flatMap((thread) => {
       const session2 = projectCodexThread(thread);
       if (session2 === void 0) return [];
       const candidates = [session2.title, session2.preview, session2.cwd, session2.nativeId].filter((value) => value !== void 0 && value.length > 0);
@@ -83210,8 +83210,8 @@ var CodexVirtualHarness = class _CodexVirtualHarness {
   async createWorkspace(request, signal) {
     const path = string5(request.path);
     if (path === void 0 || path.trim() === "") return failure3("bad-request", "A CodeX working directory is required.");
-    const catalog = await this.currentCatalog(signal);
-    const existing = catalog.workspaces.find((item) => item.path === path);
+    const catalog2 = await this.currentCatalog(signal);
+    const existing = catalog2.workspaces.find((item) => item.path === path);
     if (existing !== void 0) return success3({ workspace: nativeWorkspace2(existing), created: false });
     return failure3("workspace-not-found", "The selected directory is not visible to CodeX Remote.");
   }
@@ -83220,30 +83220,30 @@ var CodexVirtualHarness = class _CodexVirtualHarness {
   }
   async workspaceForSession(request, signal) {
     const sessionId = string5(request.sessionId);
-    const catalog = await this.currentCatalog(signal);
-    const workspace2 = catalog.workspaces.find((item) => sessionId !== void 0 && item.sessionIds.includes(sessionId));
+    const catalog2 = await this.currentCatalog(signal);
+    const workspace2 = catalog2.workspaces.find((item) => sessionId !== void 0 && item.sessionIds.includes(sessionId));
     return workspace2 === void 0 ? failure3("workspace-not-found", "The CodeX virtual Workspace was not found.") : success3({ workspace: nativeWorkspace2(workspace2) });
   }
-  selectedWorkspace(catalog) {
-    return this.selectedWorkspaceId === void 0 ? void 0 : catalog.workspaces.find((item) => item.workspaceId === this.selectedWorkspaceId);
+  selectedWorkspace(catalog2) {
+    return this.selectedWorkspaceId === void 0 ? void 0 : catalog2.workspaces.find((item) => item.workspaceId === this.selectedWorkspaceId);
   }
   async describeHost(signal) {
-    const catalog = await this.currentCatalog(signal);
-    const workspace2 = this.selectedWorkspace(catalog);
-    const models = await this.models(signal).catch(() => void 0);
+    const catalog2 = await this.currentCatalog(signal);
+    const workspace2 = this.selectedWorkspace(catalog2);
+    const models2 = await this.models(signal).catch(() => void 0);
     return {
       version: "CodeX Remote",
       cwd: workspace2?.path ?? "",
       home: workspace2?.path ?? "",
       provider: "CodeX",
-      ...models === void 0 ? {} : { model: models.default.model },
-      attachedSessions: catalog.sessions.length,
+      ...models2 === void 0 ? {} : { model: models2.default.model },
+      attachedSessions: catalog2.sessions.length,
       canOpenPath: workspace2 !== void 0
     };
   }
   async listDirectory(request, signal) {
-    const catalog = await this.currentCatalog(signal);
-    const workspace2 = this.selectedWorkspace(catalog);
+    const catalog2 = await this.currentCatalog(signal);
+    const workspace2 = this.selectedWorkspace(catalog2);
     if (workspace2 === void 0) return failure3("workspace-not-found", "The CodeX virtual Workspace was not found.");
     const path = string5(request.path) ?? workspace2.path;
     if (!containsPath(workspace2.path, path)) {
@@ -83269,14 +83269,14 @@ var CodexVirtualHarness = class _CodexVirtualHarness {
     const threadId = nativeThreadId(sessionId);
     await this.client.request("thread/archive", { threadId }, signal);
     this.historyCache.removeThread(threadId);
-    const catalog = await this.refreshCatalog(signal, true);
-    this.publishWorkspaceBaseline(catalog);
+    const catalog2 = await this.refreshCatalog(signal, true);
+    this.publishWorkspaceBaseline(catalog2);
     return success3({ archivedSessionIds: [sessionId] });
   }
   async createSession(request, signal) {
-    const catalog = await this.currentCatalog(signal);
+    const catalog2 = await this.currentCatalog(signal);
     const workspaceId = string5(request.workspaceId) ?? this.selectedWorkspaceId;
-    const workspace2 = workspaceId === void 0 ? void 0 : catalog.workspaces.find((item) => item.workspaceId === workspaceId);
+    const workspace2 = workspaceId === void 0 ? void 0 : catalog2.workspaces.find((item) => item.workspaceId === workspaceId);
     const cwd2 = string5(request.cwd) ?? workspace2?.path;
     if (cwd2 === void 0) return failure3("workspace-not-found", "The CodeX virtual Workspace was not found.");
     if (workspace2 !== void 0 && !containsPath(workspace2.path, cwd2)) {
@@ -83410,8 +83410,8 @@ var CodexVirtualHarness = class _CodexVirtualHarness {
   }
   async sessionProjections(request, signal) {
     const sessionId = requiredString2(request.sessionId, "sessionId");
-    const catalog = await this.currentCatalog(signal);
-    const session2 = catalog.sessions.find((item) => item.id === sessionId);
+    const catalog2 = await this.currentCatalog(signal);
+    const session2 = catalog2.sessions.find((item) => item.id === sessionId);
     if (session2 === void 0) return success3(null);
     const threadId = nativeThreadId(sessionId);
     const cachedCursor = this.historyCache.getFreshTailCursor(threadId, this.sessionGeneration, session2.updatedAt);
@@ -83565,28 +83565,28 @@ var CodexVirtualHarness = class _CodexVirtualHarness {
     });
   }
   async refreshAndPublishWorkspaces(force = false) {
-    const catalog = await this.refreshCatalog(void 0, force).catch(() => void 0);
-    if (catalog !== void 0) this.publishWorkspaceBaseline(catalog);
+    const catalog2 = await this.refreshCatalog(void 0, force).catch(() => void 0);
+    if (catalog2 !== void 0) this.publishWorkspaceBaseline(catalog2);
   }
-  publishWorkspaceBaseline(catalog) {
+  publishWorkspaceBaseline(catalog2) {
     for (const queue of this.workspaceStreams) {
-      for (const workspace2 of nativeVisibleWorkspaces(catalog, this.selectedWorkspaceId)) {
+      for (const workspace2 of nativeVisibleWorkspaces(catalog2, this.selectedWorkspaceId)) {
         queue.push({ type: "upsert", workspace: nativeWorkspace2(workspace2) });
       }
-      queue.push({ type: "archived", archivedSessionIds: catalog.sessions.filter((item) => item.archived).map((item) => item.id) });
+      queue.push({ type: "archived", archivedSessionIds: catalog2.sessions.filter((item) => item.archived).map((item) => item.id) });
     }
   }
 };
 function awaitWithAbort(promise2, signal) {
   if (signal === void 0) return promise2;
   signal.throwIfAborted();
-  return new Promise((resolve10, reject) => {
+  return new Promise((resolve11, reject) => {
     const onAbort = () => reject(signal.reason);
     signal.addEventListener("abort", onAbort, { once: true });
     promise2.then(
       (value) => {
         signal.removeEventListener("abort", onAbort);
-        resolve10(value);
+        resolve11(value);
       },
       (error62) => {
         signal.removeEventListener("abort", onAbort);
@@ -84263,9 +84263,9 @@ var RemoteTypertGateway2 = class {
                   throw new RemoteClientError("TRANSPORT_CLOSED", "Remote session history gap requires resync.");
                 }
                 this.historyCache.prependBackfilledRecords(this.client, sessionId, recovered);
-                for (const missing of recovered) {
-                  lastCursor = missing.event.seq;
-                  yield missing;
+                for (const missing2 of recovered) {
+                  lastCursor = missing2.event.seq;
+                  yield missing2;
                 }
               }
               lastCursor = record11.event.seq;
@@ -84280,9 +84280,9 @@ var RemoteTypertGateway2 = class {
               throw new RemoteClientError("TRANSPORT_CLOSED", "Remote session history cursor gap requires resync.");
             }
             this.historyCache.prependBackfilledRecords(this.client, sessionId, recovered);
-            for (const missing of recovered) {
-              lastCursor = missing.event.seq;
-              yield missing;
+            for (const missing2 of recovered) {
+              lastCursor = missing2.event.seq;
+              yield missing2;
             }
           }
           if (isRecord10(item.projections) && isRecord10(item.projections.values)) {
@@ -84320,9 +84320,9 @@ var RemoteTypertGateway2 = class {
               throw new RemoteClientError("TRANSPORT_CLOSED", "Remote session live event gap requires resync.");
             }
             this.historyCache.prependBackfilledRecords(this.client, sessionId, [...recovered, item]);
-            for (const missing of recovered) {
-              lastCursor = missing.event.seq;
-              yield missing;
+            for (const missing2 of recovered) {
+              lastCursor = missing2.event.seq;
+              yield missing2;
             }
           }
           lastCursor = item.event.seq;
@@ -84345,7 +84345,7 @@ var RemoteTypertGateway2 = class {
       if (signal.aborted) return;
       if (resyncRequired || isRecord10(error62) && error62.isDSHRemoteError === true) throw error62;
       if (this.deferStreamDisconnect) {
-        await new Promise((resolve10) => signal.addEventListener("abort", () => resolve10(), { once: true }));
+        await new Promise((resolve11) => signal.addEventListener("abort", () => resolve11(), { once: true }));
         return;
       }
       throw error62;
@@ -84359,7 +84359,7 @@ var RemoteTypertGateway2 = class {
     signal.throwIfAborted();
     yield snapshot2;
     if (this.deferStreamDisconnect && !signal.aborted) {
-      await new Promise((resolve10) => signal.addEventListener("abort", () => resolve10(), { once: true }));
+      await new Promise((resolve11) => signal.addEventListener("abort", () => resolve11(), { once: true }));
     }
   }
   async *iterate(streamId, endpoint, queue, unsubscribe, unsubscribeClose, signal, onAbort, lifetime, transferSignal, disconnected, sessionId, fallbackSnapshot) {
@@ -84413,7 +84413,7 @@ var RemoteTypertGateway2 = class {
   async deferDisconnect(error62, disconnected, signal) {
     if (!this.deferStreamDisconnect || !disconnected || signal.aborted) return;
     if (isRecord10(error62) && error62.isDSHRemoteError === true) return;
-    await new Promise((resolve10) => signal.addEventListener("abort", () => resolve10(), { once: true }));
+    await new Promise((resolve11) => signal.addEventListener("abort", () => resolve11(), { once: true }));
   }
   async callTransferred(encoded, signal) {
     if (encoded.byteLength > MAX_HARNESS_API_TRANSFER_BYTES) {
@@ -84525,7 +84525,7 @@ var AsyncValueQueue4 = class {
         if (this.error !== void 0) throw this.error;
         return;
       }
-      const next = await new Promise((resolve10) => this.waiters.push(resolve10));
+      const next = await new Promise((resolve11) => this.waiters.push(resolve11));
       if (next.done) {
         if (this.error !== void 0) throw this.error;
         return;
@@ -84648,10 +84648,10 @@ function normalizeThemeNamespace(namespace) {
     codeFontFamily: "",
     terminalFontFamily: ""
   };
-  const missing = Object.entries(defaults).filter(([field]) => section[field] === void 0);
-  return missing.length === 0 ? namespace : {
+  const missing2 = Object.entries(defaults).filter(([field]) => section[field] === void 0);
+  return missing2.length === 0 ? namespace : {
     ...namespace,
-    value: { ...section, ...Object.fromEntries(missing) }
+    value: { ...section, ...Object.fromEntries(missing2) }
   };
 }
 
@@ -84854,7 +84854,7 @@ var RemoteSessionTools = class {
         const generation = this.generation;
         const receipt = { ...target2(args), sessionId: args.sessionId, operationId: args.operationId, status: "pending" };
         let uploaderEntered = false;
-        const pending = Promise.resolve().then(() => this.connect(args.hostId, signal, async (remote, active2) => {
+        const pending2 = Promise.resolve().then(() => this.connect(args.hostId, signal, async (remote, active2) => {
           const gateway = new RemoteTypertGateway2(remote.client);
           if (!remote.features.remoteGateway) fail4("HARNESS_SESSIONS_UNAVAILABLE");
           await this.requireSession(gateway, args, active2);
@@ -84868,8 +84868,8 @@ var RemoteSessionTools = class {
           receipt.status = uploaderEntered ? "unknown" : "rejected";
           return receipt;
         });
-        this.ledger.set(args.operationId, { fingerprint: fingerprint3, receipt, pending });
-        return pending;
+        this.ledger.set(args.operationId, { fingerprint: fingerprint3, receipt, pending: pending2 });
+        return pending2;
       }
       case "remote_download_file": {
         const args = sessionToolInputs[operation].parse(input4);
@@ -85298,7 +85298,7 @@ async function withQueueLock(lock, operation) {
       const preceding = entries.some((entry) => entry.id !== id6 && (entry.ticket === void 0 || entry.ticket < ticket || entry.ticket === ticket && entry.id < id6));
       if (!preceding) break;
       if (Date.now() >= deadline) throw new ServerCredentialsBusyError();
-      await new Promise((resolve10) => setTimeout(resolve10, 50));
+      await new Promise((resolve11) => setTimeout(resolve11, 50));
     }
     return await operation();
   } finally {
@@ -85330,7 +85330,7 @@ async function ensureQueueMarker(lock, deadline) {
       if (!await isLockContention(error62, lock)) throw error62;
       if (await readQueueMarker(lock) === SERVER_CREDENTIALS_QUEUE_MARKER) return;
       if (Date.now() >= deadline) throw new ServerCredentialsBusyError();
-      await new Promise((resolve10) => setTimeout(resolve10, 50));
+      await new Promise((resolve11) => setTimeout(resolve11, 50));
     }
   }
 }
@@ -85918,8 +85918,8 @@ function validateVolatileSchema(schema, path = [], blocked = false, seen = /* @_
   if (schema.inner && (schema.type !== "lazy" || schema.inner[kSchema])) validateVolatileSchema(schema.inner, [...path, "*"], true, seen);
   if (schema.list) for (let index = 0; index < schema.list.length; index++) validateVolatileSchema(schema.list[index], [...path, String(index)], true, seen);
 }
-Schema.extend = function extend2(type, resolve10) {
-  resolvers[type] = resolve10;
+Schema.extend = function extend2(type, resolve11) {
+  resolvers[type] = resolve11;
 };
 Schema.resolve = function resolve2(data2, schema, options = {}, strict = false) {
   if (!schema) return [data2];
@@ -87667,8 +87667,8 @@ var ExternalNativePeerConnection = class {
   request(method, payload) {
     if (this.closed) return Promise.reject(new Error("native rtc helper is closed"));
     const id6 = this.nextRequestId++;
-    const promise2 = new Promise((resolve10, reject) => {
-      this.pending.set(id6, { resolve: resolve10, reject });
+    const promise2 = new Promise((resolve11, reject) => {
+      this.pending.set(id6, { resolve: resolve11, reject });
     });
     this.write({ id: id6, method, payload });
     return promise2;
@@ -87702,11 +87702,11 @@ var ExternalNativePeerConnection = class {
   }
   handleMessage(message) {
     if ("id" in message) {
-      const pending = this.pending.get(message.id);
-      if (pending === void 0) return;
+      const pending2 = this.pending.get(message.id);
+      if (pending2 === void 0) return;
       this.pending.delete(message.id);
-      if (message.ok) pending.resolve(message.value);
-      else pending.reject(new Error(message.error ?? "native rtc helper command failed"));
+      if (message.ok) pending2.resolve(message.value);
+      else pending2.reject(new Error(message.error ?? "native rtc helper command failed"));
       return;
     }
     if (message.event === "state") {
@@ -87754,7 +87754,7 @@ var ExternalNativePeerConnection = class {
   handleExit(error62) {
     if (!this.closed) this.closed = true;
     const reason = error62 ?? new Error("native rtc helper exited");
-    for (const pending of this.pending.values()) pending.reject(reason);
+    for (const pending2 of this.pending.values()) pending2.reject(reason);
     this.pending.clear();
     for (const channel of this.channels.values()) channel.updateState("closed", 0);
   }
@@ -88462,10 +88462,10 @@ function parseRouteTarget(value) {
 async function detectRouteHostIpv4(target3, timeoutMs) {
   const socket = createSocket4("udp4");
   try {
-    return await new Promise((resolve10, reject) => {
+    return await new Promise((resolve11, reject) => {
       const timer2 = setTimeout(() => {
         cleanup();
-        resolve10(void 0);
+        resolve11(void 0);
       }, timeoutMs);
       const cleanup = () => {
         clearTimeout(timer2);
@@ -88479,7 +88479,7 @@ async function detectRouteHostIpv4(target3, timeoutMs) {
       socket.connect(target3.port, target3.host, () => {
         cleanup();
         const address2 = socket.address();
-        resolve10(typeof address2 === "string" ? void 0 : address2.address);
+        resolve11(typeof address2 === "string" ? void 0 : address2.address);
       });
     });
   } finally {
@@ -89289,8 +89289,8 @@ var ClientModeRuntime = class {
     }
   }
   consumeWorkspaceSelection(selection) {
-    const pending = this.pendingWorkspaceSelection;
-    if (pending?.targetDeviceId === selection.targetDeviceId && pending.workspaceId === selection.workspaceId && (pending.backend ?? "harness") === (selection.backend ?? "harness")) {
+    const pending2 = this.pendingWorkspaceSelection;
+    if (pending2?.targetDeviceId === selection.targetDeviceId && pending2.workspaceId === selection.workspaceId && (pending2.backend ?? "harness") === (selection.backend ?? "harness")) {
       this.pendingWorkspaceSelection = void 0;
     }
     return this.status();
@@ -89434,58 +89434,58 @@ var ClientModeRuntime = class {
     );
   }
   remoteHistoryCache(deviceId) {
-    let cache = this.remoteHistoryCaches.get(deviceId);
-    if (cache === void 0) {
-      cache = new RemoteSessionHistoryCache();
+    let cache2 = this.remoteHistoryCaches.get(deviceId);
+    if (cache2 === void 0) {
+      cache2 = new RemoteSessionHistoryCache();
     } else {
       this.remoteHistoryCaches.delete(deviceId);
     }
-    this.remoteHistoryCaches.set(deviceId, cache);
+    this.remoteHistoryCaches.set(deviceId, cache2);
     while (this.remoteHistoryCaches.size > 16) {
       const oldest = this.remoteHistoryCaches.keys().next().value;
       if (oldest === void 0) break;
       this.remoteHistoryCaches.get(oldest)?.clear();
       this.remoteHistoryCaches.delete(oldest);
     }
-    return cache;
+    return cache2;
   }
   codexHistoryCache(deviceId) {
-    let cache = this.codexHistoryCaches.get(deviceId);
-    if (cache === void 0) {
-      cache = new CodexSessionHistoryCache();
+    let cache2 = this.codexHistoryCaches.get(deviceId);
+    if (cache2 === void 0) {
+      cache2 = new CodexSessionHistoryCache();
     } else {
       this.codexHistoryCaches.delete(deviceId);
     }
-    this.codexHistoryCaches.set(deviceId, cache);
+    this.codexHistoryCaches.set(deviceId, cache2);
     while (this.codexHistoryCaches.size > 16) {
       const oldest = this.codexHistoryCaches.keys().next().value;
       if (oldest === void 0) break;
       this.codexHistoryCaches.get(oldest)?.clear();
       this.codexHistoryCaches.delete(oldest);
     }
-    return cache;
+    return cache2;
   }
   acpHistoryCache(deviceId, backend) {
     const key = `${deviceId}:${backend}`;
-    let cache = this.acpHistoryCaches.get(key);
-    if (cache === void 0) {
-      cache = new AcpSessionHistoryCache();
+    let cache2 = this.acpHistoryCaches.get(key);
+    if (cache2 === void 0) {
+      cache2 = new AcpSessionHistoryCache();
     } else {
       this.acpHistoryCaches.delete(key);
     }
-    this.acpHistoryCaches.set(key, cache);
+    this.acpHistoryCaches.set(key, cache2);
     while (this.acpHistoryCaches.size > 32) {
       const oldest = this.acpHistoryCaches.keys().next().value;
       if (oldest === void 0) break;
       this.acpHistoryCaches.get(oldest)?.clear();
       this.acpHistoryCaches.delete(oldest);
     }
-    return cache;
+    return cache2;
   }
   clearHistoryCaches() {
-    for (const cache of this.remoteHistoryCaches.values()) cache.clear();
-    for (const cache of this.codexHistoryCaches.values()) cache.clear();
-    for (const cache of this.acpHistoryCaches.values()) cache.clear();
+    for (const cache2 of this.remoteHistoryCaches.values()) cache2.clear();
+    for (const cache2 of this.codexHistoryCaches.values()) cache2.clear();
+    for (const cache2 of this.acpHistoryCaches.values()) cache2.clear();
     this.remoteHistoryCaches.clear();
     this.codexHistoryCaches.clear();
     this.acpHistoryCaches.clear();
@@ -89559,15 +89559,15 @@ var ClientModeRuntime = class {
   }
   async refreshRemoteFeatures(remote) {
     const key = remote.client;
-    let pending = this.featureProbePromises.get(key);
-    if (pending === void 0) {
-      pending = probeRemoteHostFeatures(remote.client, remote.clientVersion);
-      this.featureProbePromises.set(key, pending);
-      void pending.finally(() => {
-        if (this.featureProbePromises.get(key) === pending) this.featureProbePromises.delete(key);
+    let pending2 = this.featureProbePromises.get(key);
+    if (pending2 === void 0) {
+      pending2 = probeRemoteHostFeatures(remote.client, remote.clientVersion);
+      this.featureProbePromises.set(key, pending2);
+      void pending2.finally(() => {
+        if (this.featureProbePromises.get(key) === pending2) this.featureProbePromises.delete(key);
       }).catch(() => void 0);
     }
-    const features = await pending;
+    const features = await pending2;
     remote.features = features;
     return features;
   }
@@ -90392,7 +90392,7 @@ async function withIdentityLock(directory, operation) {
         "IDENTITY_LOCKED"
       );
     }
-    await new Promise((resolve10) => setTimeout(resolve10, delay2));
+    await new Promise((resolve11) => setTimeout(resolve11, delay2));
     delay2 = Math.min(delay2 * 2, LOCK_RETRY_MAX_MS);
   }
   try {
@@ -90827,15 +90827,15 @@ var CodexAppServerClient = class {
     const child = this.process;
     this.process = void 0;
     if (child === void 0 || child.exitCode !== null || child.killed) return;
-    await new Promise((resolve10) => {
+    await new Promise((resolve11) => {
       const timer2 = setTimeout(() => {
         child.kill("SIGKILL");
-        resolve10();
+        resolve11();
       }, 2e3);
       timer2.unref?.();
       child.once("exit", () => {
         clearTimeout(timer2);
-        resolve10();
+        resolve11();
       });
       child.kill("SIGTERM");
     });
@@ -90891,19 +90891,19 @@ var CodexAppServerClient = class {
   }
   request(method, params, timeoutMs) {
     const id6 = this.nextId++;
-    const result = new Promise((resolve10, reject) => {
+    const result = new Promise((resolve11, reject) => {
       const timer2 = setTimeout(() => {
         this.pending.delete(id6);
         reject(new CodexAppServerError("CODEX_REQUEST_TIMEOUT", "Codex App Server request timed out."));
       }, timeoutMs);
       timer2.unref?.();
-      this.pending.set(id6, { resolve: resolve10, reject, timer: timer2 });
+      this.pending.set(id6, { resolve: resolve11, reject, timer: timer2 });
     });
     try {
       this.write({ id: id6, method, params });
     } catch (error62) {
-      const pending = this.takePending(id6);
-      pending?.reject(error62 instanceof Error ? error62 : new Error("Codex App Server write failed."));
+      const pending2 = this.takePending(id6);
+      pending2?.reject(error62 instanceof Error ? error62 : new Error("Codex App Server write failed."));
     }
     return result;
   }
@@ -90945,12 +90945,12 @@ var CodexAppServerClient = class {
       return;
     }
     if ((typeof value.id === "number" || typeof value.id === "string") && ("result" in value || "error" in value)) {
-      const pending = this.takePending(value.id);
-      if (pending === void 0) return;
+      const pending2 = this.takePending(value.id);
+      if (pending2 === void 0) return;
       if ("error" in value && value.error !== void 0) {
-        pending.reject(safeUpstreamError(value.error));
+        pending2.reject(safeUpstreamError(value.error));
       } else {
-        pending.resolve(value.result);
+        pending2.resolve(value.result);
       }
       return;
     }
@@ -90974,11 +90974,11 @@ var CodexAppServerClient = class {
     for (const handler of this.unavailableHandlers) handler(code);
   }
   takePending(id6) {
-    const pending = this.pending.get(id6);
-    if (pending === void 0) return void 0;
+    const pending2 = this.pending.get(id6);
+    if (pending2 === void 0) return void 0;
     this.pending.delete(id6);
-    clearTimeout(pending.timer);
-    return pending;
+    clearTimeout(pending2.timer);
+    return pending2;
   }
   failPending(error62) {
     for (const id6 of [...this.pending.keys()]) this.takePending(id6)?.reject(error62);
@@ -91218,7 +91218,7 @@ function toolValue(value, budget) {
       result[key] = typeof child === "string" ? summary2(child, budget) : { summary: summary2(child, budget) };
     } else if (key === "content" && Array.isArray(child)) {
       let previews = 0;
-      const blocks = child.flatMap((block) => {
+      const blocks2 = child.flatMap((block) => {
         if (object3(block) && (block.type === "tool-call" || block.type === "tool-result")) return [toolValue(block, budget)];
         const preview = object3(block) ? block.text ?? block : block;
         const round = typeof preview === "string" && preview.length > LIMIT && previews >= 2 ? preservedRound(preview, budget) : void 0;
@@ -91226,8 +91226,8 @@ function toolValue(value, budget) {
         if (previews++ >= 2) return [];
         return [{ type: "text", text: summary2(preview, budget) }];
       });
-      if (child.some((block) => object3(block) && block.isError === true) && object3(blocks[0])) blocks[0].isError = true;
-      result[key] = blocks;
+      if (child.some((block) => object3(block) && block.isError === true) && object3(blocks2[0])) blocks2[0].isError = true;
+      result[key] = blocks2;
     } else if (key === "text" && typeof child === "string") result[key] = summary2(child, budget);
     else result[key] = toolValue(child, budget);
   }
@@ -91277,21 +91277,21 @@ async function previewCall(peer, input4, invoke) {
     throw new RpcError("INVALID_MESSAGE", "History preview is read-only.");
   const result = object4(await invoke({ method: call.method, params: call.params }));
   if (!Array.isArray(result.records) || typeof params.threadId !== "string") return result;
-  let cache = details.get(peer);
-  if (!cache) details.set(peer, cache = /* @__PURE__ */ new Map());
-  for (const [id6, value] of cache) if (value.until < Date.now()) cache.delete(id6);
-  const pending = /* @__PURE__ */ new Map();
+  let cache2 = details.get(peer);
+  if (!cache2) details.set(peer, cache2 = /* @__PURE__ */ new Map());
+  for (const [id6, value] of cache2) if (value.until < Date.now()) cache2.delete(id6);
+  const pending2 = /* @__PURE__ */ new Map();
   let pendingBytes = 0;
   const records = result.records.map((raw) => {
     const record11 = object4(raw), event = object4(record11.event), data2 = object4(event.data);
     if (event.type !== "tool/result" || size(record11) < 4096) return raw;
     const bytes = size(record11);
     if (bytes > MAX_CACHE) return raw;
-    if (pending.size >= 64 || pendingBytes + bytes > MAX_CACHE) {
+    if (pending2.size >= 64 || pendingBytes + bytes > MAX_CACHE) {
       throw new RpcError("RESPONSE_TOO_LARGE", "History requires chunked transfer.");
     }
     const id6 = randomUUID12();
-    pending.set(id6, { threadId: params.threadId, record: raw, bytes, until: Date.now() + 10 * 6e4 });
+    pending2.set(id6, { threadId: params.threadId, record: raw, bytes, until: Date.now() + 10 * 6e4 });
     pendingBytes += bytes;
     const message = object4(data2.message);
     return { ...record11, view: void 0, event: { ...event, data: {
@@ -91310,13 +91310,13 @@ async function previewCall(peer, input4, invoke) {
   });
   const preview = { ...result, records };
   if (size(preview) > 2 * 1024 * 1024) throw new RpcError("RESPONSE_TOO_LARGE", "History requires chunked transfer.");
-  let cachedBytes = [...cache.values()].reduce((n, value) => n + value.bytes, 0);
-  while (cache.size + pending.size > 64 || cachedBytes + pendingBytes > MAX_CACHE) {
-    const oldest = cache.keys().next().value;
-    cachedBytes -= cache.get(oldest).bytes;
-    cache.delete(oldest);
+  let cachedBytes = [...cache2.values()].reduce((n, value) => n + value.bytes, 0);
+  while (cache2.size + pending2.size > 64 || cachedBytes + pendingBytes > MAX_CACHE) {
+    const oldest = cache2.keys().next().value;
+    cachedBytes -= cache2.get(oldest).bytes;
+    cache2.delete(oldest);
   }
-  for (const [id6, detail] of pending) cache.set(id6, detail);
+  for (const [id6, detail] of pending2) cache2.set(id6, detail);
   return preview;
 }
 
@@ -91905,8 +91905,8 @@ var CodexRemoteDomain = class {
       this.clearTurnWatchdog(threadId);
     }
     const appServer = this.appServer;
-    const pending = [...this.approvals.entries()].filter(([, approval]) => approval.connectionId === connectionId);
-    for (const [handle, approval] of pending) {
+    const pending2 = [...this.approvals.entries()].filter(([, approval]) => approval.connectionId === connectionId);
+    for (const [handle, approval] of pending2) {
       this.approvals.delete(handle);
       await appServer?.respond(approval.upstreamId, { decision: "decline" }).catch(() => void 0);
     }
@@ -92191,8 +92191,8 @@ var CodexRemoteDomain = class {
     }
   }
   readKnownThread(threadId) {
-    const pending = this.knownThreadPromises.get(threadId);
-    if (pending !== void 0) return pending;
+    const pending2 = this.knownThreadPromises.get(threadId);
+    if (pending2 !== void 0) return pending2;
     const current = this.readKnownThreadUncached(threadId);
     this.knownThreadPromises.set(threadId, current);
     void current.finally(() => {
@@ -92477,8 +92477,8 @@ var CodexRemoteDomain = class {
     }
   }
   readWorkspaceAuthority(listedThreads) {
-    const pending = this.workspaceAuthorityPromise;
-    if (pending !== void 0) return pending;
+    const pending2 = this.workspaceAuthorityPromise;
+    if (pending2 !== void 0) return pending2;
     const current = this.readWorkspaceAuthorityUncached(listedThreads);
     this.workspaceAuthorityPromise = current;
     current.then(
@@ -93009,7 +93009,7 @@ var AcpSessionModelState = class {
   catalog() {
     const model = this.model;
     const effort = this.effort;
-    const models = (model?.options ?? []).map((item) => ({
+    const models2 = (model?.options ?? []).map((item) => ({
       ...item,
       // ACP advertises effort choices only for the currently selected model.
       ...item.id === model?.current && effort ? { reasoning: { efforts: effort.options, defaultEffort: effort.current } } : {}
@@ -93020,9 +93020,9 @@ var AcpSessionModelState = class {
         model: model?.current ?? "host-settings",
         ...effort ? { reasoningEffort: effort.current } : {}
       },
-      routable: models.length > 0,
+      routable: models2.length > 0,
       failures: [],
-      groups: [{ id: this.backend, name: this.label, models }]
+      groups: [{ id: this.backend, name: this.label, models: models2 }]
     };
   }
   async select(sessionId, model, effort, request) {
@@ -93199,15 +93199,15 @@ var CursorAcpClient = class {
     const child = this.process;
     this.process = void 0;
     if (child === void 0 || child.exitCode !== null || child.killed) return;
-    await new Promise((resolve10) => {
+    await new Promise((resolve11) => {
       const timer2 = setTimeout(() => {
         child.kill("SIGKILL");
-        resolve10();
+        resolve11();
       }, 2e3);
       timer2.unref?.();
       child.once("exit", () => {
         clearTimeout(timer2);
-        resolve10();
+        resolve11();
       });
       child.kill("SIGTERM");
     });
@@ -93282,19 +93282,19 @@ var CursorAcpClient = class {
   }
   request(method, params, timeoutMs) {
     const id6 = this.nextId++;
-    const result = new Promise((resolve10, reject) => {
+    const result = new Promise((resolve11, reject) => {
       const timer2 = setTimeout(() => {
         this.pending.delete(id6);
         reject(new CursorAcpError(this.code("REQUEST_TIMEOUT"), `${this.adapterLabel} ACP request timed out.`));
       }, timeoutMs);
       timer2.unref?.();
-      this.pending.set(id6, { resolve: resolve10, reject, timer: timer2 });
+      this.pending.set(id6, { resolve: resolve11, reject, timer: timer2 });
     });
     try {
       this.write({ jsonrpc: "2.0", id: id6, method, params });
     } catch (error62) {
-      const pending = this.takePending(id6);
-      pending?.reject(error62 instanceof Error ? error62 : new Error("Cursor ACP write failed."));
+      const pending2 = this.takePending(id6);
+      pending2?.reject(error62 instanceof Error ? error62 : new Error("Cursor ACP write failed."));
     }
     return result;
   }
@@ -93336,12 +93336,12 @@ var CursorAcpClient = class {
       return;
     }
     if ((typeof value.id === "number" || typeof value.id === "string") && ("result" in value || "error" in value)) {
-      const pending = this.takePending(value.id);
-      if (pending === void 0) return;
+      const pending2 = this.takePending(value.id);
+      if (pending2 === void 0) return;
       if ("error" in value && value.error !== void 0) {
-        pending.reject(new CursorAcpError(this.code("UPSTREAM_ERROR"), safeUpstreamError2(value.error, this.adapterLabel)));
+        pending2.reject(new CursorAcpError(this.code("UPSTREAM_ERROR"), safeUpstreamError2(value.error, this.adapterLabel)));
       } else {
-        pending.resolve(value.result);
+        pending2.resolve(value.result);
       }
       return;
     }
@@ -93369,11 +93369,11 @@ var CursorAcpClient = class {
     for (const handler of this.unavailableHandlers) handler(code);
   }
   takePending(id6) {
-    const pending = this.pending.get(id6);
-    if (pending === void 0) return void 0;
+    const pending2 = this.pending.get(id6);
+    if (pending2 === void 0) return void 0;
     this.pending.delete(id6);
-    clearTimeout(pending.timer);
-    return pending;
+    clearTimeout(pending2.timer);
+    return pending2;
   }
   failPending(error62) {
     for (const id6 of [...this.pending.keys()]) this.takePending(id6)?.reject(error62);
@@ -93399,7 +93399,7 @@ function acpHistoryEvents(messages, sessionId, provider) {
   let turn = 0;
   let step = 1;
   let afterTools = false;
-  let pending;
+  let pending2;
   const push2 = (type, data2, surface = false) => events.push({ type: "event", event: {
     type,
     seq: events.length,
@@ -93409,11 +93409,11 @@ function acpHistoryEvents(messages, sessionId, provider) {
   } });
   const id6 = () => `${provider}-history:${sessionId}:${events.length}`;
   const flushMessage = () => {
-    if (!pending) return;
-    const message = { id: id6(), role: pending.role, content: pending.content };
-    if (pending.role === "user") push2("user/message", { ...message, source: { kind: "user" } }, true);
+    if (!pending2) return;
+    const message = { id: id6(), role: pending2.role, content: pending2.content };
+    if (pending2.role === "user") push2("user/message", { ...message, source: { kind: "user" } }, true);
     else push2("assistant/message", { turn, step, message: { ...message, source: { kind: "model", provider, model: "" } }, stream: [] }, true);
-    pending = void 0;
+    pending2 = void 0;
   };
   const result = (tool) => {
     if (tool.emitted || !tool.terminal) return;
@@ -93447,7 +93447,7 @@ function acpHistoryEvents(messages, sessionId, provider) {
     if (kind === "user_message_chunk" || kind === "agent_message_chunk" || kind === "agent_thought_chunk") {
       if (update.content?.type !== "text" || typeof update.content.text !== "string") continue;
       const role2 = kind === "user_message_chunk" ? "user" : "assistant";
-      if (role2 === "user" && pending?.role !== "user") {
+      if (role2 === "user" && pending2?.role !== "user") {
         endTurn();
         turn++;
         step = 1;
@@ -93458,7 +93458,7 @@ function acpHistoryEvents(messages, sessionId, provider) {
         push2("turn/start", { turn });
         push2("step/start", { turn, step });
       }
-      if (pending && pending.role !== role2) flushMessage();
+      if (pending2 && pending2.role !== role2) flushMessage();
       flushTools();
       if (role2 === "assistant" && afterTools) {
         push2("step/end", { turn, step });
@@ -93466,11 +93466,11 @@ function acpHistoryEvents(messages, sessionId, provider) {
         push2("step/start", { turn, step });
         afterTools = false;
       }
-      pending ??= { role: role2, content: [] };
+      pending2 ??= { role: role2, content: [] };
       const type = kind === "agent_thought_chunk" ? "reasoning" : "text";
-      const previous = pending.content.at(-1);
+      const previous = pending2.content.at(-1);
       if (previous?.type === type) previous.text += update.content.text;
-      else pending.content.push({ type, text: update.content.text });
+      else pending2.content.push({ type, text: update.content.text });
     } else if ((kind === "tool_call" || kind === "tool_call_update") && typeof update.toolCallId === "string") {
       flushMessage();
       afterTools = true;
@@ -93755,16 +93755,16 @@ var IsolatedAcpClient = class {
     }
   }
   async respond(id6, result) {
-    const pending = this.callbacks.get(String(id6));
-    if (!pending) throw new CursorAcpError("ACP_CALLBACK_NOT_FOUND", `The ${this.label} callback is unavailable.`);
+    const pending2 = this.callbacks.get(String(id6));
+    if (!pending2) throw new CursorAcpError("ACP_CALLBACK_NOT_FOUND", `The ${this.label} callback is unavailable.`);
     this.callbacks.delete(String(id6));
-    await pending.client.respond(pending.id, result);
+    await pending2.client.respond(pending2.id, result);
   }
   async respondError(id6, code, message) {
-    const pending = this.callbacks.get(String(id6));
-    if (!pending) return;
+    const pending2 = this.callbacks.get(String(id6));
+    if (!pending2) return;
     this.callbacks.delete(String(id6));
-    await pending.client.respondError(pending.id, code, message);
+    await pending2.client.respondError(pending2.id, code, message);
   }
   onInbound(handler) {
     this.inbound.add(handler);
@@ -93777,7 +93777,7 @@ var IsolatedAcpClient = class {
   async dispose(client) {
     await client.close();
     this.all.delete(client);
-    for (const [key, pending] of this.callbacks) if (pending.client === client) this.callbacks.delete(key);
+    for (const [key, pending2] of this.callbacks) if (pending2.client === client) this.callbacks.delete(key);
   }
   async close() {
     this.closed = true;
@@ -93831,14 +93831,14 @@ async function discoverTerminalShells(provider, signal = new AbortController().s
     platform: process.platform === "win32" ? "windows" : "posix",
     defaultShell: process.platform === "win32" ? process.env.ComSpec : process.env.SHELL || userInfo().shell || void 0
   } : await provider.terminalEnvironment(signal);
-  const resolve10 = provider?.resolveExecutable?.bind(provider) ?? localExecutable;
+  const resolve11 = provider?.resolveExecutable?.bind(provider) ?? localExecutable;
   const preferred = profile(environment.defaultShell || (environment.platform === "windows" ? "cmd.exe" : "/bin/sh"));
-  preferred.path = await resolve10(preferred.path, void 0, signal);
+  preferred.path = await resolve11(preferred.path, void 0, signal);
   if (provider && !provider.terminalEnvironment) return [preferred];
   const candidates = ["zsh", "bash", "fish", "pwsh", "powershell", "cmd"];
   const found = await Promise.all(candidates.map(async (file2) => {
     try {
-      return { ...profile(file2), path: await resolve10(file2, void 0, signal) };
+      return { ...profile(file2), path: await resolve11(file2, void 0, signal) };
     } catch (error62) {
       if (error62 instanceof RpcError && error62.code === "TERMINAL_SHELL_UNAVAILABLE" || error62 instanceof Error && error62.name === "SubprocessExecutableNotFoundError") return void 0;
       throw error62;
@@ -93865,14 +93865,14 @@ function pipeTerminalSpawner() {
     output2.setEncoding("utf8");
     child.stdout.pipe(output2, { end: false });
     child.stderr.pipe(output2, { end: false });
-    const completed = new Promise((resolve10, reject) => {
+    const completed = new Promise((resolve11, reject) => {
       child.once("error", (error62) => {
         output2.destroy();
         reject(error62);
       });
       child.once("close", (exitCode) => {
         output2.end();
-        resolve10({ exitCode });
+        resolve11({ exitCode });
       });
     });
     void completed.catch(() => void 0);
@@ -93881,8 +93881,8 @@ function pipeTerminalSpawner() {
     };
     spec.signal.addEventListener("abort", abort, { once: true });
     try {
-      await new Promise((resolve10, reject) => {
-        child.once("spawn", resolve10);
+      await new Promise((resolve11, reject) => {
+        child.once("spawn", resolve11);
         child.once("error", reject);
       });
       spec.signal.throwIfAborted();
@@ -93995,8 +93995,8 @@ var TerminalFollower = class {
           this.bytes -= next.bytes;
           yield next.value;
         } else if (this.finished) break;
-        else await new Promise((resolve10) => {
-          this.wake = resolve10;
+        else await new Promise((resolve11) => {
+          this.wake = resolve11;
         });
       }
       if (this.failure) throw this.failure;
@@ -94077,7 +94077,7 @@ var OwnedTerminal = class {
           start = end;
           await this.enqueue(async () => {
             if (this.disposed) return;
-            await new Promise((resolve10) => this.screen.write(data2, resolve10));
+            await new Promise((resolve11) => this.screen.write(data2, resolve11));
             this.sequence++;
             this.emit({ type: "output", sequence: this.sequence, data: data2 });
           });
@@ -94197,9 +94197,9 @@ var RemoteTerminalState = class {
   }
 };
 var RemoteTerminalController = class {
-  constructor(shared, spawn7, enabled, scopeError) {
+  constructor(shared, spawn8, enabled, scopeError) {
     this.shared = shared;
-    this.spawn = spawn7;
+    this.spawn = spawn8;
     this.enabled = enabled;
     this.scopeError = scopeError;
   }
@@ -94404,7 +94404,7 @@ var AsyncQueue = class {
     const value = this.values.shift();
     if (value !== void 0) return Promise.resolve({ done: false, value });
     if (this.ended) return Promise.resolve({ done: true, value: void 0 });
-    return new Promise((resolve10) => this.waiters.push(resolve10));
+    return new Promise((resolve11) => this.waiters.push(resolve11));
   }
   [Symbol.asyncIterator]() {
     return this;
@@ -94740,10 +94740,1009 @@ var AcpWorkspaceTools = class {
 };
 
 // packages/plugin/src/acp/gateway.ts
-import { randomUUID as randomUUID15 } from "node:crypto";
+import { randomUUID as randomUUID16 } from "node:crypto";
 import { readdir as readdir5, realpath as realpath5, stat as stat6 } from "node:fs/promises";
-import { homedir as homedir7 } from "node:os";
-import { basename as basename7, isAbsolute as isAbsolute7, join as join13, relative as relative4, resolve as resolve6 } from "node:path";
+import { homedir as homedir9 } from "node:os";
+import { basename as basename8, isAbsolute as isAbsolute9, join as join16, relative as relative4, resolve as resolve8 } from "node:path";
+
+// packages/plugin/src/acp/backend-installer.ts
+import { execFile, execFileSync } from "node:child_process";
+import { existsSync as existsSync3, constants as constants4, accessSync as accessSync2, statSync as statSync3 } from "node:fs";
+import { homedir as homedir4 } from "node:os";
+import { dirname as dirname5, join as join9, posix as posix2, win32 as win322 } from "node:path";
+import { promisify as promisify2 } from "node:util";
+var execFileAsync = promisify2(execFile);
+var BUILTIN_ACP_SPECS = Object.freeze({
+  codex: Object.freeze({
+    id: "codex",
+    name: "CodeX",
+    kind: "npm_package",
+    npmPackage: "@openai/codex",
+    downloadUrl: "https://github.com/openai/codex"
+  }),
+  cursor: Object.freeze({
+    id: "cursor",
+    name: "Cursor",
+    kind: "desktop_cli",
+    downloadUrl: "https://cursor.com"
+  }),
+  antigravity: Object.freeze({
+    id: "antigravity",
+    name: "Antigravity",
+    kind: "desktop_cli",
+    downloadUrl: "https://antigravity.google"
+  }),
+  pi: Object.freeze({
+    id: "pi",
+    name: "Pi",
+    kind: "npm_package",
+    npmPackage: "pi-acp",
+    downloadUrl: "https://www.npmjs.com/package/pi-acp"
+  }),
+  claude: Object.freeze({
+    id: "claude",
+    name: "Claude",
+    kind: "npm_package",
+    npmPackage: "@anthropic-ai/claude-agent-acp",
+    downloadUrl: "https://www.npmjs.com/package/@anthropic-ai/claude-agent-acp"
+  }),
+  opencode: Object.freeze({
+    id: "opencode",
+    name: "OpenCode",
+    kind: "npm_package",
+    npmPackage: "opencode-ai",
+    downloadUrl: "https://opencode.ai"
+  }),
+  hermes: Object.freeze({
+    id: "hermes",
+    name: "Hermes",
+    kind: "desktop_cli",
+    downloadUrl: "https://hermes-agent.nousresearch.com"
+  })
+});
+function isBuiltinAcpBackend(id6) {
+  return Object.prototype.hasOwnProperty.call(BUILTIN_ACP_SPECS, id6);
+}
+function defaultCheckExecutable(candidate, platform4 = process.platform) {
+  try {
+    if (!existsSync3(candidate)) return false;
+    const stat12 = statSync3(candidate);
+    if (!stat12.isFile()) return false;
+    if (platform4 === "win32") return true;
+    accessSync2(candidate, constants4.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+var cachedNpmPrefix;
+var npmPrefixDiscovered = false;
+function discoverSystemNpmPrefix(platform4 = process.platform) {
+  if (npmPrefixDiscovered) return cachedNpmPrefix;
+  npmPrefixDiscovered = true;
+  const npmCli = findNodeNpmCli();
+  if (!npmCli) return void 0;
+  try {
+    const out = execFileSync(process.execPath, [npmCli, "config", "get", "prefix"], {
+      stdio: ["ignore", "pipe", "ignore"],
+      encoding: "utf8",
+      timeout: 3e3,
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" }
+    });
+    const trimmed = out.trim();
+    if (trimmed.length > 0 && existsSync3(trimmed)) {
+      cachedNpmPrefix = trimmed;
+      return trimmed;
+    }
+  } catch {
+  }
+  return void 0;
+}
+function candidateBinaryPaths(id6, options = {}) {
+  const platform4 = options.platform ?? process.platform;
+  const pJoin = platform4 === "win32" ? win322.join : posix2.join;
+  const env = options.env ?? process.env;
+  const home = options.homedir ?? homedir4();
+  const localAppData = env.LOCALAPPDATA ?? (platform4 === "win32" ? pJoin(home, "AppData", "Local") : "");
+  const appData = env.APPDATA ?? (platform4 === "win32" ? pJoin(home, "AppData", "Roaming") : "");
+  const programFiles = env.ProgramFiles ?? (platform4 === "win32" ? "C:\\Program Files" : "");
+  const programFilesX86 = env["ProgramFiles(x86)"] ?? (platform4 === "win32" ? "C:\\Program Files (x86)" : "");
+  const candidates = [];
+  const npmBackends = /* @__PURE__ */ new Set(["codex", "claude", "pi", "opencode"]);
+  const npmBinDirs = [];
+  if (npmBackends.has(id6)) {
+    const resolvedPrefix = options.npmPrefix ?? discoverSystemNpmPrefix(platform4);
+    if (resolvedPrefix) {
+      npmBinDirs.push(platform4 === "win32" ? resolvedPrefix : pJoin(resolvedPrefix, "bin"));
+    }
+    if (id6 === "claude") {
+      for (const dir of (env.PATH ?? "").split(platform4 === "win32" ? ";" : ":")) {
+        if ((platform4 === "win32" ? win322 : posix2).isAbsolute(dir)) npmBinDirs.push(dir);
+      }
+    }
+    if (platform4 === "win32") {
+      if (appData) npmBinDirs.push(pJoin(appData, "npm"));
+      npmBinDirs.push("D:\\npm-global", "C:\\npm-global");
+    } else {
+      npmBinDirs.push(pJoin(home, ".npm-global", "bin"), "/usr/local/bin", "/opt/homebrew/bin");
+    }
+  }
+  if (platform4 === "win32") {
+    switch (id6) {
+      case "hermes":
+        candidates.push(
+          "D:\\Hermes\\bin\\hermes.exe",
+          "C:\\Hermes\\bin\\hermes.exe",
+          pJoin(localAppData, "Hermes", "bin", "hermes.exe"),
+          pJoin(home, ".hermes", "bin", "hermes.exe"),
+          pJoin(home, "hermes-agent", ".hermes", "bin", "hermes.exe")
+        );
+        break;
+      case "cursor":
+        candidates.push(
+          pJoin(localAppData, "Programs", "cursor", "resources", "app", "bin", "agent.cmd"),
+          pJoin(localAppData, "Programs", "Cursor", "resources", "app", "bin", "agent.cmd"),
+          pJoin(programFiles, "Cursor", "resources", "app", "bin", "agent.cmd"),
+          pJoin(programFilesX86, "Cursor", "resources", "app", "bin", "agent.cmd"),
+          "D:\\Program Files\\Cursor\\resources\\app\\bin\\agent.cmd",
+          "D:\\Cursor\\resources\\app\\bin\\agent.cmd",
+          pJoin(home, ".local", "bin", "agent.cmd"),
+          pJoin(home, ".local", "bin", "agent.exe")
+        );
+        break;
+      case "antigravity":
+        candidates.push(
+          pJoin(localAppData, "Programs", "Antigravity", "agy.exe"),
+          pJoin(localAppData, "antigravity", "bin", "agy.exe"),
+          pJoin(programFiles, "Antigravity", "agy.exe"),
+          pJoin(home, ".local", "bin", "agy.exe")
+        );
+        break;
+      case "codex":
+        for (const dir of npmBinDirs) {
+          candidates.push(pJoin(dir, "codex.cmd"), pJoin(dir, "codex.exe"));
+        }
+        break;
+      case "claude":
+        for (const dir of npmBinDirs) {
+          candidates.push(pJoin(dir, "claude-agent-acp.cmd"), pJoin(dir, "claude-agent-acp.exe"));
+        }
+        candidates.push(pJoin(home, ".local", "bin", "claude.exe"), pJoin(localAppData, "Programs", "claude", "claude.exe"));
+        for (const dir of npmBinDirs) candidates.push(pJoin(dir, "claude.cmd"), pJoin(dir, "claude.exe"));
+        break;
+      case "pi":
+        for (const dir of npmBinDirs) {
+          candidates.push(pJoin(dir, "pi-acp.cmd"), pJoin(dir, "pi-acp.exe"));
+        }
+        break;
+      case "opencode":
+        candidates.push(
+          pJoin(home, ".opencode", "bin", "opencode.exe"),
+          pJoin(localAppData, "opencode", "bin", "opencode.exe")
+        );
+        for (const dir of npmBinDirs) {
+          candidates.push(pJoin(dir, "opencode.cmd"), pJoin(dir, "opencode.exe"));
+        }
+        break;
+    }
+  } else {
+    switch (id6) {
+      case "codex":
+        candidates.push(
+          "/Applications/ChatGPT.app/Contents/Resources/codex-cli/codex",
+          "/Applications/ChatGPT.app/Contents/Resources/codex",
+          pJoin(home, "Applications", "ChatGPT.app", "Contents", "Resources", "codex-cli", "codex"),
+          pJoin(home, "Applications", "ChatGPT.app", "Contents", "Resources", "codex")
+        );
+        for (const dir of npmBinDirs) {
+          candidates.push(pJoin(dir, "codex"));
+        }
+        break;
+      case "cursor":
+        candidates.push(
+          pJoin(home, ".local", "bin", "agent"),
+          "/Applications/Cursor.app/Contents/MacOS/agent",
+          "/Applications/Cursor.app/Contents/Resources/app/bin/agent",
+          pJoin(home, "Applications", "Cursor.app", "Contents", "Resources", "app", "bin", "agent")
+        );
+        break;
+      case "antigravity":
+        candidates.push(
+          pJoin(home, ".local", "bin", "agy"),
+          "/Applications/Antigravity.app/Contents/MacOS/agy",
+          "/Applications/Antigravity.app/Contents/Resources/bin/agy",
+          pJoin(home, "Applications", "Antigravity.app", "Contents", "Resources", "bin", "agy")
+        );
+        break;
+      case "pi":
+        for (const dir of npmBinDirs) {
+          candidates.push(pJoin(dir, "pi-acp"));
+        }
+        break;
+      case "claude":
+        for (const dir of npmBinDirs) {
+          candidates.push(pJoin(dir, "claude-agent-acp"));
+        }
+        candidates.push(pJoin(home, ".local", "bin", "claude"));
+        for (const dir of npmBinDirs) candidates.push(pJoin(dir, "claude"));
+        break;
+      case "opencode":
+        candidates.push(
+          pJoin(home, ".opencode", "bin", "opencode"),
+          pJoin(home, ".local", "bin", "opencode")
+        );
+        for (const dir of npmBinDirs) {
+          candidates.push(pJoin(dir, "opencode"));
+        }
+        break;
+      case "hermes":
+        candidates.push(
+          pJoin(home, ".hermes", "bin", "hermes"),
+          pJoin(home, ".local", "bin", "hermes"),
+          "/usr/local/bin/hermes",
+          "/opt/homebrew/bin/hermes"
+        );
+        break;
+    }
+  }
+  return [...new Set(candidates.filter((p) => typeof p === "string" && p.trim().length > 0))];
+}
+function lookupSystemPath(command, platform4 = process.platform) {
+  try {
+    const probe = platform4 === "win32" ? "where" : "which";
+    const output2 = execFileSync(probe, [command], {
+      stdio: ["ignore", "pipe", "ignore"],
+      encoding: "utf8",
+      timeout: 5e3
+    });
+    const firstLine = output2.split(/\r?\n/).find((line) => line.trim().length > 0);
+    if (firstLine && defaultCheckExecutable(firstLine.trim(), platform4)) {
+      return platform4 === "win32" ? win322.resolve(firstLine.trim()) : posix2.resolve(firstLine.trim());
+    }
+    return void 0;
+  } catch {
+    return void 0;
+  }
+}
+function findExistingBinary(id6, options = {}) {
+  const platform4 = options.platform ?? process.platform;
+  const check2 = options.checkExecutable ?? ((path) => defaultCheckExecutable(path, platform4));
+  const candidates = candidateBinaryPaths(id6, options);
+  for (const candidate of candidates) {
+    if (check2(candidate)) {
+      return platform4 === "win32" ? win322.resolve(candidate) : posix2.resolve(candidate);
+    }
+  }
+  const defaultCommands = {
+    codex: "codex",
+    cursor: "agent",
+    antigravity: "agy",
+    pi: "pi-acp",
+    claude: "claude-agent-acp",
+    opencode: "opencode",
+    hermes: "hermes"
+  };
+  const defaultCmd = defaultCommands[id6] ?? id6;
+  const fromPath = lookupSystemPath(defaultCmd, platform4);
+  if (fromPath && check2(fromPath)) {
+    return fromPath;
+  }
+  return void 0;
+}
+function findNodeNpmCli(nodeExecPath = process.execPath) {
+  const nodeDir = dirname5(nodeExecPath);
+  const candidates = [
+    join9(nodeDir, "node_modules", "npm", "bin", "npm-cli.js"),
+    join9(nodeDir, "..", "lib", "node_modules", "npm", "bin", "npm-cli.js"),
+    "D:\\Program Files\\nodejs\\node_modules\\npm\\bin\\npm-cli.js",
+    "C:\\Program Files\\nodejs\\node_modules\\npm\\bin\\npm-cli.js"
+  ];
+  for (const candidate of candidates) {
+    if (existsSync3(candidate)) return candidate;
+  }
+  return void 0;
+}
+async function installOrConfigureBackend(backendId, options = {}) {
+  if (!isBuiltinAcpBackend(backendId)) {
+    throw new Error("Unsupported ACP backend.");
+  }
+  const spec = BUILTIN_ACP_SPECS[backendId];
+  const existing = findExistingBinary(backendId, options);
+  if (existing) {
+    return {
+      action: "configured",
+      detectedCommand: existing,
+      downloadUrl: spec.downloadUrl
+    };
+  }
+  if (spec.kind === "desktop_cli" || !spec.npmPackage) {
+    return {
+      action: "download_required",
+      downloadUrl: spec.downloadUrl
+    };
+  }
+  const platform4 = options.platform ?? process.platform;
+  const timeoutMs = options.timeoutMs ?? 12e4;
+  const npmCli = options.npmCliPath ?? findNodeNpmCli();
+  if (!npmCli && platform4 === "win32") {
+    throw new Error("Node package manager (npm-cli.js) could not be located on this host.");
+  }
+  const fileToExec = npmCli ? process.execPath : "npm";
+  const argsToExec = npmCli ? [npmCli, "install", "-g", spec.npmPackage, "--no-fund", "--no-audit"] : ["install", "-g", spec.npmPackage, "--no-fund", "--no-audit"];
+  const runner = options.execFileImpl ?? (async (file2, cmdArgs, opts) => {
+    return execFileAsync(file2, cmdArgs, opts);
+  });
+  try {
+    await runner(fileToExec, argsToExec, {
+      timeout: timeoutMs,
+      encoding: "utf8",
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" }
+    });
+  } catch {
+    throw new Error(`Silent installation of ${spec.name} failed.`);
+  }
+  const newlyInstalled = findExistingBinary(backendId, options);
+  if (newlyInstalled) {
+    return {
+      action: "installed",
+      detectedCommand: newlyInstalled,
+      downloadUrl: spec.downloadUrl
+    };
+  }
+  throw new Error(`Installation of ${spec.name} completed but executable could not be verified.`);
+}
+
+// packages/plugin/src/acp/adapters/claude-cli-process.ts
+import { spawn as spawn5 } from "node:child_process";
+import { randomUUID as randomUUID14 } from "node:crypto";
+import { promises as fs3 } from "node:fs";
+import { delimiter as delimiter3, dirname as dirname7, isAbsolute as isAbsolute7, join as join11, resolve as resolve6 } from "node:path";
+import { StringDecoder } from "node:string_decoder";
+
+// packages/plugin/src/acp/adapters/claude/transcript-loader.ts
+import { promises as fs2, constants as constants6 } from "node:fs";
+import { createInterface } from "node:readline";
+import { basename as basename6, dirname as dirname6, isAbsolute as isAbsolute6, join as join10, sep as sep2 } from "node:path";
+import { homedir as homedir5 } from "node:os";
+import { isDeepStrictEqual } from "node:util";
+
+// packages/plugin/src/acp/adapters/transcript-jsonl.ts
+import { promises as fs, constants as constants5 } from "node:fs";
+function sameFile(cursor3, stat12) {
+  return cursor3?.ino === stat12.ino && cursor3.byteOffset === stat12.size && cursor3.size === stat12.size && cursor3.mtimeMs === stat12.mtimeMs;
+}
+function checkSize(size2) {
+  if (size2 > MAX_AGENT_ACP_TRANSFER_BYTES) {
+    throw new RpcError("HISTORY_TOO_LARGE", "The native transcript exceeds the history transfer limit.");
+  }
+}
+async function readRange(path, stat12, start) {
+  const handle = await fs.open(path, constants5.O_RDONLY | (constants5.O_NOFOLLOW ?? 0));
+  try {
+    const opened = await handle.stat();
+    checkSize(opened.size);
+    if (!opened.isFile()) throw new RpcError("HISTORY_UNAVAILABLE", "The native transcript is unavailable.");
+    if (opened.dev !== stat12.dev || opened.ino !== stat12.ino || opened.size < stat12.size) {
+      throw new RpcError("HISTORY_INCOMPLETE", "The native transcript changed during the read.");
+    }
+    const bytes = Buffer.allocUnsafe(stat12.size - start);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, start + offset);
+      if (!bytesRead) throw new RpcError("HISTORY_INCOMPLETE", "The native transcript changed during the read.");
+      offset += bytesRead;
+    }
+    return bytes;
+  } finally {
+    await handle.close();
+  }
+}
+async function readDelta(path, stat12, previous) {
+  const append = previous !== void 0 && previous.ino === stat12.ino && stat12.size > previous.byteOffset && (stat12.size > previous.size || stat12.size === previous.size && stat12.mtimeMs === previous.mtimeMs);
+  const start = append ? previous.byteOffset : 0;
+  const bytes = await readRange(path, stat12, start);
+  const records = [];
+  let needsNewline = append && previous.needsNewline;
+  let consumed = 0;
+  while (consumed < bytes.length) {
+    const newline = bytes.indexOf(10, consumed);
+    const end = newline < 0 ? bytes.length : newline;
+    const line = bytes.toString("utf8", consumed, end);
+    if (needsNewline && /[^ \t\r]/.test(line)) break;
+    if (line.trim()) {
+      let record11;
+      try {
+        record11 = JSON.parse(line);
+      } catch {
+        break;
+      }
+      if (!record11 || typeof record11.type !== "string") break;
+      records.push(record11);
+      needsNewline = true;
+    }
+    if (newline >= 0) needsNewline = false;
+    consumed = newline < 0 ? end : newline + 1;
+  }
+  const cursor3 = { ino: stat12.ino, size: stat12.size, mtimeMs: stat12.mtimeMs, byteOffset: start + consumed, needsNewline };
+  return { records, cursor: cursor3, append };
+}
+function freezeEvent(value) {
+  if (!value || typeof value !== "object" || Object.isFrozen(value)) return;
+  for (const child of Object.values(value)) freezeEvent(child);
+  Object.freeze(value);
+}
+function requireComplete(cursor3) {
+  if (cursor3.byteOffset < cursor3.size) {
+    throw new RpcError("HISTORY_INCOMPLETE", "The native transcript contains an incomplete or invalid record.");
+  }
+}
+
+// packages/plugin/src/acp/adapters/claude/transcript-loader.ts
+var projects = () => join10(homedir5(), ".claude", "projects");
+var validId = /^[a-zA-Z0-9_-]{1,240}$/;
+var missing = (e) => e?.code === "ENOENT";
+async function* files(dir, pattern2) {
+  let root2;
+  try {
+    root2 = await fs2.realpath(dir);
+  } catch (e) {
+    if (missing(e)) return;
+    throw e;
+  }
+  for await (const relative6 of fs2.glob(pattern2, { cwd: root2 })) {
+    const path = join10(root2, relative6);
+    try {
+      if (await fs2.realpath(path) !== path) continue;
+      const stat12 = await fs2.lstat(path);
+      if (stat12.isFile()) yield { path, stat: stat12, parentNativeId: relative6.split(sep2).length === 4 ? basename6(dirname6(dirname6(path))) : void 0 };
+    } catch (e) {
+      if (!missing(e)) throw e;
+    }
+  }
+}
+async function locateClaudeTranscript(id6, dir = projects(), expectedCwd) {
+  if (!validId.test(id6)) throw new RpcError("INVALID_MESSAGE", "Invalid Claude session identity.");
+  const name2 = id6 + ".jsonl";
+  let found;
+  for await (const file2 of files(dir, id6.startsWith("agent-") ? ["*/" + name2, "*/*/subagents/" + name2] : "*/" + name2)) {
+    if (found) throw new RpcError("HISTORY_UNAVAILABLE", "Claude session identity is ambiguous.");
+    found = file2;
+  }
+  if (found && expectedCwd && await workspaceOf(found) !== expectedCwd) {
+    throw new RpcError("ACP_WORKSPACE_UNAVAILABLE", "Claude session workspace changed.");
+  }
+  return found;
+}
+function blocks(r) {
+  const content = r.message?.content;
+  return typeof content === "string" ? [{ type: "text", text: content }] : Array.isArray(content) ? content.map(record2) : [];
+}
+function human(r) {
+  if (r.type !== "user" || r.isMeta) return "";
+  return blocks(r).flatMap((b) => b.type === "text" && typeof b.text === "string" && !/^\s*<(?:local-command-|command-)/.test(b.text) ? [b.text] : []).join("\n").trim();
+}
+function commandTitle(r) {
+  if (r.type !== "user" || r.isMeta) return "";
+  for (const b of blocks(r)) {
+    if (b.type !== "text" || typeof b.text !== "string" || !/^\s*<(?:command-message|command-name)(?:\s|>)/.test(b.text)) continue;
+    const cmd = /<command-name>\s*([^<]+?)\s*<\/command-name>/.exec(b.text)?.[1]?.trim();
+    if (!cmd || /^\/(?:resume|clear|exit|quit|login|logout|status)\b/i.test(cmd)) continue;
+    const args = /<command-args>\s*([^<]*?)\s*<\/command-args>/.exec(b.text)?.[1]?.trim();
+    return [cmd, args].filter(Boolean).join(" ").trim();
+  }
+  return "";
+}
+function timestamp(r, fallback) {
+  const ms = Date.parse(r.timestamp ?? "");
+  return Number.isFinite(ms) ? ms : fallback;
+}
+var summaries = /* @__PURE__ */ new Map();
+async function summarize(path, stat12) {
+  const prior = summaries.get(path);
+  if (prior && prior.stat.ino === stat12.ino && prior.stat.mtimeMs === stat12.mtimeMs && prior.stat.size === stat12.size) return prior.info;
+  const info = { cwd: "", title: "", firstText: "", commandText: "", createdAt: stat12.birthtimeMs || stat12.mtimeMs };
+  const handle = await fs2.open(path, constants6.O_RDONLY | (constants6.O_NOFOLLOW ?? 0));
+  try {
+    const opened = await handle.stat();
+    if (opened.ino !== stat12.ino || opened.dev !== stat12.dev || !opened.isFile()) throw new RpcError("HISTORY_INCOMPLETE", "Claude transcript changed.");
+    if (stat12.size) {
+      const lines = createInterface({ input: handle.createReadStream({ autoClose: false, end: stat12.size - 1 }), crlfDelay: Infinity });
+      let first2 = true;
+      for await (const line of lines) {
+        let r;
+        try {
+          r = JSON.parse(line);
+        } catch {
+          continue;
+        }
+        if (!r || typeof r.type !== "string") continue;
+        if (first2 && Number.isFinite(Date.parse(r.timestamp ?? ""))) {
+          info.createdAt = timestamp(r, info.createdAt);
+          first2 = false;
+        }
+        if (!info.cwd) {
+          const cwd2 = [r.cwd, r.attachment?.snapshot?.workingDirectory].find((path2) => typeof path2 === "string" && isAbsolute6(path2) && !path2.includes("\0"));
+          if (cwd2) info.cwd = cwd2;
+        }
+        if (r.type === "ai-title" && typeof r.aiTitle === "string" && r.aiTitle.trim()) info.title = r.aiTitle.trim();
+        if (!info.firstText) info.firstText = human(r).replace(/\s+/gu, " ").slice(0, 160);
+        if (!info.commandText) info.commandText = commandTitle(r).replace(/\s+/gu, " ").slice(0, 160);
+      }
+    }
+  } finally {
+    await handle.close();
+  }
+  if (info.cwd) {
+    try {
+      info.cwd = (await fs2.stat(info.cwd)).isDirectory() ? await fs2.realpath(info.cwd) : "";
+    } catch (e) {
+      if (!missing(e)) info.cwd = "";
+    }
+  }
+  summaries.delete(path);
+  summaries.set(path, { stat: stat12, info });
+  if (summaries.size > 4096) summaries.delete(summaries.keys().next().value);
+  return info;
+}
+async function workspaceOf(file2) {
+  const prior = summaries.get(file2.path);
+  const info = prior?.info.cwd && prior.stat.ino === file2.stat.ino && prior.stat.size < file2.stat.size ? prior.info : await summarize(file2.path, file2.stat);
+  if (info.cwd || !file2.parentNativeId) return info.cwd;
+  const parent = join10(dirname6(dirname6(dirname6(file2.path))), file2.parentNativeId + ".jsonl");
+  try {
+    if (await fs2.realpath(parent) !== parent) return "";
+    const stat12 = await fs2.lstat(parent);
+    return stat12.isFile() ? (await summarize(parent, stat12)).cwd : "";
+  } catch (e) {
+    if (missing(e)) return "";
+    throw e;
+  }
+}
+async function lineage(path) {
+  const meta3 = path.slice(0, -6) + ".meta.json";
+  try {
+    if (await fs2.realpath(meta3) !== meta3) return {};
+    const stat12 = await fs2.lstat(meta3);
+    if (!stat12.isFile() || stat12.size > 64 * 1024) return {};
+    const data2 = record2(JSON.parse((await readRange(meta3, stat12, 0)).toString()));
+    const label = [data2.name, data2.agentType].find((v) => typeof v === "string" && !!v.trim());
+    return { agentRole: label?.trim(), description: typeof data2.description === "string" ? data2.description : void 0 };
+  } catch (e) {
+    if (missing(e) || e instanceof SyntaxError) return {};
+    throw e;
+  }
+}
+async function discoverClaudeSessions(filterPath = "", limit = Infinity, projectsDir = projects()) {
+  const items = [];
+  for await (const file2 of files(projectsDir, ["*/*.jsonl", "*/*/subagents/agent-*.jsonl"])) {
+    const { path, stat: stat12, parentNativeId } = file2;
+    const id6 = basename6(path, ".jsonl");
+    if (!validId.test(id6)) continue;
+    const info = await summarize(path, stat12);
+    const cwd2 = info.cwd || await workspaceOf(file2);
+    if (!cwd2 || filterPath && filterPath !== cwd2) continue;
+    const meta3 = parentNativeId ? await lineage(path) : {};
+    items.push({
+      conversationId: id6,
+      cwd: cwd2,
+      title: info.title || info.firstText || info.commandText || meta3.agentRole || meta3.description || "Claude",
+      createdAt: info.createdAt,
+      updatedAt: stat12.mtimeMs,
+      ...parentNativeId && { parentNativeId },
+      ...meta3.agentRole && { agentRole: meta3.agentRole }
+    });
+  }
+  return items.sort((a, b) => b.updatedAt - a.updatedAt || a.conversationId.localeCompare(b.conversationId)).slice(0, limit);
+}
+async function discoverClaudeWorkspaces(projectsDir = projects()) {
+  const workspaces = /* @__PURE__ */ new Map();
+  for await (const { path, stat: stat12 } of files(projectsDir, "*/*.jsonl")) {
+    const { cwd: cwd2 } = await summarize(path, stat12);
+    if (!cwd2) continue;
+    const workspace2 = workspaces.get(cwd2) ?? { path: cwd2, title: basename6(cwd2) || cwd2, sessionCount: 0, updatedAt: 0 };
+    workspace2.sessionCount++;
+    workspace2.updatedAt = Math.max(workspace2.updatedAt, stat12.mtimeMs);
+    workspaces.set(cwd2, workspace2);
+  }
+  return [...workspaces.values()].sort((a, b) => b.updatedAt - a.updatedAt).map(({ updatedAt, ...workspace2 }) => workspace2);
+}
+var cache = /* @__PURE__ */ new Map();
+var pending = /* @__PURE__ */ new Map();
+function projectTurn(sessionId, p) {
+  const events = p.events, turn = p.turn;
+  let step = 0;
+  const push2 = (type, data2, time3, surface = false) => {
+    const event = { seq: events.length + 1, type, time: time3, data: data2, ...surface ? { surfaceOp: "append" } : {} };
+    freezeEvent(event);
+    events.push({ type: "event", event });
+  };
+  const results = /* @__PURE__ */ new Map();
+  for (const { r, time: time3 } of p.tail) if (r.type === "user") for (const block of blocks(r)) {
+    if (block.type === "tool_result" && typeof block.tool_use_id === "string") results.set(block.tool_use_id, { block, time: time3 });
+  }
+  push2("turn/start", { turn }, p.tail[0].time);
+  for (const { r, time: time3 } of p.tail) {
+    const text = human(r);
+    if (text) push2("user/message", { id: sessionId + ":user:" + turn, role: "user", source: { kind: "user" }, content: [{ type: "text", text }] }, time3, true);
+    if (r.type !== "assistant") continue;
+    for (const b of blocks(r)) {
+      const tool = b.type === "tool_use" && typeof b.id === "string" && typeof b.name === "string";
+      const value = b.type === "thinking" ? b.thinking : b.type === "text" ? b.text : void 0;
+      if (!tool && !(typeof value === "string" && value.trim())) continue;
+      step++;
+      const args = tool ? JSON.stringify(b.input ?? {}) : void 0;
+      const part = tool ? { type: "tool-call", id: b.id, name: b.name, arguments: args } : { type: b.type === "thinking" ? "reasoning" : "text", text: value };
+      const id6 = sessionId + ":" + turn + ":" + step;
+      push2("step/start", { turn, step }, time3);
+      push2("assistant/message", { turn, step, message: {
+        id: id6,
+        role: "assistant",
+        content: [part],
+        source: { kind: "model", provider: "claude", model: r.message?.model || "native" }
+      }, stream: [] }, time3, true);
+      const result = tool ? results.get(String(b.id)) : void 0;
+      if (tool) push2("tool/call", { turn, step, callId: b.id, name: b.name, arguments: args }, time3);
+      if (result) {
+        const output2 = result.block.content;
+        const content = typeof output2 === "string" ? [{ type: "text", text: output2 }] : Array.isArray(output2) ? output2.map(record2).filter((v) => v.type === "text" && typeof v.text === "string").map((v) => ({ type: "text", text: v.text })) : [];
+        push2("tool/result", { turn, step, message: {
+          id: id6 + ":result",
+          role: "tool",
+          toolCallId: b.id,
+          source: { kind: "tool", callId: b.id },
+          content,
+          ...result.block.is_error === true && { isError: true }
+        } }, result.time, true);
+      }
+      push2("step/end", { turn, step }, result?.time ?? time3);
+    }
+  }
+  push2("turn/end", { turn, reason: { kind: "completed" } }, p.tail.at(-1).time);
+}
+async function loadClaudeTranscriptEvents(conversationId, sessionId, projectsDir = projects(), expectedCwd) {
+  const key = JSON.stringify([projectsDir, conversationId, sessionId]);
+  const read = async () => {
+    const file2 = await locateClaudeTranscript(conversationId, projectsDir, expectedCwd);
+    if (!file2) throw new RpcError("HISTORY_UNAVAILABLE", "The Claude transcript is unavailable.");
+    let p = cache.get(key);
+    if (!p || !sameFile(p.cursor, file2.stat)) {
+      const delta = await readDelta(file2.path, file2.stat, p?.cursor);
+      requireComplete(delta.cursor);
+      if (!p || !delta.append) p = { events: [], checkpoint: 0, tail: [], turn: 0 };
+      const resumeAt = p.checkpoint;
+      const previous = p.events;
+      p = { ...p, events: previous.slice(0, p.checkpoint), tail: p.tail.slice() };
+      for (const r of delta.records) {
+        if (r.isMeta || r.type !== "user" && r.type !== "assistant") continue;
+        const time3 = timestamp(r, file2.stat.mtimeMs);
+        const prompt = human(r);
+        const results = r.type === "user" ? blocks(r).filter((block) => block.type === "tool_result") : [];
+        if (results.length && p.tail.length) {
+          p.tail.push({ r: { type: "user", message: { content: results } }, time: time3 });
+        }
+        if (r.type === "user" && !prompt) continue;
+        if (prompt && p.tail.length) {
+          projectTurn(sessionId, p);
+          p.checkpoint = p.events.length;
+          p.tail = [];
+        }
+        if (!p.tail.length) p.turn++;
+        p.tail.push({ r, time: time3 });
+      }
+      if (p.tail.length) projectTurn(sessionId, p);
+      for (let i = resumeAt; i < previous.length && i < p.events.length; i++) {
+        if (previous[i] === p.events[i]) continue;
+        if (!isDeepStrictEqual(previous[i], p.events[i])) break;
+        p.events[i] = previous[i];
+      }
+      p.cursor = delta.cursor;
+    }
+    cache.delete(key);
+    cache.set(key, p);
+    if (cache.size > 96) cache.delete(cache.keys().next().value);
+    return p.events.map((row) => ({ ...row }));
+  };
+  const prior = pending.get(key);
+  const work = prior ? prior.then(read, read) : read();
+  pending.set(key, work);
+  try {
+    return await work;
+  } finally {
+    if (pending.get(key) === work) pending.delete(key);
+  }
+}
+
+// packages/plugin/src/acp/adapters/claude-cli-process.ts
+var efforts = ["low", "medium", "high", "xhigh", "max"];
+var models = ["sonnet", "claude-sonnet-4-6", "opus", "claude-opus-4-6", "haiku", "claude-haiku-4-5"];
+var catalog = [{ id: "claude", name: "Claude", models: models.map((id6) => ({
+  id: id6,
+  name: id6,
+  reasoning: { efforts: efforts.map((value) => ({ id: value, name: value })) }
+})) }];
+function executable(binary) {
+  const paths = isAbsolute7(binary) || /[/\\]/.test(binary) ? [resolve6(binary)] : (process.env.PATH ?? "").split(delimiter3).filter(Boolean).flatMap((dir) => process.platform === "win32" && !/\.(cmd|exe)$/i.test(binary) ? [join11(dir, binary + ".exe"), join11(dir, binary + ".cmd")] : [join11(dir, binary)]);
+  const path = paths.find((candidate) => defaultCheckExecutable(candidate));
+  if (path) return path;
+  throw new CursorAcpError("CLAUDE_BINARY_UNAVAILABLE", "The Claude CLI executable is unavailable.");
+}
+async function invocation(binary) {
+  const path = executable(binary);
+  if (process.platform !== "win32" || !path.toLowerCase().endsWith(".cmd")) return { path, prefix: [] };
+  const dir = join11(dirname7(path), "node_modules", "@anthropic-ai", "claude-code");
+  const manifest = JSON.parse(await fs3.readFile(join11(dir, "package.json"), "utf8"));
+  const bin = typeof manifest.bin === "string" ? manifest.bin : manifest.bin?.claude;
+  if (typeof bin !== "string") throw new CursorAcpError("CLAUDE_BINARY_UNAVAILABLE", "The Claude npm shim has no package executable.");
+  const target3 = resolve6(dir, bin);
+  return /\.exe$/i.test(target3) ? { path: target3, prefix: [] } : { path: process.execPath, prefix: [target3] };
+}
+var ClaudeCliAcpClient = class {
+  constructor(binary = "claude", options = {}) {
+    this.binary = binary;
+    this.options = options;
+  }
+  sessions = /* @__PURE__ */ new Map();
+  listeners = /* @__PURE__ */ new Set();
+  closed = false;
+  command;
+  async start() {
+    if (this.closed) throw new CursorAcpError("ACP_CLOSED", "The Claude backend is closed.");
+    this.command ??= this.options.spawn ? { path: this.binary, prefix: [] } : await invocation(this.binary);
+  }
+  isReady() {
+    return !!this.command && !this.closed;
+  }
+  onInbound(handler) {
+    this.listeners.add(handler);
+    return () => {
+      this.listeners.delete(handler);
+    };
+  }
+  onUnavailable() {
+    return () => {
+    };
+  }
+  // A worker exit belongs to one session.
+  async respond() {
+    throw new CursorAcpError("METHOD_NOT_SUPPORTED", "Claude CLI does not expose ACP approval replies.");
+  }
+  async respondError() {
+    return this.respond();
+  }
+  async history(id6, cwd2) {
+    const session2 = this.sessions.get(id6);
+    if (session2?.fresh && session2.cwd === cwd2 && !await locateClaudeTranscript(id6, this.options.projectsDir, cwd2)) return [];
+    return loadClaudeTranscriptEvents(id6, "claude:" + id6, this.options.projectsDir, cwd2);
+  }
+  async call(method, params, timeoutMs = 10 * 6e4) {
+    if (!this.isReady()) await this.start();
+    const p = record2(params), id6 = String(p.sessionId ?? "");
+    if (method === "session/list") {
+      const rows = await discoverClaudeSessions(typeof p.cwd === "string" ? p.cwd : "", Infinity, this.options.projectsDir);
+      return { sessions: rows.map((row) => ({ ...row, sessionId: row.conversationId, updatedAt: new Date(row.updatedAt).toISOString() })) };
+    }
+    if (method === "session/new") {
+      if (typeof p.cwd !== "string" || !isAbsolute7(p.cwd)) throw new CursorAcpError("ACP_WORKSPACE_UNAVAILABLE", "Claude requires an absolute workspace.");
+      const uuid3 = randomUUID14();
+      this.sessions.set(uuid3, { cwd: p.cwd, fresh: true });
+      return { sessionId: uuid3 };
+    }
+    const session2 = this.sessions.get(id6);
+    if (method === "session/load") {
+      if (typeof p.cwd !== "string" || !isAbsolute7(p.cwd) || session2 && session2.cwd !== p.cwd) throw new CursorAcpError("ACP_WORKSPACE_UNAVAILABLE", "Claude workspace mismatch.");
+      if (!session2) {
+        if (!await locateClaudeTranscript(id6, this.options.projectsDir, p.cwd)) throw new CursorAcpError("HISTORY_UNAVAILABLE", "Claude session is unavailable.");
+        this.sessions.set(id6, { cwd: p.cwd, fresh: false });
+      }
+      return { sessionId: id6 };
+    }
+    if (["dsh/models", "dsh/sessionModels", "session/models"].includes(method)) {
+      return { current: session2?.selection ?? { provider: "claude", model: "host-settings" }, routable: true, groups: catalog, failures: [] };
+    }
+    if (!session2) throw new CursorAcpError("ACP_SESSION_NOT_LOADED", "Load the Claude session first.");
+    if (method === "session/cancel") {
+      session2.active?.abort();
+      await this.stop(session2);
+      return { cancelled: true };
+    }
+    if (session2.active) throw new CursorAcpError("PROMPT_IN_PROGRESS", "A Claude prompt is active.");
+    if (method === "dsh/selectModel" || method === "session/selectModel") {
+      if (typeof p.model !== "string" || !models.includes(p.model) || p.reasoningEffort !== void 0 && !efforts.includes(String(p.reasoningEffort))) {
+        throw new CursorAcpError("INVALID_MESSAGE", "Unsupported Claude model or effort.");
+      }
+      session2.selection = { provider: "claude", model: p.model, ...p.reasoningEffort ? { reasoningEffort: String(p.reasoningEffort) } : {} };
+      await this.stop(session2);
+      return { selected: session2.selection };
+    }
+    if (method !== "session/prompt") throw new CursorAcpError("METHOD_NOT_SUPPORTED", "Unsupported Claude CLI method.");
+    if (!Array.isArray(p.prompt) || !p.prompt.length || !p.prompt.every((v) => v?.type === "text" && typeof v.text === "string")) throw new CursorAcpError("INVALID_MESSAGE", "Claude requires a text prompt.");
+    const active2 = new AbortController();
+    session2.active = active2;
+    let timer2;
+    try {
+      let file2 = await locateClaudeTranscript(id6, this.options.projectsDir, session2.cwd);
+      active2.signal.throwIfAborted();
+      if (file2) session2.fresh = false;
+      if (!file2 && !session2.fresh) throw new CursorAcpError("HISTORY_UNAVAILABLE", "The Claude transcript is unavailable.");
+      let worker = session2.worker;
+      if (worker && (worker.stopping || (file2?.stat.mtimeMs ?? 0) !== worker.mtimeMs)) {
+        await this.stop(session2);
+        worker = void 0;
+      }
+      active2.signal.throwIfAborted();
+      if (!worker) {
+        if ([...this.sessions.values()].filter((s) => s.worker).length >= 30) throw new CursorAcpError("ACP_PROCESS_LIMIT", "Too many Claude workers are active.");
+        worker = this.launch(id6, session2, !!file2);
+      }
+      clearTimeout(worker.idle);
+      const result = new Promise((resolve11, reject) => {
+        worker.turn = { resolve: resolve11, reject, streamed: /* @__PURE__ */ new Map(), tools: /* @__PURE__ */ new Set(), partialTools: /* @__PURE__ */ new Map() };
+        timer2 = setTimeout(() => {
+          reject(new CursorAcpError("ACP_TIMEOUT", "Claude prompt timed out."));
+          void this.stop(session2);
+        }, timeoutMs);
+        worker.child.stdin.write(JSON.stringify({ type: "user", session_id: id6, parent_tool_use_id: null, message: { role: "user", content: p.prompt } }) + "\n");
+      });
+      const completed = await result;
+      if (!active2.signal.aborted && session2.worker === worker) {
+        file2 = await locateClaudeTranscript(id6, this.options.projectsDir);
+        worker.mtimeMs = file2?.stat.mtimeMs ?? 0;
+        if (file2) session2.fresh = false;
+        worker.idle = setTimeout(() => {
+          if (!session2.active && session2.worker === worker) void this.stop(session2);
+        }, this.options.idleMs ?? 9e4);
+        worker.idle.unref();
+      }
+      return completed;
+    } catch (error62) {
+      if (active2.signal.aborted) return { stopReason: "cancelled" };
+      await this.stop(session2);
+      throw error62;
+    } finally {
+      clearTimeout(timer2);
+      session2.active = void 0;
+    }
+  }
+  launch(id6, session2, resume) {
+    const selection = session2.selection;
+    const args = [
+      ...this.command.prefix,
+      ...this.options.args ?? [],
+      "--print",
+      "--input-format",
+      "stream-json",
+      "--output-format",
+      "stream-json",
+      "--verbose",
+      "--include-partial-messages",
+      resume ? "--resume" : "--session-id",
+      id6,
+      ...selection ? ["--model", selection.model] : [],
+      ...selection?.reasoningEffort ? ["--effort", selection.reasoningEffort] : [],
+      "--permission-mode",
+      "acceptEdits"
+    ];
+    const child = this.options.spawn ? this.options.spawn(this.command.path, args, session2.cwd) : spawn5(this.command.path, args, { cwd: session2.cwd, stdio: "pipe", windowsHide: true });
+    let finish;
+    const worker = { child, done: new Promise((resolve11) => {
+      finish = resolve11;
+    }), mtimeMs: 0 };
+    session2.worker = worker;
+    const fail6 = () => {
+      worker.turn?.reject(new CursorAcpError("CLAUDE_WORKER_FAILED", "Claude stopped before completing the turn."));
+      worker.turn = void 0;
+    };
+    child.stderr.resume();
+    child.on("error", fail6);
+    child.stdin.on("error", () => {
+      fail6();
+      child.kill();
+    });
+    child.once("close", () => {
+      fail6();
+      clearTimeout(worker.idle);
+      if (session2.worker === worker) session2.worker = void 0;
+      finish();
+    });
+    const decoder = new StringDecoder("utf8");
+    let buffer3 = "";
+    child.stdout.on("data", (chunk) => {
+      buffer3 += decoder.write(chunk);
+      let end;
+      try {
+        while ((end = buffer3.indexOf("\n")) >= 0) {
+          if (end > 8 * 1024 * 1024) throw new Error("Claude stream frame is too large.");
+          const line = buffer3.slice(0, end);
+          buffer3 = buffer3.slice(end + 1);
+          if (line.trim() && worker.turn) this.frame(id6, worker, JSON.parse(line));
+        }
+        if (buffer3.length > 8 * 1024 * 1024) throw Error();
+      } catch {
+        fail6();
+        child.kill();
+      }
+    });
+    return worker;
+  }
+  frame(id6, worker, frame) {
+    const t = worker.turn;
+    if (frame.session_id && frame.session_id !== id6) throw new CursorAcpError("SESSION_MISMATCH", "Claude returned a different session.");
+    const emit2 = (update) => {
+      for (const listener of this.listeners) listener({ kind: "notification", method: "session/update", params: { sessionId: id6, update } });
+    };
+    const chunk = (kind, text) => {
+      if (typeof text === "string" && text) emit2({ sessionUpdate: kind === "thinking" ? "agent_thought_chunk" : "agent_message_chunk", content: { type: "text", text } });
+    };
+    const tool = (toolId, title, input4) => {
+      if (typeof toolId !== "string" || t.tools.has(toolId)) return;
+      t.tools.add(toolId);
+      emit2({ sessionUpdate: "tool_call", toolCallId: toolId, title, rawInput: input4, status: "in_progress" });
+    };
+    if (frame.type === "stream_event") {
+      const e = record2(frame.event), b = record2(e.content_block), d = record2(e.delta), index = Number(e.index);
+      if (e.type === "message_start") t.streamed.clear();
+      if (e.type === "content_block_start" && b.type === "tool_use") t.partialTools.set(index, { id: String(b.id), name: String(b.name), json: "" });
+      if (e.type === "content_block_delta") {
+        const partial2 = t.partialTools.get(index);
+        if (partial2 && typeof d.partial_json === "string") partial2.json += d.partial_json;
+        const kind = d.type === "thinking_delta" ? "thinking" : "text";
+        const text = d[kind];
+        if (typeof text === "string") {
+          t.streamed.set(kind, (t.streamed.get(kind) ?? "") + text);
+          chunk(kind, text);
+        }
+      }
+      if (e.type === "content_block_stop") {
+        const partial2 = t.partialTools.get(index);
+        if (partial2) {
+          tool(partial2.id, partial2.name, JSON.parse(partial2.json || "{}"));
+          t.partialTools.delete(index);
+        }
+      }
+    } else if (frame.type === "assistant" || frame.type === "user") {
+      const content = record2(frame.message).content;
+      for (const b of Array.isArray(content) ? content.map(record2) : []) {
+        if (b.type === "tool_use") tool(b.id, b.name, b.input);
+        if (b.type === "tool_result") emit2({ sessionUpdate: "tool_call_update", toolCallId: b.tool_use_id, status: b.is_error ? "failed" : "completed", rawOutput: b.content });
+        if (frame.type === "assistant" && (b.type === "text" || b.type === "thinking")) {
+          const full = b[b.type], streamed = t.streamed.get(b.type) ?? "";
+          if (typeof full === "string" && streamed.startsWith(full)) t.streamed.set(b.type, streamed.slice(full.length));
+          else if (typeof full === "string") {
+            chunk(b.type, full.startsWith(streamed) ? full.slice(streamed.length) : full);
+            t.streamed.delete(b.type);
+          }
+        }
+      }
+    } else if (frame.type === "result") {
+      worker.turn = void 0;
+      if (frame.is_error || frame.subtype !== "success") t.reject(new CursorAcpError("CLAUDE_TURN_FAILED", "Claude could not complete the turn."));
+      else t.resolve({ stopReason: "end_turn" });
+    }
+  }
+  async stop(session2) {
+    const worker = session2.worker;
+    if (!worker) return;
+    if (worker.stopping) return worker.done;
+    worker.stopping = true;
+    clearTimeout(worker.idle);
+    worker.turn?.resolve({ stopReason: "cancelled" });
+    worker.turn = void 0;
+    worker.child.kill();
+    const force = setTimeout(() => worker.child.kill("SIGKILL"), 1e3);
+    try {
+      await worker.done;
+    } finally {
+      clearTimeout(force);
+    }
+  }
+  async close() {
+    this.closed = true;
+    for (const session2 of this.sessions.values()) session2.active?.abort();
+    await Promise.all([...this.sessions.values()].map((session2) => this.stop(session2)));
+    this.sessions.clear();
+    this.listeners.clear();
+  }
+};
 
 // packages/plugin/src/acp/adapters/claude-process.ts
 import { Buffer as Buffer5 } from "node:buffer";
@@ -94755,7 +95754,7 @@ function claudeHistoryEvents(messages, sessionId, provider = "claude") {
   let turn = 0;
   let step = 1;
   let afterTools = false;
-  let pending;
+  let pending2;
   const push2 = (type, data2, surface = false) => events.push({ type: "event", event: {
     type,
     seq: events.length,
@@ -94765,11 +95764,11 @@ function claudeHistoryEvents(messages, sessionId, provider = "claude") {
   } });
   const id6 = () => `${provider}-history:${sessionId}:${events.length}`;
   const flushMessage = () => {
-    if (!pending) return;
-    const message = { id: id6(), role: pending.role, content: pending.content };
-    if (pending.role === "user") push2("user/message", { ...message, source: { kind: "user" } }, true);
+    if (!pending2) return;
+    const message = { id: id6(), role: pending2.role, content: pending2.content };
+    if (pending2.role === "user") push2("user/message", { ...message, source: { kind: "user" } }, true);
     else push2("assistant/message", { turn, step, message: { ...message, source: { kind: "model", provider, model: "" } }, stream: [] }, true);
-    pending = void 0;
+    pending2 = void 0;
   };
   const result = (tool) => {
     if (tool.emitted || !tool.terminal) return;
@@ -94803,7 +95802,7 @@ function claudeHistoryEvents(messages, sessionId, provider = "claude") {
     if (kind === "user_message_chunk" || kind === "agent_message_chunk" || kind === "agent_thought_chunk") {
       if (update.content?.type !== "text" || typeof update.content.text !== "string") continue;
       const role2 = kind === "user_message_chunk" ? "user" : "assistant";
-      if (role2 === "user" && pending?.role !== "user") {
+      if (role2 === "user" && pending2?.role !== "user") {
         endTurn();
         turn++;
         step = 1;
@@ -94814,7 +95813,7 @@ function claudeHistoryEvents(messages, sessionId, provider = "claude") {
         push2("turn/start", { turn });
         push2("step/start", { turn, step });
       }
-      if (pending && pending.role !== role2) flushMessage();
+      if (pending2 && pending2.role !== role2) flushMessage();
       flushTools();
       if (role2 === "assistant" && afterTools) {
         push2("step/end", { turn, step });
@@ -94822,11 +95821,11 @@ function claudeHistoryEvents(messages, sessionId, provider = "claude") {
         push2("step/start", { turn, step });
         afterTools = false;
       }
-      pending ??= { role: role2, content: [] };
+      pending2 ??= { role: role2, content: [] };
       const type = kind === "agent_thought_chunk" ? "reasoning" : "text";
-      const previous = pending.content.at(-1);
+      const previous = pending2.content.at(-1);
       if (previous?.type === type) previous.text += update.content.text;
-      else pending.content.push({ type, text: update.content.text });
+      else pending2.content.push({ type, text: update.content.text });
     } else if ((kind === "tool_call" || kind === "tool_call_update") && typeof update.toolCallId === "string") {
       flushMessage();
       afterTools = true;
@@ -94906,8 +95905,8 @@ var ClaudeAcpClient = class extends CursorAcpClient {
     const id6 = params?.sessionId;
     if (method === "session/load" && typeof id6 === "string") {
       if (this.live.has(id6)) return this.live.get(id6);
-      const pending = this.loads.get(id6);
-      if (pending) return pending;
+      const pending2 = this.loads.get(id6);
+      if (pending2) return pending2;
       this.checkSessionLimit();
       const load = Promise.resolve().then(() => super.call(method, params, timeoutMs)).then((result) => {
         this.assertLoaded(result, id6);
@@ -95010,25 +96009,25 @@ var PiAcpClient = class extends IsolatedAcpClient {
 };
 
 // packages/plugin/src/acp/adapters/antigravity/models.ts
-import { execFile } from "node:child_process";
-import { promisify as promisify2 } from "node:util";
-var exec = promisify2(execFile);
+import { execFile as execFile2 } from "node:child_process";
+import { promisify as promisify3 } from "node:util";
+var exec = promisify3(execFile2);
 function cachedAgyModels(load) {
-  let catalog;
-  let pending;
+  let catalog2;
+  let pending2;
   return () => {
-    if (catalog) return Promise.resolve(catalog);
-    pending ??= load().then((value) => {
-      catalog = value;
+    if (catalog2) return Promise.resolve(catalog2);
+    pending2 ??= load().then((value) => {
+      catalog2 = value;
       return value;
     }).finally(() => {
-      pending = void 0;
+      pending2 = void 0;
     });
-    return pending;
+    return pending2;
   };
 }
 function parseAgyModels(output2) {
-  const models = /* @__PURE__ */ new Map();
+  const models2 = /* @__PURE__ */ new Map();
   const variants = /* @__PURE__ */ new Map();
   for (const line of output2.split(/\r?\n/)) {
     const match = line.match(/^([A-Za-z0-9_.-]{1,128})\t([^\t]{1,256})$/);
@@ -95037,16 +96036,16 @@ function parseAgyModels(output2) {
     const suffix = wireId.match(/-(low|medium|high|xhigh|max|thinking)$/)?.[1];
     const effort = suffix ?? (/\(Thinking\)$/i.test(match[2]) ? "thinking" : void 0);
     const id6 = suffix ? wireId.slice(0, -(suffix.length + 1)) : wireId;
-    const model = models.get(id6) ?? { id: id6, name: match[2].replace(/\s+\((Low|Medium|High|Xhigh|Max|Thinking)\)$/i, "") };
+    const model = models2.get(id6) ?? { id: id6, name: match[2].replace(/\s+\((Low|Medium|High|Xhigh|Max|Thinking)\)$/i, "") };
     if (effort) {
       model.reasoning ??= { efforts: [], defaultEffort: effort };
       if (!model.reasoning.efforts.some((item) => item.id === effort)) model.reasoning.efforts.push({ id: effort, name: effort[0].toUpperCase() + effort.slice(1) });
     }
-    models.set(id6, model);
+    models2.set(id6, model);
     variants.set(`${id6}/${effort ?? ""}`, wireId);
   }
-  if (!models.size) throw new Error("The installed AGY CLI did not return a model catalog.");
-  return { groups: [{ id: "antigravity", name: "Antigravity", models: [...models.values()] }], variants };
+  if (!models2.size) throw new Error("The installed AGY CLI did not return a model catalog.");
+  return { groups: [{ id: "antigravity", name: "Antigravity", models: [...models2.values()] }], variants };
 }
 async function readAgyModels(binary) {
   try {
@@ -95056,10 +96055,10 @@ async function readAgyModels(binary) {
     throw new Error("The installed AGY model catalog is unavailable. Retry after checking the Host CLI.");
   }
 }
-function agySelectionArgs(catalog, modelId, effort) {
-  const model = catalog.groups[0].models.find((item) => item.id === modelId);
+function agySelectionArgs(catalog2, modelId, effort) {
+  const model = catalog2.groups[0].models.find((item) => item.id === modelId);
   const chosenEffort = effort ?? model?.reasoning?.defaultEffort;
-  const wireId = catalog.variants.get(`${modelId}/${chosenEffort ?? ""}`);
+  const wireId = catalog2.variants.get(`${modelId}/${chosenEffort ?? ""}`);
   if (!model || !wireId) throw new Error("The selected AGY model or reasoning effort is unavailable.");
   return {
     selection: { provider: "antigravity", model: modelId, ...chosenEffort ? { reasoningEffort: chosenEffort } : {} },
@@ -95068,20 +96067,20 @@ function agySelectionArgs(catalog, modelId, effort) {
 }
 
 // packages/plugin/src/acp/adapters/antigravity/image-store.ts
-import { promises as fs, realpathSync as realpathSync2, constants as constants4 } from "node:fs";
+import { promises as fs4, realpathSync as realpathSync2, constants as constants7 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join as join9, basename as basename6 } from "node:path";
-import { createHash as createHash6, randomUUID as randomUUID14 } from "node:crypto";
+import { join as join12, basename as basename7 } from "node:path";
+import { createHash as createHash6, randomUUID as randomUUID15 } from "node:crypto";
 var EXTENSIONS = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif" };
 var IMAGE_NAME = /^[0-9a-f-]{36}\.(png|jpg|webp|gif)$/;
 var TTL = 24 * 60 * 60 * 1e3;
-var AGY_IMAGE_ROOT = join9(realpathSync2(tmpdir()), `dsh-remote-agy-images-${process.getuid?.() ?? "user"}`);
+var AGY_IMAGE_ROOT = join12(realpathSync2(tmpdir()), `dsh-remote-agy-images-${process.getuid?.() ?? "user"}`);
 var stagingChain = Promise.resolve();
 var sessionFolder = (sessionId) => createHash6("sha256").update(sessionId).digest("hex");
 async function privateDirectory(path) {
-  await fs.mkdir(path, { recursive: true, mode: 448 });
-  const info = await fs.lstat(path);
-  if (!info.isDirectory() || info.isSymbolicLink() || await fs.realpath(path) !== path || process.getuid && (info.uid !== process.getuid() || (info.mode & 63) !== 0)) throw new Error("Invalid AGY image cache directory.");
+  await fs4.mkdir(path, { recursive: true, mode: 448 });
+  const info = await fs4.lstat(path);
+  if (!info.isDirectory() || info.isSymbolicLink() || await fs4.realpath(path) !== path || process.getuid && (info.uid !== process.getuid() || (info.mode & 63) !== 0)) throw new Error("Invalid AGY image cache directory.");
 }
 async function prepareAgyImageDirectory(root2 = AGY_IMAGE_ROOT) {
   await privateDirectory(root2);
@@ -95095,34 +96094,34 @@ function stageAgyImages(sessionId, images, root2 = AGY_IMAGE_ROOT) {
 async function stageImages(sessionId, images, root2) {
   await prepareAgyImageDirectory(root2);
   let total = 0;
-  for (const entry of await fs.readdir(root2)) {
+  for (const entry of await fs4.readdir(root2)) {
     if (!/^[0-9a-f]{64}$/.test(entry)) continue;
-    const dir = join9(root2, entry);
-    const info = await fs.lstat(dir);
+    const dir = join12(root2, entry);
+    const info = await fs4.lstat(dir);
     if (!info.isDirectory() || info.isSymbolicLink()) continue;
-    for (const name2 of await fs.readdir(dir)) {
+    for (const name2 of await fs4.readdir(dir)) {
       if (!IMAGE_NAME.test(name2)) continue;
-      const path = join9(dir, name2);
-      const file2 = await fs.lstat(path);
+      const path = join12(dir, name2);
+      const file2 = await fs4.lstat(path);
       if (!file2.isFile() || file2.isSymbolicLink()) continue;
-      if (Date.now() - file2.mtimeMs > TTL) await fs.unlink(path);
+      if (Date.now() - file2.mtimeMs > TTL) await fs4.unlink(path);
       else total += file2.size;
     }
   }
   const parsed = images.map(parseAcpImage);
   if (total + parsed.reduce((sum, image) => sum + imageByteLength(image.data), 0) > 512 * 1024 * 1024) throw new Error("AGY temporary image cache is full.");
-  const directory = join9(root2, sessionFolder(sessionId));
+  const directory = join12(root2, sessionFolder(sessionId));
   await privateDirectory(directory);
   const paths = [];
   try {
     for (const image of parsed) {
-      const path = join9(directory, `${randomUUID14()}.${EXTENSIONS[image.mimeType]}`);
-      await fs.writeFile(path, Buffer.from(image.data, "base64"), { flag: "wx", mode: 384 });
+      const path = join12(directory, `${randomUUID15()}.${EXTENSIONS[image.mimeType]}`);
+      await fs4.writeFile(path, Buffer.from(image.data, "base64"), { flag: "wx", mode: 384 });
       paths.push(path);
     }
     return paths;
   } catch (error62) {
-    await Promise.all(paths.map((path) => fs.unlink(path).catch(() => void 0)));
+    await Promise.all(paths.map((path) => fs4.unlink(path).catch(() => void 0)));
     throw error62;
   }
 }
@@ -95147,14 +96146,14 @@ function agyImageReferences(text) {
   }
 }
 async function readAgyImage(sessionId, path, root2 = AGY_IMAGE_ROOT) {
-  const name2 = basename6(path);
-  if (!IMAGE_NAME.test(name2) || path !== join9(root2, sessionFolder(sessionId), name2)) return void 0;
+  const name2 = basename7(path);
+  if (!IMAGE_NAME.test(name2) || path !== join12(root2, sessionFolder(sessionId), name2)) return void 0;
   try {
     await privateDirectory(root2);
-    await privateDirectory(join9(root2, sessionFolder(sessionId)));
-    const info = await fs.lstat(path);
+    await privateDirectory(join12(root2, sessionFolder(sessionId)));
+    const info = await fs4.lstat(path);
     if (!info.isFile() || info.isSymbolicLink() || info.size > 8 * 1024 * 1024 || Date.now() - info.mtimeMs > TTL) return void 0;
-    const file2 = await fs.open(path, constants4.O_RDONLY | (constants4.O_NOFOLLOW ?? 0));
+    const file2 = await fs4.open(path, constants7.O_RDONLY | (constants7.O_NOFOLLOW ?? 0));
     try {
       const current = await file2.stat();
       if (current.ino !== info.ino || current.dev !== info.dev || current.size !== info.size) return void 0;
@@ -95170,26 +96169,26 @@ async function readAgyImage(sessionId, path, root2 = AGY_IMAGE_ROOT) {
 }
 
 // packages/plugin/src/acp/adapters/antigravity-process.ts
-import { spawn as spawn5 } from "node:child_process";
+import { spawn as spawn6 } from "node:child_process";
 import { Buffer as Buffer6 } from "node:buffer";
-import { existsSync as existsSync3 } from "node:fs";
+import { existsSync as existsSync4 } from "node:fs";
 import { stat as stat5 } from "node:fs/promises";
-import { homedir as homedir5 } from "node:os";
-import { join as join11 } from "node:path";
+import { homedir as homedir7 } from "node:os";
+import { join as join14 } from "node:path";
 
 // packages/plugin/src/acp/adapters/antigravity/transcript-watcher.ts
-import { promises as fs2 } from "node:fs";
-import { join as join10 } from "node:path";
+import { promises as fs5 } from "node:fs";
+import { join as join13 } from "node:path";
 import { EventEmitter as EventEmitter2 } from "node:events";
-import { homedir as homedir4 } from "node:os";
+import { homedir as homedir6 } from "node:os";
 var TranscriptWatcher = class extends EventEmitter2 {
-  constructor(conversationId, baseDir = join10(homedir4(), ".gemini/antigravity-cli/brain")) {
+  constructor(conversationId, baseDir = join13(homedir6(), ".gemini/antigravity-cli/brain")) {
     super();
     this.conversationId = conversationId;
     this.baseDir = baseDir;
-    const brainDir = join10(this.baseDir, conversationId, ".system_generated/logs");
-    this.transcriptPath = join10(brainDir, "transcript.jsonl");
-    this.transcriptFullPath = join10(brainDir, "transcript_full.jsonl");
+    const brainDir = join13(this.baseDir, conversationId, ".system_generated/logs");
+    this.transcriptPath = join13(brainDir, "transcript.jsonl");
+    this.transcriptFullPath = join13(brainDir, "transcript_full.jsonl");
   }
   offset = 0;
   lineRemainder = "";
@@ -95236,12 +96235,12 @@ var TranscriptWatcher = class extends EventEmitter2 {
   async readNewLines() {
     let stat12;
     try {
-      stat12 = await fs2.stat(this.transcriptPath);
+      stat12 = await fs5.stat(this.transcriptPath);
     } catch {
       return;
     }
     if (stat12.size <= this.offset) return;
-    const handle = await fs2.open(this.transcriptPath, "r");
+    const handle = await fs5.open(this.transcriptPath, "r");
     try {
       const bytesToRead = stat12.size - this.offset;
       const buffer3 = Buffer.alloc(bytesToRead);
@@ -95305,7 +96304,7 @@ var TranscriptWatcher = class extends EventEmitter2 {
   }
   async enrichFromFullTranscript(record11) {
     try {
-      const content = await fs2.readFile(this.transcriptFullPath, "utf-8");
+      const content = await fs5.readFile(this.transcriptFullPath, "utf-8");
       const lines = content.split("\n");
       for (const line of lines) {
         const trimmed = line.trim();
@@ -95333,9 +96332,9 @@ var AntigravityAcpError = class extends Error {
     this.name = "AntigravityAcpError";
   }
 };
-function antigravitySpawnEnv(baseEnv = process.env, homeDir = homedir5()) {
+function antigravitySpawnEnv(baseEnv = process.env, homeDir = homedir7()) {
   if (process.platform === "linux" && !baseEnv.SSH_CONNECTION && !baseEnv.SSH_CLIENT && !baseEnv.SSH_TTY) {
-    if (!baseEnv.DISPLAY && !baseEnv.WAYLAND_DISPLAY || Boolean(baseEnv.INVOCATION_ID || baseEnv.JOURNAL_STREAM) || existsSync3(join11(baseEnv.HOME || homeDir, ".gemini/antigravity-cli/antigravity-oauth-token"))) {
+    if (!baseEnv.DISPLAY && !baseEnv.WAYLAND_DISPLAY || Boolean(baseEnv.INVOCATION_ID || baseEnv.JOURNAL_STREAM) || existsSync4(join14(baseEnv.HOME || homeDir, ".gemini/antigravity-cli/antigravity-oauth-token"))) {
       return { ...baseEnv, SSH_CONNECTION: "127.0.0.1 0 127.0.0.1 22" };
     }
   }
@@ -95346,13 +96345,13 @@ function resolveAntigravityBinary(preferred) {
     return preferred.trim();
   }
   const defaultLocal = "/var/lib/dsh/.local/bin/agy";
-  if (existsSync3(defaultLocal)) {
+  if (existsSync4(defaultLocal)) {
     return defaultLocal;
   }
   return "agy";
 }
 var AntigravityAcpClient = class _AntigravityAcpClient {
-  constructor(binary = "agy", logger2, spawnAcp = (bin, args, cwd2) => spawn5(bin, args, {
+  constructor(binary = "agy", logger2, spawnAcp = (bin, args, cwd2) => spawn6(bin, args, {
     cwd: cwd2,
     stdio: ["pipe", "pipe", "pipe"],
     windowsHide: true,
@@ -95415,9 +96414,9 @@ var AntigravityAcpClient = class _AntigravityAcpClient {
   }
   async readTranscriptMtimeMs(conversationId = this.activeConversationId) {
     if (!conversationId) return 0;
-    const brain = this.brainDir ?? join11(homedir5(), ".gemini/antigravity-cli/brain");
+    const brain = this.brainDir ?? join14(homedir7(), ".gemini/antigravity-cli/brain");
     try {
-      return (await stat5(join11(brain, conversationId, ".system_generated/logs/transcript.jsonl"))).mtimeMs;
+      return (await stat5(join14(brain, conversationId, ".system_generated/logs/transcript.jsonl"))).mtimeMs;
     } catch (error62) {
       if (error62.code === "ENOENT") return 0;
       throw error62;
@@ -95517,10 +96516,10 @@ var AntigravityAcpClient = class _AntigravityAcpClient {
         return { sessionId: this.activeConversationId };
       }
       const cached2 = this.spare;
-      const pending = cached2 !== void 0 && this.spareCwd === cwd2 ? cached2 : this.prepareSession(void 0, cwd2);
+      const pending2 = cached2 !== void 0 && this.spareCwd === cwd2 ? cached2 : this.prepareSession(void 0, cwd2);
       if (cached2 !== void 0 && this.spareCwd !== cwd2) void cached2.then((worker2) => worker2.close()).catch(() => void 0);
       this.spare = void 0;
-      const worker = await pending;
+      const worker = await pending2;
       const sessionId2 = worker.activeConversationId;
       if (sessionId2 === this.activeConversationId || this.sessions.has(sessionId2)) {
         await worker.close();
@@ -95534,11 +96533,11 @@ var AntigravityAcpClient = class _AntigravityAcpClient {
     }
     if (method === "dsh/sessionModels") {
       const sessionId2 = String(params.sessionId);
-      const catalog = await this.readModels();
+      const catalog2 = await this.readModels();
       return {
         current: this.selections.get(sessionId2) ?? { provider: "antigravity", model: "host-settings" },
         routable: true,
-        groups: catalog.groups,
+        groups: catalog2.groups,
         failures: []
       };
     }
@@ -95571,6 +96570,13 @@ var AntigravityAcpClient = class _AntigravityAcpClient {
       }
     }
     const sessionId = typeof params?.sessionId === "string" ? params.sessionId : void 0;
+    if (!this.sessionWorker && method === "session/cancel" && sessionId !== void 0) {
+      const worker = this.sessions.get(sessionId) ?? (sessionId === this.activeConversationId && this.process ? this : void 0);
+      if (!worker) return { cancelled: true };
+      if (worker !== this) return worker.call(method, params, timeoutMs);
+      await this.cancelTurn();
+      return { cancelled: true };
+    }
     if (sessionId !== void 0 && this.selecting.has(sessionId)) throw new AntigravityAcpError("PROMPT_IN_PROGRESS", "A model change is in progress.");
     if (!this.sessionWorker && sessionId !== void 0) {
       const worker = this.sessions.get(sessionId) ?? (sessionId === this.activeConversationId && this.process ? this : void 0);
@@ -95579,7 +96585,7 @@ var AntigravityAcpClient = class _AntigravityAcpClient {
         this.selecting.add(sessionId);
         if (worker) clearTimeout(worker.idleTimer);
         try {
-          const checkDisk = method === "session/prompt" && worker && (worker === this || worker.syncedTranscriptMtimeMs > 0);
+          const checkDisk = method === "session/prompt" && worker && worker.syncedTranscriptMtimeMs > 0;
           const stale = checkDisk && await worker.readTranscriptMtimeMs(sessionId) > worker.syncedTranscriptMtimeMs + 50;
           if (!worker?.isReady() || stale) {
             const requestedCwd = params.cwd;
@@ -95648,9 +96654,9 @@ var AntigravityAcpClient = class _AntigravityAcpClient {
   async cancelTurn() {
     if (this.currentPromptPending) {
       clearTimeout(this.currentPromptPending.timer);
-      const pending = this.currentPromptPending;
+      const pending2 = this.currentPromptPending;
       this.currentPromptPending = void 0;
-      pending.resolve({ stopReason: "cancelled" });
+      pending2.resolve({ stopReason: "cancelled" });
     }
     if (this.watcher) {
       this.watcher.stop();
@@ -95700,15 +96706,15 @@ var AntigravityAcpClient = class _AntigravityAcpClient {
     const child = this.process;
     this.process = void 0;
     if (child === void 0 || child.exitCode !== null || child.killed) return;
-    await new Promise((resolve10) => {
+    await new Promise((resolve11) => {
       const timer2 = setTimeout(() => {
         child.kill("SIGKILL");
-        resolve10();
+        resolve11();
       }, 2e3);
       timer2.unref?.();
       child.once("exit", () => {
         clearTimeout(timer2);
-        resolve10();
+        resolve11();
       });
       child.kill("SIGTERM");
     });
@@ -95733,7 +96739,7 @@ var AntigravityAcpClient = class _AntigravityAcpClient {
     this.stderrBytes = 0;
     let initResolved = false;
     let rejectInit;
-    const initPromise = new Promise((resolve10, reject) => {
+    const initPromise = new Promise((resolve11, reject) => {
       rejectInit = reject;
       const timer2 = setTimeout(() => {
         if (!initResolved) {
@@ -95751,7 +96757,7 @@ var AntigravityAcpClient = class _AntigravityAcpClient {
               this.activeConversationId = conversationId;
               this.attachWatcher(conversationId);
             }
-            resolve10();
+            resolve11();
           }
         });
       };
@@ -95814,7 +96820,7 @@ var AntigravityAcpClient = class _AntigravityAcpClient {
     }
     const selected = this.selections.get(sessionId);
     if (selected) this.emitNotification("session/update", { sessionId, update: { sessionUpdate: "model_selection", selected } });
-    return new Promise((resolve10, reject) => {
+    return new Promise((resolve11, reject) => {
       const timer2 = setTimeout(() => {
         if (this.currentPromptPending) {
           this.currentPromptPending = void 0;
@@ -95824,7 +96830,7 @@ var AntigravityAcpClient = class _AntigravityAcpClient {
       }, timeoutMs);
       timer2.unref?.();
       clearTimeout(this.idleTimer);
-      this.currentPromptPending = { sessionId, resolve: resolve10, reject, timer: timer2 };
+      this.currentPromptPending = { sessionId, resolve: resolve11, reject, timer: timer2 };
       const payload = {
         event: "user",
         message: { content: promptText }
@@ -96003,7 +97009,7 @@ function withoutSelectionArgs(args) {
 }
 
 // packages/plugin/src/acp/adapters/opencode-process.ts
-import { spawn as spawn6 } from "node:child_process";
+import { spawn as spawn7 } from "node:child_process";
 import { Buffer as Buffer7 } from "node:buffer";
 import { realpath as realpath4 } from "node:fs/promises";
 
@@ -96011,13 +97017,13 @@ import { realpath as realpath4 } from "node:fs/promises";
 import { randomBytes as randomBytes12 } from "node:crypto";
 import { createServer as createServer3 } from "node:net";
 import { realpath as realpath3 } from "node:fs/promises";
-import { execFile as execFile2 } from "node:child_process";
-import { promisify as promisify3, stripVTControlCharacters } from "node:util";
+import { execFile as execFile3 } from "node:child_process";
+import { promisify as promisify4, stripVTControlCharacters } from "node:util";
 var MAX_RESPONSE_BYTES = 64 * 1024;
-var execFileAsync = promisify3(execFile2);
+var execFileAsync2 = promisify4(execFile3);
 async function opencodeHasNativeApi(binary, args, cwd2, signal) {
   try {
-    const { stdout, stderr } = await execFileAsync(binary, [...opencodePrivateArgs(args), "--help"], {
+    const { stdout, stderr } = await execFileAsync2(binary, [...opencodePrivateArgs(args), "--help"], {
       cwd: cwd2,
       signal,
       timeout: 2e4,
@@ -96098,12 +97104,12 @@ var OpencodeNativeApi = class {
 };
 async function opencodeLoopbackPort() {
   const server = createServer3();
-  await new Promise((resolve10, reject) => {
+  await new Promise((resolve11, reject) => {
     server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => resolve10());
+    server.listen(0, "127.0.0.1", () => resolve11());
   });
   const address2 = server.address();
-  await new Promise((resolve10, reject) => server.close((error62) => error62 ? reject(error62) : resolve10()));
+  await new Promise((resolve11, reject) => server.close((error62) => error62 ? reject(error62) : resolve11()));
   if (!address2 || typeof address2 === "string") throw unavailable();
   return address2.port;
 }
@@ -96250,8 +97256,8 @@ var OpencodeAcpClient = class _OpencodeAcpClient {
     const budget = timeoutMs ?? (method === "session/prompt" ? ACP_PROMPT_TIMEOUT_MS3 : ACP_REQUEST_TIMEOUT_MS2);
     if (method === "session/load" && id6) {
       if (this.models.has(id6)) return { sessionId: id6 };
-      const pending = this.loads.get(id6);
-      if (pending) return pending;
+      const pending2 = this.loads.get(id6);
+      if (pending2) return pending2;
       const load = Promise.resolve().then(() => this.loadSession(method, params, budget, id6));
       this.loads.set(id6, load);
       try {
@@ -96262,13 +97268,13 @@ var OpencodeAcpClient = class _OpencodeAcpClient {
     }
     if (method === "session/new") return this.loadSession(method, params, budget);
     if (method === "dsh/sessionModels" || method === "dsh/selectModel") {
-      const models = id6 ? this.models.get(id6) : void 0;
-      if (!models) throw new OpencodeAcpError("ACP_SESSION_NOT_LOADED", "Load the OpenCode session before selecting its model.");
-      if (method === "dsh/sessionModels") return models.catalog();
+      const models2 = id6 ? this.models.get(id6) : void 0;
+      if (!models2) throw new OpencodeAcpError("ACP_SESSION_NOT_LOADED", "Load the OpenCode session before selecting its model.");
+      if (method === "dsh/sessionModels") return models2.catalog();
       if (this.busy.has(id6)) throw new OpencodeAcpError("PROMPT_IN_PROGRESS", "Stop the OpenCode reply before changing its model.");
       this.busy.add(id6);
       try {
-        const result2 = await models.select(id6, p.model, p.reasoningEffort, (method2, params2) => this.request(method2, params2, budget));
+        const result2 = await models2.select(id6, p.model, p.reasoningEffort, (method2, params2) => this.request(method2, params2, budget));
         this.publish({ kind: "notification", method: "session/update", params: {
           sessionId: id6,
           update: { sessionUpdate: "model_selection", selected: result2.selected }
@@ -96324,9 +97330,9 @@ var OpencodeAcpClient = class _OpencodeAcpClient {
     if (!this.ready || !id6 || sessionId && returnedId && returnedId !== sessionId) {
       throw new OpencodeAcpError("ACP_INVALID_SESSION", "OpenCode returned an invalid session.");
     }
-    const models = new AcpSessionModelState("opencode");
-    models.update(result);
-    this.models.set(id6, models);
+    const models2 = new AcpSessionModelState("opencode");
+    models2.update(result);
+    this.models.set(id6, models2);
     return result;
   }
   publish(message) {
@@ -96361,15 +97367,15 @@ var OpencodeAcpClient = class _OpencodeAcpClient {
       await history;
       return;
     }
-    await Promise.all([history, new Promise((resolve10) => {
+    await Promise.all([history, new Promise((resolve11) => {
       const timer2 = setTimeout(() => {
         child.kill("SIGKILL");
-        resolve10();
+        resolve11();
       }, 2e3);
       timer2.unref?.();
       child.once("exit", () => {
         clearTimeout(timer2);
-        resolve10();
+        resolve11();
       });
       child.kill("SIGTERM");
     })]);
@@ -96386,7 +97392,7 @@ var OpencodeAcpClient = class _OpencodeAcpClient {
       const port = nativeApiSupported ? await opencodeLoopbackPort() : void 0;
       if (this.closed) throw new OpencodeAcpError("OPENCODE_CLOSED", "OpenCode ACP was closed.");
       if (port !== void 0) this.nativeApi = new OpencodeNativeApi(`http://127.0.0.1:${port}`);
-      child = spawn6(this.binary, opencodePrivateArgs(args, port), {
+      child = spawn7(this.binary, opencodePrivateArgs(args, port), {
         cwd: this.options.cwd,
         stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
@@ -96448,19 +97454,19 @@ var OpencodeAcpClient = class _OpencodeAcpClient {
   }
   request(method, params, timeoutMs) {
     const id6 = this.nextId++;
-    const result = new Promise((resolve10, reject) => {
+    const result = new Promise((resolve11, reject) => {
       const timer2 = setTimeout(() => {
         this.pending.delete(id6);
         reject(new OpencodeAcpError("OPENCODE_REQUEST_TIMEOUT", "OpenCode ACP request timed out."));
       }, timeoutMs);
       timer2.unref?.();
-      this.pending.set(id6, { resolve: resolve10, reject, timer: timer2 });
+      this.pending.set(id6, { resolve: resolve11, reject, timer: timer2 });
     });
     try {
       this.write({ jsonrpc: "2.0", id: id6, method, params });
     } catch (error62) {
-      const pending = this.takePending(id6);
-      pending?.reject(error62 instanceof Error ? error62 : new Error("OpenCode ACP write failed."));
+      const pending2 = this.takePending(id6);
+      pending2?.reject(error62 instanceof Error ? error62 : new Error("OpenCode ACP write failed."));
     }
     return result;
   }
@@ -96502,12 +97508,12 @@ var OpencodeAcpClient = class _OpencodeAcpClient {
       return;
     }
     if ((typeof value.id === "number" || typeof value.id === "string") && ("result" in value || "error" in value)) {
-      const pending = this.takePending(value.id);
-      if (pending === void 0) return;
+      const pending2 = this.takePending(value.id);
+      if (pending2 === void 0) return;
       if ("error" in value && value.error !== void 0) {
-        pending.reject(new OpencodeAcpError("OPENCODE_UPSTREAM_ERROR", safeUpstreamError3(value.error)));
+        pending2.reject(new OpencodeAcpError("OPENCODE_UPSTREAM_ERROR", safeUpstreamError3(value.error)));
       } else {
-        pending.resolve(value.result);
+        pending2.resolve(value.result);
       }
       return;
     }
@@ -96543,11 +97549,11 @@ var OpencodeAcpClient = class _OpencodeAcpClient {
     for (const handler of this.unavailableHandlers) handler(code);
   }
   takePending(id6) {
-    const pending = this.pending.get(id6);
-    if (pending === void 0) return void 0;
+    const pending2 = this.pending.get(id6);
+    if (pending2 === void 0) return void 0;
     this.pending.delete(id6);
-    clearTimeout(pending.timer);
-    return pending;
+    clearTimeout(pending2.timer);
+    return pending2;
   }
   failPending(error62) {
     for (const id6 of [...this.pending.keys()]) this.takePending(id6)?.reject(error62);
@@ -96674,11 +97680,11 @@ function isSessionMutation(method) {
 }
 
 // packages/plugin/src/acp/adapters/antigravity/transcript-loader.ts
-import { promises as fs3, constants as constants5, closeSync, openSync, readSync, realpathSync as realpathSync3, statSync as statSync3 } from "node:fs";
-import { isDeepStrictEqual } from "node:util";
-import { isAbsolute as isAbsolute6, join as join12, relative as relative3, resolve as resolve5, sep as sep2 } from "node:path";
+import { promises as fs6, constants as constants8, closeSync, openSync, readSync, realpathSync as realpathSync3, statSync as statSync4 } from "node:fs";
+import { isDeepStrictEqual as isDeepStrictEqual2 } from "node:util";
+import { isAbsolute as isAbsolute8, join as join15, relative as relative3, resolve as resolve7, sep as sep3 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
-import { homedir as homedir6 } from "node:os";
+import { homedir as homedir8 } from "node:os";
 import { createRequire as createRequire2 } from "node:module";
 var nodeRequire = createRequire2(import.meta.url);
 function cleanUserPrompt(raw) {
@@ -96694,82 +97700,24 @@ var MAX_CACHED_TRANSCRIPTS = 96;
 var transcripts = /* @__PURE__ */ new Map();
 var pendingReads = /* @__PURE__ */ new Map();
 var recordTimes = /* @__PURE__ */ new WeakMap();
-function sameFile(cursor3, stat12) {
-  return cursor3?.ino === stat12.ino && cursor3.byteOffset === stat12.size && cursor3.size === stat12.size && cursor3.mtimeMs === stat12.mtimeMs;
-}
-function checkSize(size2) {
-  if (size2 > MAX_AGENT_ACP_TRANSFER_BYTES) {
-    throw new RpcError("HISTORY_TOO_LARGE", "The native transcript exceeds the history transfer limit.");
-  }
-}
 function identity3(record11) {
   return JSON.stringify([record11.step_index, record11.type, record11.created_at]);
 }
-async function readRange(path, stat12, start) {
-  const handle = await fs3.open(path, constants5.O_RDONLY | (constants5.O_NOFOLLOW ?? 0));
-  try {
-    const opened = await handle.stat();
-    checkSize(opened.size);
-    if (!opened.isFile()) throw new RpcError("HISTORY_UNAVAILABLE", "The native transcript is unavailable.");
-    if (opened.dev !== stat12.dev || opened.ino !== stat12.ino || opened.size < stat12.size) {
-      throw new RpcError("HISTORY_INCOMPLETE", "The native transcript changed during the read.");
-    }
-    const bytes = Buffer.allocUnsafe(stat12.size - start);
-    let offset = 0;
-    while (offset < bytes.length) {
-      const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, start + offset);
-      if (!bytesRead) throw new RpcError("HISTORY_INCOMPLETE", "The native transcript changed during the read.");
-      offset += bytesRead;
-    }
-    return bytes;
-  } finally {
-    await handle.close();
-  }
-}
-async function readDelta(path, stat12, previous) {
-  const append = previous !== void 0 && previous.ino === stat12.ino && stat12.size > previous.byteOffset && (stat12.size > previous.size || stat12.size === previous.size && stat12.mtimeMs === previous.mtimeMs);
-  const start = append ? previous.byteOffset : 0;
-  const bytes = await readRange(path, stat12, start);
-  const records = [];
-  let needsNewline = append && previous.needsNewline;
-  let consumed = 0;
-  while (consumed < bytes.length) {
-    const newline = bytes.indexOf(10, consumed);
-    const end = newline < 0 ? bytes.length : newline;
-    const line = bytes.toString("utf8", consumed, end);
-    if (needsNewline && /[^ \t\r]/.test(line)) break;
-    if (line.trim()) {
-      let record11;
-      try {
-        record11 = JSON.parse(line);
-      } catch {
-        break;
-      }
-      if (!record11 || typeof record11.type !== "string") break;
-      records.push(record11);
-      needsNewline = true;
-    }
-    if (newline >= 0) needsNewline = false;
-    consumed = newline < 0 ? end : newline + 1;
-  }
-  const cursor3 = { ino: stat12.ino, size: stat12.size, mtimeMs: stat12.mtimeMs, byteOffset: start + consumed, needsNewline };
-  return { records, cursor: cursor3, append };
-}
-async function loadTranscriptEvents(conversationId, sessionId, baseDir = join12(homedir6(), ".gemini/antigravity-cli/brain")) {
+async function loadTranscriptEvents(conversationId, sessionId, baseDir = join15(homedir8(), ".gemini/antigravity-cli/brain")) {
   const path = await transcriptPath(baseDir, conversationId);
   if (!path) throw new RpcError("HISTORY_UNAVAILABLE", "The native transcript is unavailable.");
   const previous = pendingReads.get(path);
   const read = () => loadCachedTranscript(path, baseDir, conversationId, sessionId);
-  const pending = previous ? previous.then(read, read) : read();
-  pendingReads.set(path, pending);
+  const pending2 = previous ? previous.then(read, read) : read();
+  pendingReads.set(path, pending2);
   try {
-    return await pending;
+    return await pending2;
   } catch (error62) {
     if (error62 instanceof RpcError) throw error62;
     if (error62.code) throw new RpcError("HISTORY_UNAVAILABLE", "The native transcript could not be read.");
     throw error62;
   } finally {
-    if (pendingReads.get(path) === pending) pendingReads.delete(path);
+    if (pendingReads.get(path) === pending2) pendingReads.delete(path);
   }
 }
 function decodeCompactToolCallArgs(record11) {
@@ -96796,7 +97744,7 @@ function decodeCompactToolCallArgs(record11) {
   return { ...record11, tool_calls: calls };
 }
 async function loadCachedTranscript(path, baseDir, conversationId, sessionId) {
-  const stat12 = await fs3.stat(path);
+  const stat12 = await fs6.stat(path);
   checkSize(stat12.size);
   let entry = transcripts.get(path);
   if (!entry || !entry.compact || entry.compact.ino !== stat12.ino || stat12.size < entry.compact.byteOffset) {
@@ -96823,7 +97771,7 @@ async function loadCachedTranscript(path, baseDir, conversationId, sessionId) {
     try {
       const fullPath = await transcriptPath(baseDir, conversationId, "transcript_full.jsonl");
       if (!fullPath) throw new RpcError("HISTORY_INCOMPLETE", "The full native transcript is unavailable.");
-      const fullStat = await fs3.stat(fullPath);
+      const fullStat = await fs6.stat(fullPath);
       checkSize(fullStat.size);
       if (!sameFile(entry.full, fullStat)) {
         const delta = await readDelta(fullPath, fullStat, entry.full);
@@ -96865,11 +97813,6 @@ async function loadCachedTranscript(path, baseDir, conversationId, sessionId) {
   );
   entry.dirty = false;
   return entry.hydrated.events.map((e) => ({ ...e }));
-}
-function freezeEvent(value) {
-  if (!value || typeof value !== "object" || Object.isFrozen(value)) return;
-  for (const child of Object.values(value)) freezeEvent(child);
-  Object.freeze(value);
 }
 async function hydrateRecords(conversationId, sessionId, records, trailingUnflushedTruncated, previous) {
   let checkpoint = { recordIndex: 0, seq: 0, turn: 0, step: 1, turnOpen: false, plannerSeen: false };
@@ -97031,17 +97974,12 @@ async function hydrateRecords(conversationId, sessionId, records, trailingUnflus
     push2("turn/end", { turn: currentTurn, reason: { kind: "completed" } }, settledAt);
   }
   let i = replayStart;
-  while (previous && i < events.length && i < previous.events.length && isDeepStrictEqual(previous.events[i].event, events[i].event)) {
+  while (previous && i < events.length && i < previous.events.length && isDeepStrictEqual2(previous.events[i].event, events[i].event)) {
     events[i] = previous.events[i];
     i++;
   }
   for (; i < events.length; i++) freezeEvent(events[i].event);
   return { sessionId, trailingUnflushedTruncated, records, events, checkpoint };
-}
-function requireComplete(cursor3) {
-  if (cursor3.byteOffset < cursor3.size) {
-    throw new RpcError("HISTORY_INCOMPLETE", "The native transcript contains an incomplete or invalid record.");
-  }
 }
 async function querySqliteJson(dbPath, sql, params = []) {
   try {
@@ -97071,9 +98009,9 @@ async function querySqliteJson(dbPath, sql, params = []) {
     throw new RpcError("HISTORY_UNAVAILABLE", "The native conversation database could not be read.");
   }
 }
-async function discoverAntigravityWorkspaces(dbPath = join12(homedir6(), ".gemini/antigravity-cli/conversation_summaries.db"), baseDir = join12(homedir6(), ".gemini/antigravity-cli/brain")) {
+async function discoverAntigravityWorkspaces(dbPath = join15(homedir8(), ".gemini/antigravity-cli/conversation_summaries.db"), baseDir = join15(homedir8(), ".gemini/antigravity-cli/brain")) {
   try {
-    await fs3.stat(dbPath);
+    await fs6.stat(dbPath);
   } catch (error62) {
     if (error62.code === "ENOENT") return [];
     throw new RpcError("HISTORY_UNAVAILABLE", "The native workspace index could not be read.");
@@ -97092,7 +98030,7 @@ async function discoverAntigravityWorkspaces(dbPath = join12(homedir6(), ".gemin
             try {
               const p = fileURLToPath2(u);
               const imageRelative = relative3(AGY_IMAGE_ROOT, p);
-              const imageCache = imageRelative === "" || !isAbsolute6(imageRelative) && imageRelative !== ".." && !imageRelative.startsWith(`..${sep2}`);
+              const imageCache = imageRelative === "" || !isAbsolute8(imageRelative) && imageRelative !== ".." && !imageRelative.startsWith(`..${sep3}`);
               if (!imageCache) paths.add(p);
             } catch {
             }
@@ -97105,7 +98043,7 @@ async function discoverAntigravityWorkspaces(dbPath = join12(homedir6(), ".gemin
   const verified = [];
   for (const p of paths) {
     try {
-      const s = await fs3.stat(p);
+      const s = await fs6.stat(p);
       if (s.isDirectory()) verified.push(p);
     } catch {
     }
@@ -97116,8 +98054,8 @@ async function readTranscriptSummary(baseDir, conversationId) {
   const path = await transcriptPath(baseDir, conversationId);
   if (path === void 0) return void 0;
   try {
-    const stat12 = await fs3.stat(path);
-    const handle = await fs3.open(path, "r");
+    const stat12 = await fs6.stat(path);
+    const handle = await fs6.open(path, "r");
     let firstLine;
     try {
       const parts = [];
@@ -97201,7 +98139,7 @@ function subagentLinks(bytes) {
   return links;
 }
 function readSmallTranscript(path, size2) {
-  const fd = openSync(path, constants5.O_RDONLY | (constants5.O_NOFOLLOW ?? 0));
+  const fd = openSync(path, constants8.O_RDONLY | (constants8.O_NOFOLLOW ?? 0));
   try {
     const bytes = Buffer.allocUnsafe(size2);
     if (readSync(fd, bytes, 0, size2, 0) !== size2) {
@@ -97213,25 +98151,25 @@ function readSmallTranscript(path, size2) {
   }
 }
 async function scanLineage(baseDir, needsSummary) {
-  const files = /* @__PURE__ */ new Map();
+  const files2 = /* @__PURE__ */ new Map();
   const children = /* @__PURE__ */ new Map();
   let root2;
   let ids;
   try {
-    root2 = await fs3.realpath(baseDir);
-    ids = await fs3.readdir(root2);
+    root2 = await fs6.realpath(baseDir);
+    ids = await fs6.readdir(root2);
   } catch (error62) {
-    if (error62.code === "ENOENT") return { files, children };
+    if (error62.code === "ENOENT") return { files: files2, children };
     throw new RpcError("HISTORY_UNAVAILABLE", "The native history directory could not be read.");
   }
   const previous = lineageIndexes.get(root2);
   for (const id6 of ids) {
     if (id6 === "tempmediaStorage" || !/^[a-zA-Z0-9_-]{1,256}$/.test(id6)) continue;
-    const path = join12(root2, id6, ".system_generated", "logs", "transcript.jsonl");
+    const path = join15(root2, id6, ".system_generated", "logs", "transcript.jsonl");
     let file2;
     try {
       if (realpathSync3.native(path) !== path) continue;
-      const stat12 = statSync3(path);
+      const stat12 = statSync4(path);
       if (!stat12.isFile()) continue;
       file2 = previous?.get(id6);
       if (!file2 || file2.ino !== stat12.ino || file2.size !== stat12.size || file2.mtimeMs !== stat12.mtimeMs) {
@@ -97252,13 +98190,13 @@ async function scanLineage(baseDir, needsSummary) {
       if (error62 instanceof RpcError) throw error62;
       throw new RpcError("HISTORY_UNAVAILABLE", "The native transcript summary could not be read.");
     }
-    files.set(id6, file2);
+    files2.set(id6, file2);
     for (const link3 of file2.links) children.set(link3.childId, { parentNativeId: id6, role: link3.role });
   }
   lineageIndexes.delete(root2);
-  lineageIndexes.set(root2, files);
+  lineageIndexes.set(root2, files2);
   if (lineageIndexes.size > MAX_CACHED_TRANSCRIPTS) lineageIndexes.delete(lineageIndexes.keys().next().value);
-  return { files, children };
+  return { files: files2, children };
 }
 function applyLineage(sessions, children) {
   return sessions.map((session2) => {
@@ -97273,10 +98211,10 @@ function applyLineage(sessions, children) {
     };
   });
 }
-async function discoverAntigravitySessions(workspacePath, limit = 30, baseDir = join12(homedir6(), ".gemini/antigravity-cli/brain"), dbPath = join12(homedir6(), ".gemini/antigravity-cli/conversation_summaries.db")) {
-  const requestedWorkspace = workspacePath.trim() === "" ? void 0 : resolve5(workspacePath);
+async function discoverAntigravitySessions(workspacePath, limit = 30, baseDir = join15(homedir8(), ".gemini/antigravity-cli/brain"), dbPath = join15(homedir8(), ".gemini/antigravity-cli/conversation_summaries.db")) {
+  const requestedWorkspace = workspacePath.trim() === "" ? void 0 : resolve7(workspacePath);
   try {
-    await fs3.stat(dbPath);
+    await fs6.stat(dbPath);
     const rows = await querySqliteJson(
       dbPath,
       "SELECT conversation_id, title, workspace_uris, step_count, last_modified_time FROM conversation_summaries ORDER BY last_modified_time DESC;"
@@ -97284,25 +98222,25 @@ async function discoverAntigravitySessions(workspacePath, limit = 30, baseDir = 
     const scoped = requestedWorkspace === void 0 ? rows : rows.filter((row) => workspaceMatches(row.workspace_uris, requestedWorkspace));
     if (!scoped.length) return [];
     const untitled = new Set(scoped.filter((row) => !row.title?.trim()).map((row) => row.conversation_id));
-    const { files: files2, children: children2 } = await scanLineage(baseDir, (id6) => untitled.has(id6));
-    const summaries = [];
+    const { files: files3, children: children2 } = await scanLineage(baseDir, (id6) => untitled.has(id6));
+    const summaries2 = [];
     for (const row of scoped) {
-      const transcript = files2.get(row.conversation_id)?.summary ?? void 0;
+      const transcript = files3.get(row.conversation_id)?.summary ?? void 0;
       if (!row.step_count && !row.title?.trim()) {
-        if (transcript !== void 0) summaries.push({ ...transcript });
+        if (transcript !== void 0) summaries2.push({ ...transcript });
         continue;
       }
       const time3 = row.last_modified_time ? new Date(row.last_modified_time).getTime() : Date.now();
-      summaries.push({
+      summaries2.push({
         conversationId: row.conversation_id,
         title: row.title?.trim() || transcript?.title || "Untitled Session",
         createdAt: time3,
         updatedAt: time3
       });
     }
-    const selected = summaries.sort((a, b) => b.updatedAt - a.updatedAt).slice(0, limit);
+    const selected = summaries2.sort((a, b) => b.updatedAt - a.updatedAt).slice(0, limit);
     for (const item of selected.slice(0, 32)) {
-      const file2 = files2.get(item.conversationId);
+      const file2 = files3.get(item.conversationId);
       if (file2 && file2.mtimeMs > item.updatedAt) item.updatedAt = file2.mtimeMs;
     }
     return applyLineage(selected.sort((a, b) => b.updatedAt - a.updatedAt), children2);
@@ -97311,9 +98249,9 @@ async function discoverAntigravitySessions(workspacePath, limit = 30, baseDir = 
     if (requestedWorkspace !== void 0) throw new RpcError("HISTORY_UNAVAILABLE", "The native workspace history index is unavailable.");
   }
   if (requestedWorkspace !== void 0) throw new RpcError("HISTORY_UNAVAILABLE", "The native workspace history index is unavailable.");
-  const { files, children } = await scanLineage(baseDir, (id6) => id6.includes("-"));
+  const { files: files2, children } = await scanLineage(baseDir, (id6) => id6.includes("-"));
   const results = [];
-  for (const [id6, file2] of files) {
+  for (const [id6, file2] of files2) {
     if (id6.includes("-") && file2.summary) results.push({ ...file2.summary });
   }
   results.sort((a, b) => b.updatedAt - a.updatedAt);
@@ -97326,7 +98264,7 @@ function workspaceMatches(rawUris, requestedWorkspace) {
     return Array.isArray(uris) && uris.some((uri) => {
       if (typeof uri !== "string") return false;
       try {
-        return resolve5(fileURLToPath2(uri)) === requestedWorkspace;
+        return resolve7(fileURLToPath2(uri)) === requestedWorkspace;
       } catch {
         return false;
       }
@@ -97338,32 +98276,32 @@ function workspaceMatches(rawUris, requestedWorkspace) {
 async function transcriptPath(baseDir, conversationId, name2 = "transcript.jsonl") {
   if (!/^[a-zA-Z0-9_-]{1,256}$/.test(conversationId)) return void 0;
   try {
-    const root2 = await fs3.realpath(baseDir);
-    const expected = join12(root2, conversationId, ".system_generated", "logs", name2);
-    return await fs3.realpath(expected) === expected ? expected : void 0;
+    const root2 = await fs6.realpath(baseDir);
+    const expected = join15(root2, conversationId, ".system_generated", "logs", name2);
+    return await fs6.realpath(expected) === expected ? expected : void 0;
   } catch (error62) {
     if (error62.code === "ENOENT") return void 0;
     throw new RpcError("HISTORY_UNAVAILABLE", "The native transcript path could not be read.");
   }
 }
-async function isUninitializedAntigravityTranscript(conversationId, baseDir = join12(homedir6(), ".gemini/antigravity-cli/brain")) {
+async function isUninitializedAntigravityTranscript(conversationId, baseDir = join15(homedir8(), ".gemini/antigravity-cli/brain")) {
   if (!/^[a-zA-Z0-9_-]{1,256}$/.test(conversationId)) return false;
   try {
-    const root2 = await fs3.realpath(baseDir).catch((err5) => {
-      if (err5.code === "ENOENT") return resolve5(baseDir);
+    const root2 = await fs6.realpath(baseDir).catch((err5) => {
+      if (err5.code === "ENOENT") return resolve7(baseDir);
       throw err5;
     });
-    const convDir = join12(root2, conversationId);
-    const convStat = await fs3.lstat(convDir).catch((err5) => {
+    const convDir = join15(root2, conversationId);
+    const convStat = await fs6.lstat(convDir).catch((err5) => {
       if (err5.code === "ENOENT") return null;
       throw err5;
     });
     if (convStat !== null) {
       if (convStat.isSymbolicLink() || !convStat.isDirectory()) return false;
-      if (await fs3.realpath(convDir) !== convDir) return false;
+      if (await fs6.realpath(convDir) !== convDir) return false;
     }
-    const logPath = join12(convDir, ".system_generated", "logs", "transcript.jsonl");
-    const logStat = await fs3.lstat(logPath).catch((err5) => {
+    const logPath = join15(convDir, ".system_generated", "logs", "transcript.jsonl");
+    const logStat = await fs6.lstat(logPath).catch((err5) => {
       if (err5.code === "ENOENT") return null;
       throw err5;
     });
@@ -97749,6 +98687,10 @@ var AcpRemoteGateway = class {
     if (backend.id === "antigravity") {
       return new AntigravityAcpClient(binary, targetLogger, void 0, { args: backend.args, cwd: backend.cwd });
     }
+    if (backend.id === "claude" && binary === "claude-agent-acp") {
+      binary = candidateBinaryPaths("claude", { npmPrefix: process.env.npm_config_prefix ?? "" }).find((path) => defaultCheckExecutable(path)) ?? binary;
+    }
+    if (backend.id === "claude" && /^claude(?:\.(?:exe|cmd))?$/i.test(basename8(binary))) return new ClaudeCliAcpClient(binary, { args: backend.args });
     if (backend.id === "claude") return new ClaudeAcpClient(binary, targetLogger, void 0, { args: backend.args, cwd: backend.cwd });
     if (backend.id === "hermes") return new HermesAcpClient(binary, targetLogger, void 0, { args: backend.args, cwd: backend.cwd });
     if (backend.id === "pi") return new PiAcpClient(binary, targetLogger, { args: backend.args, cwd: backend.cwd });
@@ -97979,9 +98921,24 @@ var AcpRemoteGateway = class {
     }
     if (call.method === "dsh/workspaceList") {
       const requestedBackend = typeof call.params.backend === "string" ? call.params.backend : this.defaultBackend();
+      if (requestedBackend === "claude") {
+        const client = this.requireAcp("claude");
+        if (client instanceof ClaudeCliAcpClient || client instanceof ClaudeAcpClient) {
+          const local = await discoverClaudeWorkspaces();
+          assertCurrent();
+          if (local.length || client instanceof ClaudeCliAcpClient) {
+            const existing = [];
+            for (const workspace2 of local) {
+              if (await this.requireExistingDirectory(workspace2.path).catch(() => void 0)) existing.push(workspace2);
+            }
+            assertCurrent();
+            return existing;
+          }
+        }
+      }
       if (isCatalogBackend(requestedBackend)) {
         const sessions = await this.listCatalogSessions(requestedBackend);
-        const discovered = [...new Set(sessions.map((item) => item.cwd))].map((path) => ({ path, title: basename7(path) || "workspace" }));
+        const discovered = [...new Set(sessions.map((item) => item.cwd))].map((path) => ({ path, title: basename8(path) || "workspace" }));
         if (discovered.length > 0 || requestedBackend !== "opencode") return discovered;
         const defaultCandidates = /* @__PURE__ */ new Set();
         const cwd3 = process.cwd();
@@ -97993,7 +98950,7 @@ var AcpRemoteGateway = class {
           } catch {
           }
         }
-        return [...defaultCandidates].map((path) => ({ path, title: basename7(path) || "workspace" }));
+        return [...defaultCandidates].map((path) => ({ path, title: basename8(path) || "workspace" }));
       }
       const candidates = /* @__PURE__ */ new Set();
       const cwd2 = process.cwd();
@@ -98026,7 +98983,7 @@ var AcpRemoteGateway = class {
         }
         return {
           path: p,
-          title: basename7(p) || "workspace",
+          title: basename8(p) || "workspace",
           ...sessionCount > 0 ? { sessionCount } : {}
         };
       }));
@@ -98056,7 +99013,16 @@ var AcpRemoteGateway = class {
         const cwd2 = path ? await this.requireExistingDirectory(path) : void 0;
         const sessions = await this.listCatalogSessions(backend, cwd2);
         sessions.sort((a, b) => (Date.parse(b.updatedAt ?? "") || 0) - (Date.parse(a.updatedAt ?? "") || 0) || a.sessionId.localeCompare(b.sessionId));
-        return { items: sessions.slice(0, limit).map((item) => ({ conversationId: item.sessionId, title: item.title ?? "Untitled Session", createdAt: Date.parse(item.updatedAt ?? "") || 0, updatedAt: Date.parse(item.updatedAt ?? "") || 0, cwd: item.cwd })) };
+        const offset = typeof call.params.offset === "number" ? call.params.offset : 0;
+        return { items: sessions.slice(offset, offset + limit).map((item) => ({
+          conversationId: item.sessionId,
+          title: item.title ?? "Untitled Session",
+          createdAt: item.createdAt ?? (Date.parse(item.updatedAt ?? "") || 0),
+          updatedAt: Date.parse(item.updatedAt ?? "") || 0,
+          cwd: item.cwd,
+          ...item.parentNativeId && { parentNativeId: item.parentNativeId },
+          ...item.agentRole && { agentRole: item.agentRole }
+        })) };
       }
       return { items: [] };
     }
@@ -98234,12 +99200,12 @@ var AcpRemoteGateway = class {
         this.promptsInProgress.delete(sessionId);
         return { stopReason: "cancelled" };
       }
-      const pending = [...this.approvals].filter(([, approval]) => approval.sessionId === sessionId && approval.backend === this.sessionBackends.get(sessionId));
-      for (const [handle] of pending) this.approvals.delete(handle);
+      const pending2 = [...this.approvals].filter(([, approval]) => approval.sessionId === sessionId && approval.backend === this.sessionBackends.get(sessionId));
+      for (const [handle] of pending2) this.approvals.delete(handle);
       try {
         return sanitizeSessionResult(await this.requireAcp(this.sessionBackends.get(sessionId)).call(call.method, call.params));
       } finally {
-        await Promise.all(pending.map(([, approval]) => approval.client.respondError(approval.upstreamId, -32800, "ACP session cancelled.").catch(() => void 0)));
+        await Promise.all(pending2.map(([, approval]) => approval.client.respondError(approval.upstreamId, -32800, "ACP session cancelled.").catch(() => void 0)));
       }
     }
     const sessionBackend = sessionId !== void 0 ? this.sessionBackends.get(sessionId) : void 0;
@@ -98326,8 +99292,8 @@ var AcpRemoteGateway = class {
     const readEpoch = ++this.historyEpoch;
     const previous = this.backendHistoryChains.get(backend) ?? Promise.resolve();
     let releaseQueue;
-    const currentTurn = new Promise((resolve10) => {
-      releaseQueue = resolve10;
+    const currentTurn = new Promise((resolve11) => {
+      releaseQueue = resolve11;
     });
     const nextChain = previous.then(() => currentTurn, () => currentTurn);
     this.backendHistoryChains.set(backend, nextChain);
@@ -98337,6 +99303,9 @@ var AcpRemoteGateway = class {
         assertCurrent();
         if (this.requireAcp(backend) !== client) {
           throw new RpcError("CURSOR_UNAVAILABLE", `The ${backend} ACP backend is not ready.`);
+        }
+        if (backend === "claude" && client instanceof ClaudeAcpClient && await locateClaudeTranscript(conversationId, void 0, cwd2)) {
+          return await loadClaudeTranscriptEvents(conversationId, "claude:" + conversationId, void 0, cwd2);
         }
         return await client.history(conversationId, cwd2);
       } finally {
@@ -98363,25 +99332,25 @@ var AcpRemoteGateway = class {
   }
   async respond(connectionId, input4) {
     const params = parseRespondEnvelope(input4);
-    const pending = this.approvals.get(params.requestHandle);
-    if (pending === void 0 || pending.expiresAt <= Date.now()) {
+    const pending2 = this.approvals.get(params.requestHandle);
+    if (pending2 === void 0 || pending2.expiresAt <= Date.now()) {
       this.approvals.delete(params.requestHandle);
       throw new RpcError("CURSOR_APPROVAL_NOT_FOUND", "The Cursor approval is missing, expired, or belongs to another connection.");
     }
-    if (pending.connectionId !== connectionId) {
+    if (pending2.connectionId !== connectionId) {
       throw new RpcError("CURSOR_APPROVAL_NOT_FOUND", "The Cursor approval is missing, expired, or belongs to another connection.");
     }
-    if (this.sessionOwners.get(pending.sessionId) !== connectionId || this.sessionBackends.get(pending.sessionId) !== pending.backend || this.requireAcp(pending.backend) !== pending.client) {
+    if (this.sessionOwners.get(pending2.sessionId) !== connectionId || this.sessionBackends.get(pending2.sessionId) !== pending2.backend || this.requireAcp(pending2.backend) !== pending2.client) {
       throw new RpcError("CURSOR_APPROVAL_NOT_FOUND", "The ACP approval scope is no longer active.");
     }
-    const result = mapPermissionDecision(params, pending);
+    const result = mapPermissionDecision(params, pending2);
     this.approvals.delete(params.requestHandle);
-    const acp = pending.client;
+    const acp = pending2.client;
     if (params.decision === "cancel") {
-      await acp.respondError(pending.upstreamId, -32800, "Cancelled by Remote client.");
+      await acp.respondError(pending2.upstreamId, -32800, "Cancelled by Remote client.");
       return { resolved: true };
     }
-    await acp.respond(pending.upstreamId, result);
+    await acp.respond(pending2.upstreamId, result);
     return { resolved: true };
   }
   dropPeer(connectionId) {
@@ -98679,7 +99648,7 @@ var AcpRemoteGateway = class {
       await client.respondError(message.id, -32602, "The ACP permission options are invalid.");
       return;
     }
-    const requestHandle = randomUUID15();
+    const requestHandle = randomUUID16();
     this.approvals.set(requestHandle, {
       upstreamId: message.id,
       connectionId: owner,
@@ -98902,7 +99871,12 @@ var AcpRemoteGateway = class {
     let cursor3;
     const seen = /* @__PURE__ */ new Set();
     for (let page = 0; page < 100; page++) {
-      const result = await client.call("session/list", { ...cwd2 ? { cwd: cwd2 } : {}, ...cursor3 ? { cursor: cursor3 } : {} });
+      let local;
+      if (backend === "claude" && client instanceof ClaudeAcpClient) {
+        const rows = await discoverClaudeSessions(cwd2);
+        if (rows.length) local = { sessions: rows.map((row) => ({ ...row, sessionId: row.conversationId, updatedAt: new Date(row.updatedAt).toISOString() })) };
+      }
+      const result = local ?? await client.call("session/list", { ...cwd2 ? { cwd: cwd2 } : {}, ...cursor3 ? { cursor: cursor3 } : {} });
       assertCurrent();
       if (!isRecord19(result) || !Array.isArray(result.sessions) || result.nextCursor != null && (typeof result.nextCursor !== "string" || result.nextCursor.length === 0)) {
         throw new RpcError("INVALID_MESSAGE", "The ACP session catalog response is invalid.");
@@ -98921,6 +99895,9 @@ var AcpRemoteGateway = class {
         items.push({
           sessionId: item.sessionId,
           cwd: canonical,
+          ...typeof item.createdAt === "number" && { createdAt: item.createdAt },
+          ...typeof item.parentNativeId === "string" && { parentNativeId: item.parentNativeId },
+          ...typeof item.agentRole === "string" && { agentRole: item.agentRole },
           ...typeof item.title === "string" ? { title: item.title } : {},
           ...typeof item.updatedAt === "string" ? { updatedAt: item.updatedAt } : {}
         });
@@ -98949,7 +99926,7 @@ var AcpRemoteGateway = class {
     return canonical;
   }
   async requireExistingDirectory(path) {
-    if (!isAbsolute7(path)) {
+    if (!isAbsolute9(path)) {
       throw new RpcError("CURSOR_PATH_NOT_ALLOWED", "The Cursor working directory must be an absolute path.");
     }
     try {
@@ -98965,9 +99942,9 @@ var AcpRemoteGateway = class {
     }
   }
   async listDirectory(path) {
-    const home = homedir7();
-    const target3 = path.trim() === "~" || path.trim() === "" ? home : path.startsWith("~/") ? join13(home, path.slice(2)) : path;
-    const canonical = await this.requireExistingDirectory(isAbsolute7(target3) ? target3 : resolve6(target3));
+    const home = homedir9();
+    const target3 = path.trim() === "~" || path.trim() === "" ? home : path.startsWith("~/") ? join16(home, path.slice(2)) : path;
+    const canonical = await this.requireExistingDirectory(isAbsolute9(target3) ? target3 : resolve8(target3));
     const names = await readdir5(canonical);
     const entries = [];
     let truncated = false;
@@ -98976,7 +99953,7 @@ var AcpRemoteGateway = class {
         truncated = true;
         break;
       }
-      const child = join13(canonical, name2);
+      const child = join16(canonical, name2);
       try {
         const info = await stat6(child);
         if (!info.isDirectory()) continue;
@@ -99031,17 +100008,17 @@ function permissionOptions(params) {
   }
   return options;
 }
-function mapPermissionDecision(params, pending) {
+function mapPermissionDecision(params, pending2) {
   const invalid = () => new RpcError("INVALID_MESSAGE", "The ACP approval result is not allowed.");
-  if (pending.method === "session/request_permission") {
+  if (pending2.method === "session/request_permission") {
     if (params.result !== void 0) throw invalid();
     if (params.decision === "cancel") return void 0;
     const kind = params.decision === "allow-once" ? "allow_once" : "reject_once";
-    const option = pending.options.find((item) => item.kind === kind);
+    const option = pending2.options.find((item) => item.kind === kind);
     if (!option) throw invalid();
     return { outcome: { outcome: "selected", optionId: option.optionId } };
   }
-  const outcome = pending.method === "cursor/create_plan" ? params.decision === "allow-once" ? "accepted" : params.decision === "cancel" ? "cancelled" : "rejected" : "cancelled";
+  const outcome = pending2.method === "cursor/create_plan" ? params.decision === "allow-once" ? "accepted" : params.decision === "cancel" ? "cancelled" : "rejected" : "cancelled";
   if (params.result !== void 0) {
     if (!isRecord19(params.result) || Object.keys(params.result).length !== 1 || !isRecord19(params.result.outcome) || Object.keys(params.result.outcome).length !== 1 || params.result.outcome.outcome !== outcome) throw invalid();
   }
@@ -99069,11 +100046,11 @@ function buildCrumbs(path, home) {
   let current = path;
   while (true) {
     crumbs2.unshift({
-      name: current === home ? "~" : basename7(current) || current,
+      name: current === home ? "~" : basename8(current) || current,
       path: current,
       hidden: false
     });
-    const parent = resolve6(current, "..");
+    const parent = resolve8(current, "..");
     if (parent === current) break;
     if (home !== "" && relative4(home, current) === "" && current !== home) break;
     current = parent;
@@ -99082,24 +100059,24 @@ function buildCrumbs(path, home) {
   return crumbs2;
 }
 function cursorBinaryCandidates(configured) {
-  const userHome = homedir7();
+  const userHome = homedir9();
   if (configured === "agy" || configured === "antigravity") {
     return [
-      join13(userHome, ".local", "bin", "agy"),
+      join16(userHome, ".local", "bin", "agy"),
       "agy"
     ];
   }
   if (configured === "agent" || configured === "cursor") {
     return [
-      join13(userHome, ".local", "bin", "agent"),
+      join16(userHome, ".local", "bin", "agent"),
       "agent"
     ];
   }
   if (configured === "opencode") {
     return [
       // Official installer location (curl -fsSL https://opencode.ai/install | bash).
-      join13(userHome, ".opencode", "bin", "opencode"),
-      join13(userHome, ".local", "bin", "opencode"),
+      join16(userHome, ".opencode", "bin", "opencode"),
+      join16(userHome, ".local", "bin", "opencode"),
       "opencode"
     ];
   }
@@ -99119,344 +100096,6 @@ function takeTurnCatchUp(turnCatchUp, sessionId) {
 }
 function isRecord19(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-// packages/plugin/src/acp/backend-installer.ts
-import { execFile as execFile3, execFileSync } from "node:child_process";
-import { existsSync as existsSync4, constants as constants6, accessSync as accessSync2, statSync as statSync4 } from "node:fs";
-import { homedir as homedir8 } from "node:os";
-import { dirname as dirname5, join as join14, posix as posix2, win32 as win322 } from "node:path";
-import { promisify as promisify4 } from "node:util";
-var execFileAsync2 = promisify4(execFile3);
-var BUILTIN_ACP_SPECS = Object.freeze({
-  codex: Object.freeze({
-    id: "codex",
-    name: "CodeX",
-    kind: "npm_package",
-    npmPackage: "@openai/codex",
-    downloadUrl: "https://github.com/openai/codex"
-  }),
-  cursor: Object.freeze({
-    id: "cursor",
-    name: "Cursor",
-    kind: "desktop_cli",
-    downloadUrl: "https://cursor.com"
-  }),
-  antigravity: Object.freeze({
-    id: "antigravity",
-    name: "Antigravity",
-    kind: "desktop_cli",
-    downloadUrl: "https://antigravity.google"
-  }),
-  pi: Object.freeze({
-    id: "pi",
-    name: "Pi",
-    kind: "npm_package",
-    npmPackage: "pi-acp",
-    downloadUrl: "https://www.npmjs.com/package/pi-acp"
-  }),
-  claude: Object.freeze({
-    id: "claude",
-    name: "Claude",
-    kind: "npm_package",
-    npmPackage: "@anthropic-ai/claude-agent-acp",
-    downloadUrl: "https://www.npmjs.com/package/@anthropic-ai/claude-agent-acp"
-  }),
-  opencode: Object.freeze({
-    id: "opencode",
-    name: "OpenCode",
-    kind: "npm_package",
-    npmPackage: "opencode-ai",
-    downloadUrl: "https://opencode.ai"
-  }),
-  hermes: Object.freeze({
-    id: "hermes",
-    name: "Hermes",
-    kind: "desktop_cli",
-    downloadUrl: "https://hermes-agent.nousresearch.com"
-  })
-});
-function isBuiltinAcpBackend(id6) {
-  return Object.prototype.hasOwnProperty.call(BUILTIN_ACP_SPECS, id6);
-}
-function defaultCheckExecutable(candidate, platform4 = process.platform) {
-  try {
-    if (!existsSync4(candidate)) return false;
-    const stat12 = statSync4(candidate);
-    if (!stat12.isFile()) return false;
-    if (platform4 === "win32") return true;
-    accessSync2(candidate, constants6.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
-var cachedNpmPrefix;
-var npmPrefixDiscovered = false;
-function discoverSystemNpmPrefix(platform4 = process.platform) {
-  if (npmPrefixDiscovered) return cachedNpmPrefix;
-  npmPrefixDiscovered = true;
-  const npmCli = findNodeNpmCli();
-  if (!npmCli) return void 0;
-  try {
-    const out = execFileSync(process.execPath, [npmCli, "config", "get", "prefix"], {
-      stdio: ["ignore", "pipe", "ignore"],
-      encoding: "utf8",
-      timeout: 3e3,
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" }
-    });
-    const trimmed = out.trim();
-    if (trimmed.length > 0 && existsSync4(trimmed)) {
-      cachedNpmPrefix = trimmed;
-      return trimmed;
-    }
-  } catch {
-  }
-  return void 0;
-}
-function candidateBinaryPaths(id6, options = {}) {
-  const platform4 = options.platform ?? process.platform;
-  const pJoin = platform4 === "win32" ? win322.join : posix2.join;
-  const env = options.env ?? process.env;
-  const home = options.homedir ?? homedir8();
-  const localAppData = env.LOCALAPPDATA ?? (platform4 === "win32" ? pJoin(home, "AppData", "Local") : "");
-  const appData = env.APPDATA ?? (platform4 === "win32" ? pJoin(home, "AppData", "Roaming") : "");
-  const programFiles = env.ProgramFiles ?? (platform4 === "win32" ? "C:\\Program Files" : "");
-  const programFilesX86 = env["ProgramFiles(x86)"] ?? (platform4 === "win32" ? "C:\\Program Files (x86)" : "");
-  const candidates = [];
-  const npmBackends = /* @__PURE__ */ new Set(["codex", "claude", "pi", "opencode"]);
-  const npmBinDirs = [];
-  if (npmBackends.has(id6)) {
-    const resolvedPrefix = options.npmPrefix ?? discoverSystemNpmPrefix(platform4);
-    if (resolvedPrefix) {
-      npmBinDirs.push(platform4 === "win32" ? resolvedPrefix : pJoin(resolvedPrefix, "bin"));
-    }
-    if (platform4 === "win32") {
-      if (appData) npmBinDirs.push(pJoin(appData, "npm"));
-      npmBinDirs.push("D:\\npm-global", "C:\\npm-global");
-    } else {
-      npmBinDirs.push(pJoin(home, ".npm-global", "bin"), "/usr/local/bin", "/opt/homebrew/bin");
-    }
-  }
-  if (platform4 === "win32") {
-    switch (id6) {
-      case "hermes":
-        candidates.push(
-          "D:\\Hermes\\bin\\hermes.exe",
-          "C:\\Hermes\\bin\\hermes.exe",
-          pJoin(localAppData, "Hermes", "bin", "hermes.exe"),
-          pJoin(home, ".hermes", "bin", "hermes.exe"),
-          pJoin(home, "hermes-agent", ".hermes", "bin", "hermes.exe")
-        );
-        break;
-      case "cursor":
-        candidates.push(
-          pJoin(localAppData, "Programs", "cursor", "resources", "app", "bin", "agent.cmd"),
-          pJoin(localAppData, "Programs", "Cursor", "resources", "app", "bin", "agent.cmd"),
-          pJoin(programFiles, "Cursor", "resources", "app", "bin", "agent.cmd"),
-          pJoin(programFilesX86, "Cursor", "resources", "app", "bin", "agent.cmd"),
-          "D:\\Program Files\\Cursor\\resources\\app\\bin\\agent.cmd",
-          "D:\\Cursor\\resources\\app\\bin\\agent.cmd",
-          pJoin(home, ".local", "bin", "agent.cmd"),
-          pJoin(home, ".local", "bin", "agent.exe")
-        );
-        break;
-      case "antigravity":
-        candidates.push(
-          pJoin(localAppData, "Programs", "Antigravity", "agy.exe"),
-          pJoin(localAppData, "antigravity", "bin", "agy.exe"),
-          pJoin(programFiles, "Antigravity", "agy.exe"),
-          pJoin(home, ".local", "bin", "agy.exe")
-        );
-        break;
-      case "codex":
-        for (const dir of npmBinDirs) {
-          candidates.push(pJoin(dir, "codex.cmd"), pJoin(dir, "codex.exe"));
-        }
-        break;
-      case "claude":
-        for (const dir of npmBinDirs) {
-          candidates.push(pJoin(dir, "claude-agent-acp.cmd"), pJoin(dir, "claude-agent-acp.exe"));
-        }
-        break;
-      case "pi":
-        for (const dir of npmBinDirs) {
-          candidates.push(pJoin(dir, "pi-acp.cmd"), pJoin(dir, "pi-acp.exe"));
-        }
-        break;
-      case "opencode":
-        candidates.push(
-          pJoin(home, ".opencode", "bin", "opencode.exe"),
-          pJoin(localAppData, "opencode", "bin", "opencode.exe")
-        );
-        for (const dir of npmBinDirs) {
-          candidates.push(pJoin(dir, "opencode.cmd"), pJoin(dir, "opencode.exe"));
-        }
-        break;
-    }
-  } else {
-    switch (id6) {
-      case "codex":
-        candidates.push(
-          "/Applications/ChatGPT.app/Contents/Resources/codex-cli/codex",
-          "/Applications/ChatGPT.app/Contents/Resources/codex",
-          pJoin(home, "Applications", "ChatGPT.app", "Contents", "Resources", "codex-cli", "codex"),
-          pJoin(home, "Applications", "ChatGPT.app", "Contents", "Resources", "codex")
-        );
-        for (const dir of npmBinDirs) {
-          candidates.push(pJoin(dir, "codex"));
-        }
-        break;
-      case "cursor":
-        candidates.push(
-          pJoin(home, ".local", "bin", "agent"),
-          "/Applications/Cursor.app/Contents/MacOS/agent",
-          "/Applications/Cursor.app/Contents/Resources/app/bin/agent",
-          pJoin(home, "Applications", "Cursor.app", "Contents", "Resources", "app", "bin", "agent")
-        );
-        break;
-      case "antigravity":
-        candidates.push(
-          pJoin(home, ".local", "bin", "agy"),
-          "/Applications/Antigravity.app/Contents/MacOS/agy",
-          "/Applications/Antigravity.app/Contents/Resources/bin/agy",
-          pJoin(home, "Applications", "Antigravity.app", "Contents", "Resources", "bin", "agy")
-        );
-        break;
-      case "pi":
-        for (const dir of npmBinDirs) {
-          candidates.push(pJoin(dir, "pi-acp"));
-        }
-        break;
-      case "claude":
-        for (const dir of npmBinDirs) {
-          candidates.push(pJoin(dir, "claude-agent-acp"));
-        }
-        break;
-      case "opencode":
-        candidates.push(
-          pJoin(home, ".opencode", "bin", "opencode"),
-          pJoin(home, ".local", "bin", "opencode")
-        );
-        for (const dir of npmBinDirs) {
-          candidates.push(pJoin(dir, "opencode"));
-        }
-        break;
-      case "hermes":
-        candidates.push(
-          pJoin(home, ".hermes", "bin", "hermes"),
-          pJoin(home, ".local", "bin", "hermes"),
-          "/usr/local/bin/hermes",
-          "/opt/homebrew/bin/hermes"
-        );
-        break;
-    }
-  }
-  return [...new Set(candidates.filter((p) => typeof p === "string" && p.trim().length > 0))];
-}
-function lookupSystemPath(command, platform4 = process.platform) {
-  try {
-    const probe = platform4 === "win32" ? "where" : "which";
-    const output2 = execFileSync(probe, [command], {
-      stdio: ["ignore", "pipe", "ignore"],
-      encoding: "utf8",
-      timeout: 5e3
-    });
-    const firstLine = output2.split(/\r?\n/).find((line) => line.trim().length > 0);
-    if (firstLine && defaultCheckExecutable(firstLine.trim(), platform4)) {
-      return platform4 === "win32" ? win322.resolve(firstLine.trim()) : posix2.resolve(firstLine.trim());
-    }
-    return void 0;
-  } catch {
-    return void 0;
-  }
-}
-function findExistingBinary(id6, options = {}) {
-  const platform4 = options.platform ?? process.platform;
-  const check2 = options.checkExecutable ?? ((path) => defaultCheckExecutable(path, platform4));
-  const candidates = candidateBinaryPaths(id6, options);
-  for (const candidate of candidates) {
-    if (check2(candidate)) {
-      return platform4 === "win32" ? win322.resolve(candidate) : posix2.resolve(candidate);
-    }
-  }
-  const defaultCommands = {
-    codex: "codex",
-    cursor: "agent",
-    antigravity: "agy",
-    pi: "pi-acp",
-    claude: "claude-agent-acp",
-    opencode: "opencode",
-    hermes: "hermes"
-  };
-  const defaultCmd = defaultCommands[id6] ?? id6;
-  const fromPath = lookupSystemPath(defaultCmd, platform4);
-  if (fromPath && check2(fromPath)) {
-    return fromPath;
-  }
-  return void 0;
-}
-function findNodeNpmCli(nodeExecPath = process.execPath) {
-  const nodeDir = dirname5(nodeExecPath);
-  const candidates = [
-    join14(nodeDir, "node_modules", "npm", "bin", "npm-cli.js"),
-    join14(nodeDir, "..", "lib", "node_modules", "npm", "bin", "npm-cli.js"),
-    "D:\\Program Files\\nodejs\\node_modules\\npm\\bin\\npm-cli.js",
-    "C:\\Program Files\\nodejs\\node_modules\\npm\\bin\\npm-cli.js"
-  ];
-  for (const candidate of candidates) {
-    if (existsSync4(candidate)) return candidate;
-  }
-  return void 0;
-}
-async function installOrConfigureBackend(backendId, options = {}) {
-  if (!isBuiltinAcpBackend(backendId)) {
-    throw new Error("Unsupported ACP backend.");
-  }
-  const spec = BUILTIN_ACP_SPECS[backendId];
-  const existing = findExistingBinary(backendId, options);
-  if (existing) {
-    return {
-      action: "configured",
-      detectedCommand: existing,
-      downloadUrl: spec.downloadUrl
-    };
-  }
-  if (spec.kind === "desktop_cli" || !spec.npmPackage) {
-    return {
-      action: "download_required",
-      downloadUrl: spec.downloadUrl
-    };
-  }
-  const platform4 = options.platform ?? process.platform;
-  const timeoutMs = options.timeoutMs ?? 12e4;
-  const npmCli = options.npmCliPath ?? findNodeNpmCli();
-  if (!npmCli && platform4 === "win32") {
-    throw new Error("Node package manager (npm-cli.js) could not be located on this host.");
-  }
-  const fileToExec = npmCli ? process.execPath : "npm";
-  const argsToExec = npmCli ? [npmCli, "install", "-g", spec.npmPackage, "--no-fund", "--no-audit"] : ["install", "-g", spec.npmPackage, "--no-fund", "--no-audit"];
-  const runner = options.execFileImpl ?? (async (file2, cmdArgs, opts) => {
-    return execFileAsync2(file2, cmdArgs, opts);
-  });
-  try {
-    await runner(fileToExec, argsToExec, {
-      timeout: timeoutMs,
-      encoding: "utf8",
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" }
-    });
-  } catch {
-    throw new Error(`Silent installation of ${spec.name} failed.`);
-  }
-  const newlyInstalled = findExistingBinary(backendId, options);
-  if (newlyInstalled) {
-    return {
-      action: "installed",
-      detectedCommand: newlyInstalled,
-      downloadUrl: spec.downloadUrl
-    };
-  }
-  throw new Error(`Installation of ${spec.name} completed but executable could not be verified.`);
 }
 
 // packages/plugin/src/control-runtime.ts
@@ -100177,12 +100816,12 @@ function fail5(error62) {
 }
 
 // packages/plugin/src/index.ts
-import { basename as basename9, dirname as dirname9 } from "node:path";
+import { basename as basename10, dirname as dirname11 } from "node:path";
 
 // packages/plugin/src/host-log-store.ts
 import { mkdir as mkdir4, open as open5, readFile as readFile5, rename as rename3, rm as rm4, stat as stat7, writeFile as writeFile3 } from "node:fs/promises";
-import { homedir as homedir9 } from "node:os";
-import { dirname as dirname6, join as join15 } from "node:path";
+import { homedir as homedir10 } from "node:os";
+import { dirname as dirname8, join as join17 } from "node:path";
 var DEFAULT_MAX_ENTRIES = 1e3;
 var DEFAULT_MAX_FILE_BYTES = 2 * 1024 * 1024;
 var DEFAULT_MAX_BACKUPS = 2;
@@ -100190,10 +100829,10 @@ var MAX_LINE_CHARS = 8192;
 var TAIL_READ_BYTES = 512 * 1024;
 function resolveHostLogPath(options = {}) {
   const env = options.env ?? process.env;
-  const home = env.DSH_HOME || join15(options.homeDirectory ?? homedir9(), ".dsh");
+  const home = env.DSH_HOME || join17(options.homeDirectory ?? homedir10(), ".dsh");
   const rawProfile = options.profile ?? env.DSH_PROFILE ?? "";
   const profileSlug = rawProfile.trim().replace(/[^a-zA-Z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || "host";
-  return join15(home, "logs", "ds-harness-remote", `${profileSlug}.log`);
+  return join17(home, "logs", "ds-harness-remote", `${profileSlug}.log`);
 }
 var HostLogStore = class {
   filePath;
@@ -100221,12 +100860,12 @@ var HostLogStore = class {
     this.writeChain = this.initPromise.catch(() => void 0);
   }
   record(level, message, now = /* @__PURE__ */ new Date()) {
-    const timestamp = now.toISOString();
+    const timestamp2 = now.toISOString();
     const clean4 = sanitizeLogMessage(message);
-    const line = `${timestamp} [${level.toUpperCase()}] ${clean4}`;
+    const line = `${timestamp2} [${level.toUpperCase()}] ${clean4}`;
     const entry = {
       seq: this.nextSeq++,
-      timestamp,
+      timestamp: timestamp2,
       level,
       line
     };
@@ -100343,7 +100982,7 @@ var HostLogStore = class {
   async appendToDisk(payload) {
     const target3 = this.filePath;
     if (!this.dirEnsured) {
-      await mkdir4(dirname6(target3), { recursive: true, mode: 448 });
+      await mkdir4(dirname8(target3), { recursive: true, mode: 448 });
       this.dirEnsured = true;
     }
     if (!this.sizeVerified) {
@@ -100381,7 +101020,7 @@ var HostLogStore = class {
   async clearDisk() {
     const target3 = this.filePath;
     if (!this.dirEnsured) {
-      await mkdir4(dirname6(target3), { recursive: true, mode: 448 });
+      await mkdir4(dirname8(target3), { recursive: true, mode: 448 });
       this.dirEnsured = true;
     }
     await writeFile3(target3, "", { encoding: "utf8", mode: 384 });
@@ -100449,7 +101088,7 @@ function isEnoent(error62) {
 }
 function safeFsErrorMessage(error62) {
   if (error62 instanceof Error && error62.message.trim().length > 0) {
-    const home = homedir9();
+    const home = homedir10();
     const normalized = home.length > 0 ? error62.message.split(home).join("~") : error62.message;
     return normalized.replace(/[\r\n]+/g, " ").trim();
   }
@@ -100517,7 +101156,7 @@ var LanUploadHost = class {
     const entry = { server, wss, sessionId: p.sessionId, uploadId: p.uploadId, used: false, opened: false, committed: false, disposed: false, queuedBytes: 0, requests: 0 };
     this.entries.add(entry);
     try {
-      await new Promise((resolve10, reject) => {
+      await new Promise((resolve11, reject) => {
         entry.rejectBinding = () => reject(unavailable2());
         server.once("error", reject);
         server.listen(0, p.address, () => {
@@ -100526,7 +101165,7 @@ var LanUploadHost = class {
           if (entry.disposed) {
             server.close();
             reject(unavailable2());
-          } else resolve10();
+          } else resolve11();
         });
       });
       if (!this.live() || entry.disposed) throw unavailable2();
@@ -100601,7 +101240,7 @@ var LanUploadHost = class {
     const send = async (message) => {
       for (const frame of outgoing.encode(encodeMessage(message))) {
         if (!this.live() || entry.disposed || socket.readyState !== import_websocket.default.OPEN) throw unavailable2();
-        await new Promise((resolve10, reject) => socket.send(noise.encrypt(frame), { binary: true }, (error62) => error62 ? reject(error62) : resolve10()));
+        await new Promise((resolve11, reject) => socket.send(noise.encrypt(frame), { binary: true }, (error62) => error62 ? reject(error62) : resolve11()));
       }
     };
     const touch = () => {
@@ -100683,7 +101322,7 @@ function unavailable2() {
 
 // packages/plugin/src/host-pairing.ts
 import { createHash as createHash7, createHmac as createHmac6, createPrivateKey as createPrivateKey4, createPublicKey as createPublicKey2, diffieHellman as diffieHellman2, hkdfSync, randomBytes as randomBytes14, createCipheriv as createCipheriv5, createDecipheriv as createDecipheriv4 } from "node:crypto";
-import { join as join16 } from "node:path";
+import { join as join18 } from "node:path";
 import { rm as rm5 } from "node:fs/promises";
 var root = "/api/v1/device-pairing/sessions";
 var active = /* @__PURE__ */ new Set(["created", "claimed", "approved"]);
@@ -100715,7 +101354,7 @@ var HostPairing = class {
     this.adopt = adopt;
     this.fetcher = fetcher;
     this.serverUrl = normalizeServerUrl(serverUrl, httpServerAllowlist);
-    this.path = join16(directory, "host-pairing.json");
+    this.path = join18(directory, "host-pairing.json");
   }
   path;
   serverUrl;
@@ -100910,10 +101549,10 @@ var HostPairing = class {
 };
 
 // packages/plugin/src/workspace-upload.ts
-import { randomUUID as randomUUID16 } from "node:crypto";
-import { constants as constants7 } from "node:fs";
+import { randomUUID as randomUUID17 } from "node:crypto";
+import { constants as constants9 } from "node:fs";
 import { link as link2, lstat as lstat4, open as open6, realpath as realpath6, stat as stat8, unlink as unlink2 } from "node:fs/promises";
-import { extname, isAbsolute as isAbsolute8, join as join17 } from "node:path";
+import { extname, isAbsolute as isAbsolute10, join as join19 } from "node:path";
 var WORKSPACE_UPLOAD_BYTES = 20 * 1024 * 1024;
 var WORKSPACE_UPLOAD_CHUNK = 64 * 1024;
 var WORKSPACE_UPLOAD_AUTHORITY_TTL_MS = 5e3;
@@ -100994,12 +101633,12 @@ var WorkspaceUploadHost = class {
     if (this.uploads.size >= 2) throw failure4("UPLOAD_LIMIT");
     const sourceRoot = await this.sessionRoot(p.sessionId);
     this.assertLive();
-    if (!sourceRoot || !isAbsolute8(sourceRoot)) throw failure4("UPLOAD_WORKSPACE_UNAVAILABLE");
+    if (!sourceRoot || !isAbsolute10(sourceRoot)) throw failure4("UPLOAD_WORKSPACE_UNAVAILABLE");
     const root2 = await realpath6(sourceRoot);
     const directory = await stat8(root2);
     if (!directory.isDirectory()) throw failure4("UPLOAD_WORKSPACE_UNAVAILABLE");
-    const temp = join17(root2, `.dsh-upload-${randomUUID16()}.part`);
-    const handle = await open6(temp, constants7.O_CREAT | constants7.O_EXCL | constants7.O_RDWR | (constants7.O_NOFOLLOW ?? 0), 384);
+    const temp = join19(root2, `.dsh-upload-${randomUUID17()}.part`);
+    const handle = await open6(temp, constants9.O_CREAT | constants9.O_EXCL | constants9.O_RDWR | (constants9.O_NOFOLLOW ?? 0), 384);
     const upload = {
       ...p,
       received: 0,
@@ -101055,7 +101694,7 @@ var WorkspaceUploadHost = class {
       await this.validateRoot(upload);
       const name2 = suffix === 0 ? upload.name : `${stem} (${suffix})${extension2}`;
       try {
-        await link2(upload.temp, join17(upload.root, name2));
+        await link2(upload.temp, join19(upload.root, name2));
       } catch (error62) {
         if (error62.code === "EEXIST") continue;
         throw error62;
@@ -101410,8 +102049,8 @@ var TransportUpgradeHost = class {
     }
     let answerResolve;
     let answerReject;
-    const answerReady = new Promise((resolve10, reject) => {
-      answerResolve = resolve10;
+    const answerReady = new Promise((resolve11, reject) => {
+      answerResolve = resolve11;
       answerReject = reject;
     });
     const rtc = new RtcDataChannelTransport({
@@ -101525,7 +102164,7 @@ var TransportUpgradeHost = class {
         const details2 = await attempt.rtc.connectionDetails().catch(() => void 0);
         verifiedMode = details2?.mode;
         if (verifiedMode !== void 0) break;
-        if (i < 4) await new Promise((resolve10) => setTimeout(resolve10, 40));
+        if (i < 4) await new Promise((resolve11) => setTimeout(resolve11, 40));
       }
       if (this.closed || this.candidate !== attempt) {
         await this.disposeAttempt(attempt, true);
@@ -102213,7 +102852,7 @@ var HostServerConnection = class {
     let invalidControl = false;
     let socketError;
     let messageQueue = Promise.resolve();
-    await new Promise((resolve10, reject) => {
+    await new Promise((resolve11, reject) => {
       let settled = false;
       let closing = false;
       let upgradeTimer;
@@ -102255,7 +102894,7 @@ var HostServerConnection = class {
         }
         const preserve = this.config.reconnect.enabled && !this.stopped && !this.reconnectRequested && (error62 === void 0 ? retainOnClose : isRetryable(error62)) && !invalidControl && !TERMINAL_AUTH_ERRORS.has(this.terminalError ?? "") && [...this.tunnels.values()].some((tunnel) => tunnel.lease?.canDetach());
         const cleanup = preserve ? Promise.all([...this.tunnels.values()].filter((tunnel) => !tunnel.lease?.canDetach()).map((tunnel) => this.dropTunnel(tunnel.connectionId))) : this.dropTunnels();
-        void cleanup.catch(() => void 0).finally(() => error62 === void 0 ? resolve10() : reject(error62));
+        void cleanup.catch(() => void 0).finally(() => error62 === void 0 ? resolve11() : reject(error62));
       };
       let forceDrainWake;
       const handleClose = (event, forced = false) => {
@@ -102276,9 +102915,9 @@ var HostServerConnection = class {
             let drainTimer;
             await Promise.race([
               messageQueue.catch(() => void 0),
-              new Promise((resolve11) => {
-                forceDrainWake = resolve11;
-                drainTimer = setTimeout(resolve11, 50);
+              new Promise((resolve12) => {
+                forceDrainWake = resolve12;
+                drainTimer = setTimeout(resolve12, 50);
               })
             ]);
             if (drainTimer !== void 0) clearTimeout(drainTimer);
@@ -103079,14 +103718,14 @@ var HostServerConnection = class {
     const socket = this.createWebSocket(assignment.relayEndpoint);
     socket.binaryType = "arraybuffer";
     tunnel.dataSocket = socket;
-    await new Promise((resolve10, reject) => {
+    await new Promise((resolve11, reject) => {
       let settled = false;
       const timer2 = setTimeout(() => finish(new Error("Relay data attach timed out")), 15e3);
       const finish = (error62) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer2);
-        if (error62 === void 0) resolve10();
+        if (error62 === void 0) resolve11();
         else reject(error62);
       };
       socket.onopen = () => {
@@ -103204,14 +103843,14 @@ var HostServerConnection = class {
   }
   waitBeforeRetry() {
     const delay2 = Math.round(Math.random() * this.config.reconnect.maxDelayMs);
-    return new Promise((resolve10) => {
+    return new Promise((resolve11) => {
       const timer2 = setTimeout(() => {
         this.retryWake = void 0;
-        resolve10();
+        resolve11();
       }, delay2);
       this.retryWake = () => {
         clearTimeout(timer2);
-        resolve10();
+        resolve11();
       };
     });
   }
@@ -103523,32 +104162,32 @@ function closeCode(code) {
 }
 
 // packages/plugin/src/harness-remote-bridge.ts
-import { randomUUID as randomUUID17 } from "node:crypto";
-import { homedir as homedir11 } from "node:os";
+import { randomUUID as randomUUID18 } from "node:crypto";
+import { homedir as homedir12 } from "node:os";
 import { lstat as lstat5, realpath as realpath7, stat as stat10 } from "node:fs/promises";
-import { dirname as dirname8, isAbsolute as isAbsolute10, join as join18, parse as parse4, relative as relative5, resolve as resolve9, sep as sep3 } from "node:path";
+import { dirname as dirname10, isAbsolute as isAbsolute12, join as join20, parse as parse4, relative as relative5, resolve as resolve10, sep as sep4 } from "node:path";
 
 // packages/plugin/src/remote-directory-browser.ts
 import { mkdir as mkdir5, readdir as readdir6, stat as stat9 } from "node:fs/promises";
-import { homedir as homedir10, platform as platform3 } from "node:os";
-import { basename as basename8, dirname as dirname7, isAbsolute as isAbsolute9, parse as parse3, resolve as resolve8 } from "node:path";
+import { homedir as homedir11, platform as platform3 } from "node:os";
+import { basename as basename9, dirname as dirname9, isAbsolute as isAbsolute11, parse as parse3, resolve as resolve9 } from "node:path";
 var MAX_ENTRIES = 500;
 async function ensureHostWorkspaceDirectory(path) {
-  if (typeof path !== "string" || path.trim() === "" || path.includes("\0") || !isAbsolute9(path) || resolve8(path) === parse3(path).root) {
+  if (typeof path !== "string" || path.trim() === "" || path.includes("\0") || !isAbsolute11(path) || resolve9(path) === parse3(path).root) {
     throw new RpcError("INVALID_MESSAGE", "Workspace path must be an absolute, non-root directory path.");
   }
   await mkdir5(path, { recursive: true });
 }
 async function listRemoteDirectory(path, signal) {
   signal?.throwIfAborted();
-  const home = resolve8(homedir10());
-  const target3 = path === void 0 || path.trim() === "" ? home : resolve8(path);
-  if (!isAbsolute9(target3)) throw new Error("The remote directory path must be absolute.");
+  const home = resolve9(homedir11());
+  const target3 = path === void 0 || path.trim() === "" ? home : resolve9(path);
+  if (!isAbsolute11(target3)) throw new Error("The remote directory path must be absolute.");
   const rows = await readdir6(target3, { withFileTypes: true });
   const directories = [];
   for (const row of rows) {
     signal?.throwIfAborted();
-    const child = resolve8(target3, row.name);
+    const child = resolve9(target3, row.name);
     let directory = row.isDirectory();
     if (!directory && row.isSymbolicLink()) directory = await stat9(child).then((value) => value.isDirectory()).catch(() => false);
     if (!directory) continue;
@@ -103569,11 +104208,11 @@ function crumbs(path) {
   const segments = [];
   let current = path;
   while (current !== root2) {
-    segments.unshift(basename8(current));
-    current = dirname7(current);
+    segments.unshift(basename9(current));
+    current = dirname9(current);
   }
   for (const segment of segments) {
-    current = resolve8(current, segment);
+    current = resolve9(current, segment);
     result.push({ name: segment, path: current, hidden: false });
   }
   return result;
@@ -104067,13 +104706,13 @@ var HarnessRemoteBridge = class {
       first2 = await iterator.next();
     } catch (error62) {
       if (!await this.canUseIdleRemoteEvents(error62, signal)) throw error62;
-      yield { type: "ready", clientId: randomUUID17(), host: { home: homedir11() } };
-      await new Promise((resolve10) => {
+      yield { type: "ready", clientId: randomUUID18(), host: { home: homedir12() } };
+      await new Promise((resolve11) => {
         if (signal.aborted) {
-          resolve10();
+          resolve11();
           return;
         }
-        signal.addEventListener("abort", () => resolve10(), { once: true });
+        signal.addEventListener("abort", () => resolve11(), { once: true });
       });
       return;
     }
@@ -104206,11 +104845,11 @@ var HarnessRemoteBridge = class {
     const bytes = new TextEncoder().encode(JSON.stringify(frame));
     if (bytes.byteLength > MAX_HARNESS_API_TRANSFER_BYTES) throw new Error("Harness Remote stream item exceeds the bounded transfer limit");
     if (this.outgoingTransfers.size >= MAX_ACTIVE_TRANSFERS3) throw new Error("Too many Harness Remote response transfers are active");
-    const transferId = randomUUID17();
+    const transferId = randomUUID18();
     const totalChunks = Math.ceil(bytes.byteLength / HARNESS_API_TRANSFER_CHUNK_BYTES);
     let finish;
-    const completed = new Promise((resolve10, reject) => {
-      finish = (error62) => error62 === void 0 ? resolve10() : reject(error62);
+    const completed = new Promise((resolve11, reject) => {
+      finish = (error62) => error62 === void 0 ? resolve11() : reject(error62);
     });
     void completed.catch(() => void 0);
     const transfer = { bytes, totalChunks, nextIndex: 0, touchedAt: Date.now(), finish };
@@ -104275,9 +104914,9 @@ var HarnessRemoteBridge = class {
         throw workspaceFileFailure("WORKSPACE_PATH_DENIED", "The requested workspace path is outside the workspace.", "outside-root");
       }
       const safeBaseRel = await this.verifyWorkspacePathContainment(sessionWorkspace.root, rawBaseFile, endpoint, sessionWorkspace.cwd);
-      const baseCandidate = resolve9(sessionWorkspace.root, safeBaseRel);
-      const baseDir = dirname8(baseCandidate);
-      const targetCandidate = resolve9(baseDir, path);
+      const baseCandidate = resolve10(sessionWorkspace.root, safeBaseRel);
+      const baseDir = dirname10(baseCandidate);
+      const targetCandidate = resolve10(baseDir, path);
       safeRel = await this.verifyWorkspacePathContainment(sessionWorkspace.root, targetCandidate, endpoint, sessionWorkspace.cwd);
     } else {
       const path = typeof args.path === "string" ? args.path : ".";
@@ -104343,9 +104982,9 @@ var HarnessRemoteBridge = class {
    * unchanged: the canonical target must stay inside the canonical root.
    */
   async verifyWorkspacePathContainment(root2, path, endpoint, cwd2 = root2) {
-    const supplied = isAbsolute10(path) ? resolve9(path) : resolve9(root2, path);
-    const cwdRelative = relative5(resolve9(cwd2), supplied);
-    const candidate = isAbsolute10(path) && !isPathOutside(cwdRelative) ? resolve9(root2, cwdRelative) : supplied;
+    const supplied = isAbsolute12(path) ? resolve10(path) : resolve10(root2, path);
+    const cwdRelative = relative5(resolve10(cwd2), supplied);
+    const candidate = isAbsolute12(path) && !isPathOutside(cwdRelative) ? resolve10(root2, cwdRelative) : supplied;
     if (process.platform === "win32") {
       const rootDrive = parse4(root2).root.toLowerCase();
       const candDrive = parse4(candidate).root.toLowerCase();
@@ -104362,10 +105001,10 @@ var HarnessRemoteBridge = class {
         throw workspaceFileFailure("WORKSPACE_PATH_DENIED", "The workspace root is invalid or a symlink.", "root-invalid");
       }
       const rel = relative5(root2, candidate);
-      const parts = rel.split(sep3).filter((p) => p.length > 0 && p !== ".");
+      const parts = rel.split(sep4).filter((p) => p.length > 0 && p !== ".");
       let currentPath = root2;
       for (let i = 0; i < parts.length - 1; i++) {
-        currentPath = join18(currentPath, parts[i]);
+        currentPath = join20(currentPath, parts[i]);
         if (isPathOutside(relative5(root2, currentPath))) {
           throw workspaceFileFailure("WORKSPACE_PATH_DENIED", "The requested workspace path is outside the workspace.", "outside-root");
         }
@@ -104401,7 +105040,7 @@ var HarnessRemoteBridge = class {
         throw workspaceFileFailure("WORKSPACE_TOO_LARGE", "The requested workspace file is too large.", "too-large");
       }
       const safeRel = canonicalRel === "" ? "." : process.platform === "win32" ? canonicalRel.replaceAll("\\", "/") : canonicalRel;
-      const dispatchedCandidate = resolve9(root2, safeRel);
+      const dispatchedCandidate = resolve10(root2, safeRel);
       const dispatchedCanonical = await realpath7(dispatchedCandidate);
       const dispatchedRel = relative5(root2, dispatchedCanonical);
       if (isPathOutside(dispatchedRel)) {
@@ -104416,7 +105055,7 @@ var HarnessRemoteBridge = class {
   }
 };
 function isPathOutside(rel) {
-  if (rel === ".." || isAbsolute10(rel)) return true;
+  if (rel === ".." || isAbsolute12(rel)) return true;
   if (process.platform === "win32") {
     return rel.startsWith("..\\") || rel.startsWith("../");
   }
@@ -104792,7 +105431,7 @@ function remoteOwnedBundleRow(row, plugin) {
 }
 
 // packages/plugin/src/remote-compaction-operations.ts
-import { randomUUID as randomUUID18 } from "node:crypto";
+import { randomUUID as randomUUID19 } from "node:crypto";
 var MIN_BUDGET_MS = 6e4;
 var MAX_BUDGET_MS = 72e5;
 var DEFAULT_BUDGET_MS = 18e5;
@@ -104888,11 +105527,11 @@ var RemoteCompactionOperations = class {
   createOperation(params, owner, budgetMs) {
     let resolveCommandSettled = () => {
     };
-    const commandSettled = new Promise((resolve10) => {
-      resolveCommandSettled = resolve10;
+    const commandSettled = new Promise((resolve11) => {
+      resolveCommandSettled = resolve11;
     });
     return {
-      operationId: randomUUID18(),
+      operationId: randomUUID19(),
       requestId: params.requestId,
       sessionId: params.sessionId,
       ownerDeviceId: owner.deviceId,
@@ -105082,7 +105721,7 @@ function sanitizeMessage(message) {
   return message.length <= 2e3 ? message : `${message.slice(0, 2e3)}\u2026`;
 }
 function delay(ms) {
-  return new Promise((resolve10) => setTimeout(resolve10, ms));
+  return new Promise((resolve11) => setTimeout(resolve11, ms));
 }
 function readCompactionConfirmation(result, acceptedAt, commandId) {
   if (result.ok !== true || !isRecord23(result.value)) return { kind: "unknown" };
@@ -105202,7 +105841,7 @@ function createAcpSourcePort(createPeer, host, backend) {
       return result;
     }
   };
-  const facade = new AcpVirtualHarness(new AgentAcpClient(core, ["agent.acp.antigravity.model-load.v1"]), host, backend);
+  const facade = new AcpVirtualHarness(new AgentAcpClient(core, [backend === "claude" ? "agent.acp.claude.v1" : "agent.acp.antigravity.model-load.v1"]), host, backend);
   return {
     list: () => facade.sourceCatalog(),
     read: (nativeId) => facade.sourceSnapshot(nativeId),
@@ -105935,12 +106574,12 @@ function createPluginRouteDispatcher(readConnection, readPort, peer) {
     return { status: response.status, json: json2 };
   };
 }
-function withSignal(pending, signal) {
-  return new Promise((resolve10, reject) => {
+function withSignal(pending2, signal) {
+  return new Promise((resolve11, reject) => {
     const onAbort = () => reject(signal.reason);
     signal.addEventListener("abort", onAbort, { once: true });
     if (signal.aborted) onAbort();
-    void pending.then(resolve10, reject).finally(() => signal.removeEventListener("abort", onAbort));
+    void pending2.then(resolve11, reject).finally(() => signal.removeEventListener("abort", onAbort));
   });
 }
 
@@ -105960,7 +106599,7 @@ var workspaceSchema = object5(
   { backend: string8, workspaceId: string8, path: string8, title: string8 },
   ["backend", "workspaceId", "path", "title"]
 );
-function remoteDiscoveryTools(resolve10) {
+function remoteDiscoveryTools(resolve11) {
   const output2 = (schema) => ({
     schema,
     render: (_args, value) => [{ type: "text", text: JSON.stringify(value) }]
@@ -105968,12 +106607,12 @@ function remoteDiscoveryTools(resolve10) {
   const run = async (signal, query) => {
     const lifetime = AbortSignal.any([signal, AbortSignal.timeout(12e4)]);
     lifetime.throwIfAborted();
-    const client = resolve10();
+    const client = resolve11();
     if (client === void 0) throw new Error("REMOTE_UNAVAILABLE: Configure Remote and sign in through the local Remote panel first.");
     try {
       const result = await query(client, lifetime);
       lifetime.throwIfAborted();
-      if (resolve10() !== client) throw new Error("Remote runtime changed.");
+      if (resolve11() !== client) throw new Error("Remote runtime changed.");
       return result;
     } catch {
       lifetime.throwIfAborted();
@@ -106013,7 +106652,7 @@ function remoteDiscoveryTools(resolve10) {
     }
   ];
 }
-function remoteSessionTools(resolve10) {
+function remoteSessionTools(resolve11) {
   const target3 = {
     hostId: { ...string8, description: "Exact hostId from remote_list_hosts." },
     backend: { type: "string", enum: ["harness"], description: "Session operations currently support native Harness only." },
@@ -106074,11 +106713,11 @@ function remoteSessionTools(resolve10) {
       sessionToolInputs[name2].parse(args);
       const signal = AbortSignal.any([exec2.signal, AbortSignal.timeout(name2 === "remote_upload_file" ? 60 * 6e4 : 12e4)]);
       signal.throwIfAborted();
-      const client = resolve10();
+      const client = resolve11();
       if (!client) throw new Error("REMOTE_UNAVAILABLE: Sign in through the local Remote panel.");
       try {
         const result = await client.runSessionTool(name2, args, signal);
-        if (resolve10() !== client) throw new RemoteSessionToolError("REMOTE_AUTHORITY_CHANGED: Inspect remote state; do not replay mutations.");
+        if (resolve11() !== client) throw new RemoteSessionToolError("REMOTE_AUTHORITY_CHANGED: Inspect remote state; do not replay mutations.");
         return result;
       } catch (error62) {
         if (error62 instanceof RemoteSessionToolError) throw error62;
@@ -106087,10 +106726,10 @@ function remoteSessionTools(resolve10) {
     }
   }));
 }
-function installRemoteDiscoveryTools(ctx, resolve10) {
+function installRemoteDiscoveryTools(ctx, resolve11) {
   ctx.inject(["tools"], (toolContext) => {
     const tools = toolContext.get("tools");
-    for (const definition of [...remoteDiscoveryTools(resolve10), ...remoteSessionTools(resolve10)]) {
+    for (const definition of [...remoteDiscoveryTools(resolve11), ...remoteSessionTools(resolve11)]) {
       toolContext.effect(() => tools.register(definition));
     }
   });
@@ -106101,15 +106740,15 @@ var PUMP_KEY = Symbol.for("ds-harness-remote.hmr-safe-settings-pump");
 function createPump() {
   const queue = [];
   let wake;
-  let sleeping = new Promise((resolve10) => {
-    wake = resolve10;
+  let sleeping = new Promise((resolve11) => {
+    wake = resolve11;
   });
   void (async () => {
     for (; ; ) {
       if (queue.length === 0) {
         await sleeping;
-        sleeping = new Promise((resolve10) => {
-          wake = resolve10;
+        sleeping = new Promise((resolve11) => {
+          wake = resolve11;
         });
       }
       const job = queue.shift();
@@ -106123,8 +106762,8 @@ function createPump() {
   })();
   return {
     enqueue(run) {
-      return new Promise((resolve10, reject) => {
-        queue.push({ run, resolve: resolve10, reject });
+      return new Promise((resolve11, reject) => {
+        queue.push({ run, resolve: resolve11, reject });
         wake();
       });
     }
@@ -106200,20 +106839,20 @@ var PluginUpdateChecker = class {
    * before the mirror is consulted.
    */
   fetchLatestVersion() {
-    return new Promise((resolve10) => {
-      let pending = DIST_TAG_URLS.length;
+    return new Promise((resolve11) => {
+      let pending2 = DIST_TAG_URLS.length;
       let settled = false;
       const settle2 = (latest) => {
         if (settled) return;
         if (latest !== void 0) {
           settled = true;
-          resolve10(latest);
+          resolve11(latest);
           return;
         }
-        pending -= 1;
-        if (pending === 0) resolve10(void 0);
+        pending2 -= 1;
+        if (pending2 === 0) resolve11(void 0);
       };
-      if (pending === 0) {
+      if (pending2 === 0) {
         settle2(void 0);
         return;
       }
@@ -106242,7 +106881,7 @@ var PluginUpdateChecker = class {
 };
 
 // packages/plugin/src/plugin-self-update.ts
-import { randomUUID as randomUUID19 } from "node:crypto";
+import { randomUUID as randomUUID20 } from "node:crypto";
 
 // packages/plugin/src/version-compare.ts
 var VERSION_PATTERN = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/;
@@ -106288,7 +106927,7 @@ function compareVersions(left, right) {
 // packages/plugin/src/plugin-self-update.ts
 var REMOTE_PLUGIN_PACKAGE = "ds-harness-remote";
 var LocalPluginUpgrade = class {
-  constructor(checker, manager, subscribe, requestId = randomUUID19) {
+  constructor(checker, manager, subscribe, requestId = randomUUID20) {
     this.checker = checker;
     this.manager = manager;
     this.subscribe = subscribe;
@@ -106356,10 +106995,10 @@ var LocalPluginUpgrade = class {
     const requestId = this.requestId();
     let dispose = () => {
     };
-    const started = new Promise((resolve10) => {
+    const started = new Promise((resolve11) => {
       dispose = this.subscribe((event) => {
         if (event.requestId !== requestId) return;
-        if (event.step === "removing" || event.step === "installing") resolve10({ status: "started" });
+        if (event.step === "removing" || event.step === "installing") resolve11({ status: "started" });
       });
     });
     try {
@@ -106514,7 +107153,7 @@ function decodeBase64(value) {
 // packages/plugin/src/cli.ts
 import { stat as stat11 } from "node:fs/promises";
 import { hostname as hostname5 } from "node:os";
-import { join as join19 } from "node:path";
+import { join as join21 } from "node:path";
 var QR_POLL_INTERVAL_MS = 2e3;
 var TERMINAL_QR_MARGIN = 4;
 async function runCli(args = process.argv.slice(2), dependencies = {}) {
@@ -106606,7 +107245,7 @@ async function status(args, runtime) {
     `Server: ${serverUrl}`,
     "Host control: enabled"
   ];
-  if (!await exists3(join19(directory, "device.json"))) {
+  if (!await exists3(join21(directory, "device.json"))) {
     lines.push("Device: not initialized", "Authorization: logged out", "Credential: unavailable");
     write2(runtime.stdout, `${lines.join("\n")}
 
@@ -106666,9 +107305,9 @@ async function logout(args, runtime) {
   }
   const directory = serverStorageDirectory(root2, serverUrl, "host");
   const [hasDevice, hasKey, hasCredentials] = await Promise.all([
-    exists3(join19(directory, "device.json")),
-    exists3(join19(directory, "device.key")),
-    exists3(join19(directory, "server-credentials.json"))
+    exists3(join21(directory, "device.json")),
+    exists3(join21(directory, "device.key")),
+    exists3(join21(directory, "server-credentials.json"))
   ]);
   if (!hasDevice && !hasKey && !hasCredentials) {
     await new ServerCredentialStore(directory).clear();
@@ -106734,7 +107373,7 @@ function resolveDependencies(input4) {
     stdout: input4.stdout ?? process.stdout,
     stderr: input4.stderr ?? process.stderr,
     now: input4.now ?? Date.now,
-    wait: input4.wait ?? ((milliseconds) => new Promise((resolve10) => setTimeout(resolve10, milliseconds))),
+    wait: input4.wait ?? ((milliseconds) => new Promise((resolve11) => setTimeout(resolve11, milliseconds))),
     renderQr: input4.renderQr ?? renderTerminalQr,
     createIdentityStore: input4.createIdentityStore ?? ((options) => new IdentityStore(options)),
     createHostApi: input4.createHostApi ?? ((serverUrl, store) => new HostServerApi(serverUrl, store))
@@ -107207,8 +107846,8 @@ function resolveLogProfileName(ctx) {
   const baseDir = ctx.root?.baseDir;
   if (typeof baseDir === "string" && baseDir.trim().length > 0) {
     const trimmed = baseDir.trim();
-    if (basename9(dirname9(trimmed)) === "profiles") {
-      const segment = basename9(trimmed);
+    if (basename10(dirname11(trimmed)) === "profiles") {
+      const segment = basename10(trimmed);
       if (segment.length > 0) return segment;
     }
   }

@@ -294,6 +294,13 @@ export class AntigravityAcpClient implements CursorAcpLike {
 
     const sessionId = typeof (params as Record<string, unknown>)?.sessionId === 'string'
       ? (params as Record<string, unknown>).sessionId as string : undefined
+    if (!this.sessionWorker && method === 'session/cancel' && sessionId !== undefined) {
+      const worker = this.sessions.get(sessionId) ?? (sessionId === this.activeConversationId && this.process ? this : undefined)
+      if (!worker) return { cancelled: true }
+      if (worker !== this) return worker.call(method, params, timeoutMs)
+      await this.cancelTurn()
+      return { cancelled: true }
+    }
     if (sessionId !== undefined && this.selecting.has(sessionId)) throw new AntigravityAcpError('PROMPT_IN_PROGRESS', 'A model change is in progress.')
     if (!this.sessionWorker && sessionId !== undefined) {
       const worker = this.sessions.get(sessionId) ?? (sessionId === this.activeConversationId && this.process ? this : undefined)
@@ -303,7 +310,7 @@ export class AntigravityAcpClient implements CursorAcpLike {
         this.selecting.add(sessionId)
         if (worker) clearTimeout(worker.idleTimer)
         try {
-          const checkDisk = method === 'session/prompt' && worker && (worker === this || worker.syncedTranscriptMtimeMs > 0)
+          const checkDisk = method === 'session/prompt' && worker && worker.syncedTranscriptMtimeMs > 0
           const stale = checkDisk && await worker.readTranscriptMtimeMs(sessionId) > worker.syncedTranscriptMtimeMs + 50
           if (!worker?.isReady() || stale) {
             const requestedCwd = (params as { cwd?: unknown }).cwd

@@ -14,7 +14,7 @@ const codex = z.strictObject({
 export function parseSources(value: unknown): DirectSourceConfig[] {
     if (Array.isArray(value) && value.some(source => source && typeof source === 'object' && source.engine === 'dsh')) throw new Error('The HAPI-owned DSH source has been retired. Recover its exact session aliases offline and pair the original DSH Host; do not create a replacement Agent.');
     const sources = z.array(z.discriminatedUnion('engine', [codex,
-        z.strictObject({ id: label, machineId: label, engine: z.literal('antigravity'), cwd: nonempty.optional() })])).max(32).parse(value);
+        z.strictObject({ id: label, machineId: label, engine: z.enum(['antigravity', 'claude']), cwd: nonempty.optional() })])).max(32).parse(value);
     const ids = new Set<string>();
     for (const source of sources) {
         if (ids.has(source.id)) throw new Error('Source IDs must be unique on one Host');

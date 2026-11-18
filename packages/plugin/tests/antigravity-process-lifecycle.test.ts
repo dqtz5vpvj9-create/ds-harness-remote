@@ -40,7 +40,7 @@ function fakeChild(id: string, args: string[], cwd?: string) {
   const child = Object.assign(new EventEmitter(), {
     stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
     id, args, cwd, killed: false, exitCode: null,
-    kill() { this.killed = true; this.emit('exit', null, 'SIGTERM'); return true },
+    kill() { child.killed = true; child.emit('exit', null, 'SIGTERM'); return true },
   })
   queueMicrotask(() => child.stdout.write(JSON.stringify({ event: 'init', conversation_id: id }) + '\n'))
   return child

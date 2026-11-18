@@ -16,6 +16,9 @@ import {
   type CursorAcpInbound,
   type CursorAcpLike,
 } from './adapters/cursor-process.js'
+import { candidateBinaryPaths, defaultCheckExecutable } from './backend-installer.js'
+import { ClaudeCliAcpClient } from './adapters/claude-cli-process.js'
+import { discoverClaudeSessions, discoverClaudeWorkspaces, loadClaudeTranscriptEvents, locateClaudeTranscript } from './adapters/claude/transcript-loader.js'
 import { ClaudeAcpClient } from './adapters/claude-process.js'
 import { HermesAcpClient } from './adapters/hermes-process.js'
 import { PiAcpClient } from './adapters/pi-process.js'
@@ -152,6 +155,12 @@ export class AcpRemoteGateway {
       if (backend.id === 'antigravity') {
         return new AntigravityAcpClient(binary, targetLogger, undefined, { args: backend.args, cwd: backend.cwd })
       }
+      if (backend.id === 'claude' && binary === 'claude-agent-acp') {
+        // Resolve the default without launching npm or a probe process.
+        binary = candidateBinaryPaths('claude', { npmPrefix: process.env.npm_config_prefix ?? '' })
+          .find(path => defaultCheckExecutable(path)) ?? binary
+      }
+      if (backend.id === 'claude' && /^claude(?:\.(?:exe|cmd))?$/i.test(basename(binary))) return new ClaudeCliAcpClient(binary, { args: backend.args })
       if (backend.id === 'claude') return new ClaudeAcpClient(binary, targetLogger, undefined, { args: backend.args, cwd: backend.cwd })
       if (backend.id === 'hermes') return new HermesAcpClient(binary, targetLogger, undefined, { args: backend.args, cwd: backend.cwd })
       if (backend.id === 'pi') return new PiAcpClient(binary, targetLogger, { args: backend.args, cwd: backend.cwd })
@@ -366,6 +375,21 @@ export class AcpRemoteGateway {
 
     if (call.method === 'dsh/workspaceList') {
       const requestedBackend = typeof call.params.backend === 'string' ? call.params.backend : this.defaultBackend()
+      if (requestedBackend === 'claude') {
+        const client = this.requireAcp('claude')
+        if (client instanceof ClaudeCliAcpClient || client instanceof ClaudeAcpClient) {
+          const local = await discoverClaudeWorkspaces()
+          assertCurrent()
+          if (local.length || client instanceof ClaudeCliAcpClient) {
+            const existing = []
+            for (const workspace of local) {
+              if (await this.requireExistingDirectory(workspace.path).catch(() => undefined)) existing.push(workspace)
+            }
+            assertCurrent()
+            return existing
+          }
+        }
+      }
       if (isCatalogBackend(requestedBackend)) {
         const sessions = await this.listCatalogSessions(requestedBackend)
         const discovered = [...new Set(sessions.map(item => item.cwd))].map(path => ({ path, title: basename(path) || 'workspace' }))
@@ -452,7 +476,9 @@ export class AcpRemoteGateway {
         const sessions = await this.listCatalogSessions(backend, cwd)
         sessions.sort((a, b) => (Date.parse(b.updatedAt ?? '') || 0) - (Date.parse(a.updatedAt ?? '') || 0)
           || a.sessionId.localeCompare(b.sessionId))
-        return { items: sessions.slice(0, limit).map(item => ({ conversationId: item.sessionId, title: item.title ?? 'Untitled Session', createdAt: Date.parse(item.updatedAt ?? '') || 0, updatedAt: Date.parse(item.updatedAt ?? '') || 0, cwd: item.cwd })) }
+        const offset = typeof call.params.offset === 'number' ? call.params.offset : 0
+        return { items: sessions.slice(offset, offset + limit).map(item => ({ conversationId: item.sessionId, title: item.title ?? 'Untitled Session', createdAt: item.createdAt ?? (Date.parse(item.updatedAt ?? '') || 0), updatedAt: Date.parse(item.updatedAt ?? '') || 0, cwd: item.cwd,
+          ...(item.parentNativeId && { parentNativeId: item.parentNativeId }), ...(item.agentRole && { agentRole: item.agentRole }) })) }
       }
       return { items: [] }
     }
@@ -797,6 +823,9 @@ export class AcpRemoteGateway {
         assertCurrent()
         if (this.requireAcp(backend) !== client) {
           throw new RpcError('CURSOR_UNAVAILABLE', `The ${backend} ACP backend is not ready.`)
+        }
+        if (backend === 'claude' && client instanceof ClaudeAcpClient && await locateClaudeTranscript(conversationId, undefined, cwd)) {
+          return await loadClaudeTranscriptEvents(conversationId, 'claude:' + conversationId, undefined, cwd)
         }
         return await client.history(conversationId, cwd)
       } finally {
@@ -1412,13 +1441,18 @@ export class AcpRemoteGateway {
     } }
   }
 
-  private async listCatalogSessions(backend: CatalogBackend, cwd?: string): Promise<Array<{ sessionId: string; cwd: string; title?: string; updatedAt?: string }>> {
+  private async listCatalogSessions(backend: CatalogBackend, cwd?: string): Promise<Array<{ sessionId: string; cwd: string; title?: string; updatedAt?: string; createdAt?: number; parentNativeId?: string; agentRole?: string }>> {
     const { client, assertCurrent } = this.captureCatalogClient(backend)
-    const items: Array<{ sessionId: string; cwd: string; title?: string; updatedAt?: string }> = []
+    const items: Array<{ sessionId: string; cwd: string; title?: string; updatedAt?: string; createdAt?: number; parentNativeId?: string; agentRole?: string }> = []
     let cursor: string | undefined
     const seen = new Set<string>()
     for (let page = 0; page < 100; page++) {
-      const result = await client.call('session/list', { ...(cwd ? { cwd } : {}), ...(cursor ? { cursor } : {}) })
+      let local
+      if (backend === 'claude' && client instanceof ClaudeAcpClient) {
+        const rows = await discoverClaudeSessions(cwd)
+        if (rows.length) local = { sessions: rows.map(row => ({ ...row, sessionId: row.conversationId, updatedAt: new Date(row.updatedAt).toISOString() })) }
+      }
+      const result = local ?? await client.call('session/list', { ...(cwd ? { cwd } : {}), ...(cursor ? { cursor } : {}) })
       assertCurrent()
       if (!isRecord(result) || !Array.isArray(result.sessions)
         || (result.nextCursor != null && (typeof result.nextCursor !== 'string' || result.nextCursor.length === 0))) {
@@ -1438,6 +1472,9 @@ export class AcpRemoteGateway {
         this.sessionBackends.set(item.sessionId, backend)
         if (backend === 'opencode' && item.archived === true) continue
         items.push({ sessionId: item.sessionId, cwd: canonical,
+          ...(typeof item.createdAt === 'number' && { createdAt: item.createdAt }),
+          ...(typeof item.parentNativeId === 'string' && { parentNativeId: item.parentNativeId }),
+          ...(typeof item.agentRole === 'string' && { agentRole: item.agentRole }),
           ...(typeof item.title === 'string' ? { title: item.title } : {}),
           ...(typeof item.updatedAt === 'string' ? { updatedAt: item.updatedAt } : {}) })
       }

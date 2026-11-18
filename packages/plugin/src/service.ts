@@ -534,7 +534,7 @@ export class HostPluginRuntime {
     return this.acp.status()
   }
 
-  createAcpSourcePort(backend: 'antigravity') {
+  createAcpSourcePort(backend: 'antigravity' | 'claude') {
     const identity = this.currentIdentity()
     return createAcpSourcePort(publish => {
       const peer = this.acp.createPeer({ connectionId: `source:${identity.deviceId}:${crypto.randomUUID()}`,

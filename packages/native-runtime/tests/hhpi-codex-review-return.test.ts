@@ -147,13 +147,16 @@ test('sparse native pages materialize an 80-tool turn through its boundary and s
         f.item('long', 122, 'agentMessage', { text: 'Checks complete' });
         const request = { sessionId: f.sessionId };
         const latest = await f.source.read(request);
-        const summary = latest.turns?.find(row => row.turn === 40);
+        assert.equal(latest.hasBefore, true);
+        assert.ok(f.calls.filter(call => call.method === 'thread/items/list').every(call => (call.params as { limit: number }).limit <= 20));
+        const older = await f.source.read({ ...request, before: latest.after! + 1 });
+        const summary = older.turns?.find(row => row.turn === 40);
         assert.ok(summary);
         assert.equal(summary.anchorSeq, 41 * 8 + 1);
         assert.equal(summary.toolCount, 80);
-        assert.equal(latest.hasBefore, false);
-        assert.match(JSON.stringify(latest.entries), /original answer/);
-        for (const page of [latest, await f.source.read({ ...request, before: latest.after! + 1 }),
+        assert.equal(older.hasBefore, false);
+        assert.match(JSON.stringify(older.entries), /original answer/);
+        for (const page of [older,
             await f.source.read({ ...request, around: summary.anchorSeq }), await f.source.read({ ...request, after: 37 * 8 + 7 })]) {
             assert.equal(page.entries.filter(row => row.event.type === 'tool/call').length, 80);
             assert.ok(page.entries.some(row => row.event.seq === summary.anchorSeq));

@@ -6,7 +6,7 @@ import { AcpVirtualHarness } from './virtual-harness.js'
 
 /** An independent local owner peer; no global active-host or publisher slot. */
 export function createAcpSourcePort(createPeer: (publish: PublishAcpFrame) => AcpPeerBridge,
-  host: { deviceId: string; name: string }, backend: 'antigravity') {
+  host: { deviceId: string; name: string }, backend: 'antigravity' | 'claude') {
   const listeners = new Set<(event: EventPayload) => void>()
   const peer = createPeer(async (event, data) => {
     for (const listener of listeners) listener({ event, data } as EventPayload)
@@ -32,7 +32,7 @@ export function createAcpSourcePort(createPeer: (publish: PublishAcpFrame) => Ac
       return result as T
     },
   }
-  const facade = new AcpVirtualHarness(new AgentAcpClient(core, ['agent.acp.antigravity.model-load.v1']), host, backend)
+  const facade = new AcpVirtualHarness(new AgentAcpClient(core, [backend === 'claude' ? 'agent.acp.claude.v1' : 'agent.acp.antigravity.model-load.v1']), host, backend)
   return {
     list: () => facade.sourceCatalog(),
     read: (nativeId: string) => facade.sourceSnapshot(nativeId),

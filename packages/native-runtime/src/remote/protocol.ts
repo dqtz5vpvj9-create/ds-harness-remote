@@ -130,5 +130,5 @@ export interface DirectCodexConfig {
     historyMetadata?: { command: string; args?: string[] };
 }
 /** Native DSH uses its official paired Host, without an HHPI adapter. */
-export interface DirectAcpConfig { id: string; machineId: string; engine: 'antigravity'; cwd?: string }
+export interface DirectAcpConfig { id: string; machineId: string; engine: 'antigravity' | 'claude'; cwd?: string }
 export type DirectSourceConfig = DirectCodexConfig | DirectAcpConfig;

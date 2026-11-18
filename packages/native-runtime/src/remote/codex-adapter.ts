@@ -662,8 +662,7 @@ export class DirectCodexAdapter implements SourceAdapter {
         if (!cachedOfflineHead && (owner.dirty || owner.full || owner.rewrite) && !owner.preparing
             && (request.before === undefined || owner.full || owner.rewrite)) await this.refresh(owner, owner.full, signal);
         let range = owner.history!.index.cached<NativeSourceRange>('native-source-tail');
-        if (request.before !== undefined || request.after !== undefined || request.around !== undefined || range === undefined
-            || !cachedOfflineHead && (request.limit ?? 160) === 160 && range.hasBefore && range.nativeLimit !== TURN_PAGE_NATIVE_LIMIT) {
+        if (request.before !== undefined || request.after !== undefined || request.around !== undefined || range === undefined) {
             range = await this.readNativePage(owner, request, false, signal);
         }
         const page = owner.history!.index.read(request, { from: range.first ?? Number.MAX_SAFE_INTEGER, through: range.last ?? 0,
@@ -779,7 +778,8 @@ export class DirectCodexAdapter implements SourceAdapter {
             : owner.observation.capture(() => this.rpc.currentGeneration, () => owner.history, () => index.epoch, () => index.version);
         // A terminal record alone has no readable body. Include its adjacent
         // native item even when a small event page asks for only one record.
-        const aligned = !userOnly && (request.limit ?? 160) === 160;
+        const aligned = !userOnly && (request.limit ?? 160) === 160
+            && (request.before !== undefined || request.after !== undefined || request.around !== undefined);
         let query: NativeMetadataRequest = { home: initialized.codexHome, threadId: owner.native.id,
             limit: aligned ? TURN_PAGE_NATIVE_LIMIT : Math.max(2, Math.ceil((request.limit ?? 160) / 8)), ...(userOnly ? { userOnly: true } : {}),
             ...(request.before === undefined ? {} : { before: Math.floor((request.before - 1) / 8) }),

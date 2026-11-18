@@ -138,6 +138,11 @@ export function candidateBinaryPaths(id: string, options: CandidateScanOptions =
     if (resolvedPrefix) {
       npmBinDirs.push(platform === 'win32' ? resolvedPrefix : pJoin(resolvedPrefix, 'bin'))
     }
+    if (id === 'claude') {
+      for (const dir of (env.PATH ?? '').split(platform === 'win32' ? ';' : ':')) {
+        if ((platform === 'win32' ? win32 : posix).isAbsolute(dir)) npmBinDirs.push(dir)
+      }
+    }
     if (platform === 'win32') {
       if (appData) npmBinDirs.push(pJoin(appData, 'npm'))
       npmBinDirs.push('D:\\npm-global', 'C:\\npm-global')
@@ -186,6 +191,8 @@ export function candidateBinaryPaths(id: string, options: CandidateScanOptions =
         for (const dir of npmBinDirs) {
           candidates.push(pJoin(dir, 'claude-agent-acp.cmd'), pJoin(dir, 'claude-agent-acp.exe'))
         }
+        candidates.push(pJoin(home, '.local', 'bin', 'claude.exe'), pJoin(localAppData, 'Programs', 'claude', 'claude.exe'))
+        for (const dir of npmBinDirs) candidates.push(pJoin(dir, 'claude.cmd'), pJoin(dir, 'claude.exe'))
         break
       case 'pi':
         for (const dir of npmBinDirs) {
@@ -241,6 +248,8 @@ export function candidateBinaryPaths(id: string, options: CandidateScanOptions =
         for (const dir of npmBinDirs) {
           candidates.push(pJoin(dir, 'claude-agent-acp'))
         }
+        candidates.push(pJoin(home, '.local', 'bin', 'claude'))
+        for (const dir of npmBinDirs) candidates.push(pJoin(dir, 'claude'))
         break
       case 'opencode':
         candidates.push(

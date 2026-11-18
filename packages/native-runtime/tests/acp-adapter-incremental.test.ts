@@ -17,9 +17,9 @@ function entry(seq: number, turn = seq + 1) {
     return { type: 'event', event: Object.freeze({ type: 'turn/start' as const, seq, time: 1, data: Object.freeze({ turn }) }) } as const;
 }
 
-async function fixture(t: TestContext, nativeId: string) {
+async function fixture(t: TestContext, nativeId: string, engine: 'antigravity' | 'claude' = 'antigravity') {
     const directory = await mkdtemp(join(tmpdir(), 'acp-incremental-'));
-    const config = { id: 'agy', machineId: 'test', engine: 'antigravity' as const };
+    const config = { id: engine === 'claude' ? 'claude' : 'agy', machineId: 'test', engine };
     const sessionId = sourceSessionId({ machineId: config.machineId, sourceId: config.id, engine: config.engine, nativeId });
     const value: AcpSourceSnapshot = { nativeId, cwd: directory, updatedAt: 1, title: 'Child', running: false, entries: [entry(0)] };
     let reads = 0;
@@ -132,3 +132,49 @@ test('resume context identifies the native Antigravity conversation and its host
         platformFamily: process.platform === 'win32' ? 'windows' : 'unix',
     });
 });
+
+for (const subagent of [false, true]) {
+    test(`Claude direct source follows terminal appends to ${subagent ? 'subagent' : 'root'} history`, { timeout: 5000 }, async t => {
+        const nativeId = subagent ? 'agent-child' : 'conversation';
+        const { adapter, value, directory, sessionId, reads } = await fixture(t, nativeId, 'claude');
+        const home = process.env.HOME, profile = process.env.USERPROFILE;
+        process.env.HOME = process.env.USERPROFILE = directory;
+        t.after(() => {
+            if (home === undefined) delete process.env.HOME; else process.env.HOME = home;
+            if (profile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = profile;
+        });
+        const project = join(directory, '.claude/projects/slug');
+        const parent = subagent ? join(project, 'parent/subagents') : project;
+        await mkdir(parent, { recursive: true });
+        const file = join(parent, nativeId + '.jsonl');
+        await appendFile(file, '{}\n');
+        const config = { id: 'claude', machineId: 'test', engine: 'claude', cwd: directory };
+        const { parseSources } = await import('../src/remote/config.ts');
+        const { sourceResumeContext } = await import('../src/workspace/source-navigation-api.ts');
+        assert.deepEqual(parseSources([config]), [config]);
+        const signal = new AbortController();
+        const resume = sourceResumeContext.parse(await adapter.resumeContext(sessionId, signal.signal));
+        assert.equal(resume.engine, 'claude');
+        assert.equal(resume.nativeId, nativeId);
+        assert.equal((await adapter.nativeAccess.capabilities()).runtime, 'Claude');
+        if (subagent) {
+            value.parentNativeId = 'parent';
+            value.agentRole = 'Reviewer';
+            assert.deepEqual((await adapter.list())[0]!.agent, { provider: 'claude', model: '', parentNativeId: 'parent', agentRole: 'Reviewer' });
+        }
+        const page = await adapter.read({ sessionId });
+        const priorReads = reads();
+        const stream = adapter.changes({ sessionId, epoch: page.epoch, version: page.version }, signal.signal);
+        const frame = stream.next();
+        try {
+            while (reads() === priorReads) await delay(2);
+            value.entries!.push(entry(1));
+            const started = performance.now();
+            await appendFile(file, '{}\n');
+            assert.equal((await frame).value?.upserts.length, 1);
+            const elapsed = performance.now() - started;
+            assert.ok(elapsed < 600, `watch should wake before polling, got ${elapsed} ms`);
+            t.diagnostic(`Claude file append to change frame ${elapsed.toFixed(1)} ms`);
+        } finally { signal.abort(); await stream.return(undefined); }
+    });
+}

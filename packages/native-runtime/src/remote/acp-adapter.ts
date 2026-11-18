@@ -2,8 +2,8 @@
 import { watch, type FSWatcher } from 'node:fs';
 import { homedir } from 'node:os';
 import { createHash } from 'node:crypto';
-import { join, isAbsolute, extname } from 'node:path';
-import { realpath, stat, readFile, mkdir } from 'node:fs/promises';
+import { join, isAbsolute, extname, dirname } from 'node:path';
+import { realpath, stat, readFile, mkdir, glob } from 'node:fs/promises';
 import { writeFileAtomic } from '@deepseek-ai/dsh-atomic-write';
 import type { FileUploadValue } from '@deepseek-ai/dsh-client-file-upload/types';
 import { storedCodexUpload, registerStoredCodexUpload } from './codex-uploads.ts';
@@ -57,9 +57,23 @@ function eventJson(event: object): string {
     return json;
 }
 
-async function watchLocalTranscript(nativeId: string, signal: AbortSignal, wake: () => void): Promise<FSWatcher | undefined> {
+async function watchLocalTranscript(engine: DirectAcpConfig['engine'], nativeId: string, signal: AbortSignal, wake: () => void): Promise<FSWatcher | undefined> {
     if (!/^[A-Za-z0-9_-]{1,256}$/.test(nativeId)) return;
     try {
+        if (engine === 'claude') {
+            const root = await realpath(join(homedir(), '.claude/projects'));
+            const file = nativeId + '.jsonl';
+            for await (const relative of glob([`*/${file}`, `*/*/subagents/${file}`], { cwd: root })) {
+                const path = join(root, relative);
+                if (await realpath(path) !== path || !(await stat(path)).isFile()) continue;
+                const watcher = watch(dirname(path), { signal, persistent: false }, (_event, changed) => {
+                    if (!changed || changed === file) wake();
+                });
+                watcher.on('error', () => watcher.close());
+                return watcher;
+            }
+            return;
+        }
         const brain = await realpath(join(homedir(), '.gemini/antigravity-cli/brain'));
         const logs = join(brain, nativeId, '.system_generated/logs');
         if (await realpath(logs) !== logs || !(await stat(logs)).isDirectory() || signal.aborted) return;
@@ -74,7 +88,7 @@ async function watchLocalTranscript(nativeId: string, signal: AbortSignal, wake:
 export class DirectAcpAdapter implements SourceAdapter {
     readonly id: string;
     readonly machineId: string;
-    readonly engine = 'antigravity';
+    readonly engine: DirectAcpConfig['engine'];
     readonly nativeAccess: NonNullable<SourceAdapter['nativeAccess']>;
     private readonly indexes = new Map<string, SourceEventIndex>();
     // SQLite supplies the restart baseline. Keep accepted fingerprints in memory
@@ -90,12 +104,12 @@ export class DirectAcpAdapter implements SourceAdapter {
 
     constructor(private readonly config: DirectAcpConfig, private readonly directory: string,
         private readonly connect: () => AcpSourcePort, private readonly files: boolean) {
-        this.id = config.id; this.machineId = config.machineId;
+        this.engine = config.engine; this.id = config.id; this.machineId = config.machineId;
         this.operations = new OperationLedger(join(directory, 'operations'));
         this.creations = new CreationLedger(join(directory, 'creations'), JSON.stringify([this.machineId, this.id, this.engine]));
         this.controls = new ReceiptLedger(join(directory, 'controls'));
         this.nativeAccess = {
-            capabilities: async () => ({ protocolVersion: 'remote-acp-v1', runtime: 'Antigravity',
+            capabilities: async () => ({ protocolVersion: 'remote-acp-v1', runtime: this.engine === 'claude' ? 'Claude' : 'Antigravity',
                 methods: { 'session/models': 'read', 'session/selectModel': 'write' }, unavailable: {} }),
             call: (request, lookup, signal) => this.control(request, lookup ?? false, signal),
             reply: async () => { throw new SourceError('UNSUPPORTED', 'This backend does not expose approval replies.'); },
@@ -115,9 +129,9 @@ export class DirectAcpAdapter implements SourceAdapter {
         const identity = { machineId: this.machineId, sourceId: this.id, engine: this.engine, nativeId: value.nativeId };
         return { ...identity, id: sourceSessionId(identity), cwd: value.cwd, title: value.title, updatedAt: value.updatedAt,
             status: value.running ? 'running' : 'idle', activeTurnId: value.running ? value.nativeId : null,
-            capabilities: { send: true, steer: false, cancel: true, approve: false, files: this.files, images: true },
+            capabilities: { send: true, steer: false, cancel: true, approve: false, files: this.files, images: this.engine === 'antigravity' },
             pendingRequests: [], agent: value.parentNativeId || value.agentRole ? {
-                ...(value.selection ?? { provider: 'antigravity', model: '' }),
+                ...(value.selection ?? { provider: this.engine, model: '' }),
                 ...(value.parentNativeId && { parentNativeId: value.parentNativeId }),
                 ...(value.agentRole && { agentRole: value.agentRole }),
             } : value.selection };
@@ -243,10 +257,12 @@ export class DirectAcpAdapter implements SourceAdapter {
         const combined = AbortSignal.any([lifetime, polling.signal]);
         let wake = new AbortController();
         let debounce: ReturnType<typeof setTimeout> | undefined;
-        const watcher = await watchLocalTranscript(nativeId, combined, () => {
+        const onChange = () => {
+            if (this.engine === 'claude') { wake.abort(); return; }
             clearTimeout(debounce);
             debounce = setTimeout(() => wake.abort(), 80);
-        });
+        };
+        let watcher = await watchLocalTranscript(this.engine, nativeId, combined, onChange);
         let work: Promise<void> | undefined;
         let failure: unknown;
         try {
@@ -262,6 +278,7 @@ export class DirectAcpAdapter implements SourceAdapter {
                         if (combined.aborted) break;
                         wake = new AbortController();
                         try {
+                            if (!watcher && this.engine === 'claude') watcher = await watchLocalTranscript(this.engine, nativeId, combined, onChange);
                             await this.refresh(request.sessionId, combined);
                             transientFailures = 0;
                         } catch (error) {
@@ -284,13 +301,14 @@ export class DirectAcpAdapter implements SourceAdapter {
         const nativeId = this.identity(request.sessionId);
         if (!['send', 'cancel'].includes(request.kind))
             throw new SourceError('UNSUPPORTED', 'This backend does not support the requested operation.');
+        if (this.engine === 'claude' && request.images?.length) throw new SourceError('UNSUPPORTED', 'Claude requires text prompts.');
         await this.refresh(request.sessionId);
         const content: Record<string, unknown>[] = [...(request.text ? [{ type: 'text', text: request.text }] : []),
             ...(request.images ?? []).map(image => ({ type: 'image', mediaType: image.mediaType, data: image.data }))];
         for (const receipt of request.files ?? []) {
             const stored = await storedCodexUpload(join(this.directory, 'uploads'), request.sessionId, receipt);
             if (!stored) throw new SourceError('INVALID_REQUEST', 'This attachment receipt is unavailable on the selected source.');
-            if (stored.image && stored.mimeType) {
+            if (this.engine === 'antigravity' && stored.image && stored.mimeType) {
                 const bytes = await readFile(stored.path);
                 if (bytes.length !== stored.bytes || bytes.length > 8 * 1024 * 1024) throw new SourceError('INVALID_REQUEST', 'The source attachment has changed or exceeds its limit.');
                 content.push({ type: 'image', mediaType: stored.mimeType, data: bytes.toString('base64') });

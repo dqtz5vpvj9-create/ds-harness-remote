@@ -1,27 +1,19 @@
 import { AGY_IMAGE_ROOT, stripAgyImageReferences, agyImageReferences, readAgyImage } from './image-store.js'
-import { promises as fs, constants, closeSync, openSync, readSync, realpathSync, statSync, type Stats } from 'node:fs'
+import { promises as fs, constants, closeSync, openSync, readSync, realpathSync, statSync } from 'node:fs'
 import { isDeepStrictEqual } from 'node:util'
 import { MAX_AGENT_ACP_TRANSFER_BYTES } from '@dsh-remote/protocol'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { homedir } from 'node:os'
 import { createRequire } from 'node:module'
+import { type FileCursor, type HydratedSessionEvent, readRange, readDelta, freezeEvent, requireComplete, sameFile, checkSize } from '../transcript-jsonl.js'
 import type { StepLogRecord, SubagentLink } from './types.js'
 import { RpcError } from '../../../safe-error.js'
 
 // Load prefix-only Node builtins natively, including under older Vite runners.
 const nodeRequire = createRequire(import.meta.url)
 
-export interface HydratedSessionEvent {
-  type: 'event'
-  event: {
-    type: string
-    seq: number
-    time: number
-    data: unknown
-    surfaceOp?: 'append'
-  }
-}
+export type { HydratedSessionEvent } from '../transcript-jsonl.js'
 
 export function cleanUserPrompt(raw?: string): string {
   if (!raw) return ''
@@ -34,14 +26,6 @@ export function cleanUserPrompt(raw?: string): string {
 }
 
 const MAX_CACHED_TRANSCRIPTS = 96
-
-interface FileCursor {
-  ino: number
-  size: number
-  mtimeMs: number
-  byteOffset: number
-  needsNewline: boolean
-}
 
 interface Checkpoint {
   recordIndex: number
@@ -79,66 +63,8 @@ export function clearTranscriptLoaderCache(): void {
   lineageIndexes.clear()
 }
 
-function sameFile(cursor: FileCursor | undefined, stat: Stats): boolean {
-  return cursor?.ino === stat.ino && cursor.byteOffset === stat.size && cursor.size === stat.size && cursor.mtimeMs === stat.mtimeMs
-}
-
-function checkSize(size: number): void {
-  if (size > MAX_AGENT_ACP_TRANSFER_BYTES) {
-    throw new RpcError('HISTORY_TOO_LARGE', 'The native transcript exceeds the history transfer limit.')
-  }
-}
-
 function identity(record: StepLogRecord): string {
   return JSON.stringify([record.step_index, record.type, record.created_at])
-}
-
-async function readRange(path: string, stat: Stats, start: number): Promise<Buffer> {
-  const handle = await fs.open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
-  try {
-    const opened = await handle.stat()
-    checkSize(opened.size)
-    if (!opened.isFile()) throw new RpcError('HISTORY_UNAVAILABLE', 'The native transcript is unavailable.')
-    if (opened.dev !== stat.dev || opened.ino !== stat.ino || opened.size < stat.size) {
-      throw new RpcError('HISTORY_INCOMPLETE', 'The native transcript changed during the read.')
-    }
-    const bytes = Buffer.allocUnsafe(stat.size - start)
-    let offset = 0
-    while (offset < bytes.length) {
-      const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, start + offset)
-      if (!bytesRead) throw new RpcError('HISTORY_INCOMPLETE', 'The native transcript changed during the read.')
-      offset += bytesRead
-    }
-    return bytes
-  } finally { await handle.close() }
-}
-
-async function readDelta(path: string, stat: Stats, previous?: FileCursor) {
-  const append = previous !== undefined && previous.ino === stat.ino && stat.size > previous.byteOffset
-    && (stat.size > previous.size || (stat.size === previous.size && stat.mtimeMs === previous.mtimeMs))
-  const start = append ? previous.byteOffset : 0
-  const bytes = await readRange(path, stat, start)
-  const records: StepLogRecord[] = []
-  let needsNewline = append && previous.needsNewline
-  let consumed = 0
-  while (consumed < bytes.length) {
-    const newline = bytes.indexOf(10, consumed)
-    const end = newline < 0 ? bytes.length : newline
-    const line = bytes.toString('utf8', consumed, end)
-    // A complete final value needs no newline until another value arrives.
-    if (needsNewline && /[^ \t\r]/.test(line)) break
-    if (line.trim()) {
-      let record: StepLogRecord
-      try { record = JSON.parse(line) } catch { break }
-      if (!record || typeof record.type !== 'string') break
-      records.push(record)
-      needsNewline = true
-    }
-    if (newline >= 0) needsNewline = false
-    consumed = newline < 0 ? end : newline + 1
-  }
-  const cursor: FileCursor = { ino: stat.ino, size: stat.size, mtimeMs: stat.mtimeMs, byteOffset: start + consumed, needsNewline }
-  return { records, cursor, append }
 }
 
 export async function loadTranscriptEvents(
@@ -196,7 +122,7 @@ async function loadCachedTranscript(path: string, baseDir: string, conversationI
   if (transcripts.size > MAX_CACHED_TRANSCRIPTS) transcripts.delete(transcripts.keys().next().value!)
 
   if (!sameFile(entry.compact, stat)) {
-    const delta = await readDelta(path, stat, entry.compact)
+    const delta = await readDelta<StepLogRecord>(path, stat, entry.compact)
     if (!delta.append) {
       entry.rawRecords = []
       entry.truncatedIndices = []
@@ -216,7 +142,7 @@ async function loadCachedTranscript(path: string, baseDir: string, conversationI
       const fullStat = await fs.stat(fullPath)
       checkSize(fullStat.size)
       if (!sameFile(entry.full, fullStat)) {
-        const delta = await readDelta(fullPath, fullStat, entry.full)
+        const delta = await readDelta<StepLogRecord>(fullPath, fullStat, entry.full)
         if (!delta.append) entry.fullByIdentity.clear()
         for (const record of delta.records) entry.fullByIdentity.set(identity(record), record)
         entry.full = delta.cursor
@@ -238,7 +164,7 @@ async function loadCachedTranscript(path: string, baseDir: string, conversationI
     const record = records[index]!
     const restored = entry.fullByIdentity.get(identity(record))
     if (!restored && index > 0 && entry.fullByIdentity.size > 0
-      && (index >= records.length - 8 || records.slice(index + 1).every(next => next.type === 'GENERIC'))) {
+      && records.slice(index + 1).every(next => next.type === 'GENERIC')) {
       trailingUnflushedTruncated = true
       continue
     }
@@ -251,14 +177,6 @@ async function loadCachedTranscript(path: string, baseDir: string, conversationI
     previous?.sessionId === sessionId ? previous : undefined)
   entry.dirty = false
   return entry.hydrated.events.map(e => ({ ...e }))
-}
-
-// Loader events cross the local source port by reference. Freeze the entire
-// JSON payload once so consumers cannot mutate a previously accepted history.
-function freezeEvent(value: unknown): void {
-  if (!value || typeof value !== 'object' || Object.isFrozen(value)) return
-  for (const child of Object.values(value)) freezeEvent(child)
-  Object.freeze(value)
 }
 
 async function hydrateRecords(conversationId: string, sessionId: string, records: StepLogRecord[],
@@ -438,12 +356,6 @@ async function hydrateRecords(conversationId: string, sessionId: string, records
   }
   for (; i < events.length; i++) freezeEvent(events[i]!.event)
   return { sessionId, trailingUnflushedTruncated, records, events, checkpoint }
-}
-
-function requireComplete(cursor: FileCursor): void {
-  if (cursor.byteOffset < cursor.size) {
-    throw new RpcError('HISTORY_INCOMPLETE', 'The native transcript contains an incomplete or invalid record.')
-  }
 }
 
 export interface DiscoveredSession {

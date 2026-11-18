@@ -129,7 +129,7 @@ export class AgentAcpClient {
     limit?: number,
     signal?: AbortSignal,
   ): Promise<Array<{ conversationId: string; title: string; createdAt: number; updatedAt: number }>> {
-    if (backend === 'antigravity' && limit !== undefined && limit > 100) {
+    if ((backend === 'antigravity' || backend === 'claude') && limit !== undefined && limit > 100) {
       const sessions: Array<{ conversationId: string; title: string; createdAt: number; updatedAt: number }> = []
       while (sessions.length < limit) {
         const count = Math.min(100, limit - sessions.length)

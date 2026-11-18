@@ -208,7 +208,7 @@ export class AcpVirtualHarness implements RemoteTypertGatewayTarget {
     if (!this.sessions.has(id)) await this.sourceCatalog()
     const session = this.sessions.get(id)
     if (!session) throw new Error('The native session was not found in this backend catalog.')
-    if (this.backend === 'antigravity' && !session.running && this.client.loadSessionHistory) {
+    if ((this.backend === 'antigravity' || this.backend === 'claude') && !session.running && this.client.loadSessionHistory) {
       // The source port owns an in-process ACP peer. Use its authorized history
       // call directly so large histories retain immutable event identities.
       const baseline = session.events
@@ -232,7 +232,7 @@ export class AcpVirtualHarness implements RemoteTypertGatewayTarget {
       }
     } else await this.hydrateSession(session)
     if (session.staleHistory && session.events.length === 0) throw new Error('Authoritative native history is unavailable; the retained history has not been replaced.')
-    const entries = this.backend === 'antigravity' && !session.running
+    const entries = (this.backend === 'antigravity' || this.backend === 'claude') && !session.running
       ? session.events.map(entry => ({ ...entry })) : structuredClone(session.events)
     return { ...this.sourceMetadata(session), entries }
   }

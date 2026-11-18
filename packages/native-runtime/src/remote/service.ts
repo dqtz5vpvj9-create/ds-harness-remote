@@ -324,12 +324,12 @@ export function installSources(ctx: Context, sources: readonly DirectSourceConfi
     const adapters = sources.map(source => {
         const cache = join(directory, createHash('sha256').update(JSON.stringify([source.machineId, source.id, source.engine])).digest('hex'));
         uploadReceipts.set(source.id, join(cache, 'uploads'));
-        if (source.engine === 'antigravity') return new DirectAcpAdapter(source, cache, () => {
+        if (source.engine !== 'codex') return new DirectAcpAdapter(source, cache, () => {
             // Optional Remote service: sources also run in Codex-only profiles.
             // Cordis property access requires injection even when it is provided.
-            const runtime = ctx.get('dshRemote') as { createAcpSourcePort(backend: 'antigravity'): AcpSourcePort } | undefined;
+            const runtime = ctx.get('dshRemote') as { createAcpSourcePort(backend: 'antigravity' | 'claude'): AcpSourcePort } | undefined;
             if (!runtime) throw new SourceError('TARGET_UNAVAILABLE', 'The Remote Agent service is unavailable on this Host.');
-            return runtime.createAcpSourcePort('antigravity');
+            return runtime.createAcpSourcePort(source.engine);
         }, workspaces.some(entry => entry.sourceId === source.id));
         return new DirectCodexAdapter(source, cache, { localImageFiles: workspaces.some(entry => entry.sourceId === source.id && entry.provider === 'local-system') });
     });
