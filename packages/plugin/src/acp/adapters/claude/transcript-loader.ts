@@ -191,14 +191,27 @@ export async function discoverClaudeWorkspaces(projectsDir = projects()) {
   return [...workspaces.values()].sort((a, b) => b.updatedAt - a.updatedAt).map(({ updatedAt, ...workspace }) => workspace)
 }
 
+const ACTIVE_TRANSCRIPT_TURN_WINDOW_MS = 15 * 60_000
+
 type Timed = { r: ClaudeRecord; time: number }
 interface Projection {
+  inFlight?: boolean; inFlightExpiresAt?: number
   cursor?: FileCursor; records: number; events: HydratedSessionEvent[]; tail: Timed[]; checkpoint: number; turn: number
 }
 const cache = new Map<string, Projection>()
 const pending = new Map<string, Promise<HydratedSessionEvent[]>>()
 
-function projectTurn(sessionId: string, p: Projection) {
+function claudeTailTurnInFlight(tail: readonly Timed[], now = Date.now()) {
+  const last = tail.at(-1)?.r
+  const time = typeof last?.timestamp === 'string' ? Date.parse(last.timestamp) : NaN
+  if (!last || !Number.isFinite(time) || now - time >= ACTIVE_TRANSCRIPT_TURN_WINDOW_MS || time - now >= 60_000) {
+    return { inFlight: false, expiresAt: 0 }
+  }
+  const inFlight = last.type === 'user' || (last.type === 'assistant' && blocks(last).some(b => b.type === 'tool_use'))
+  return { inFlight, expiresAt: inFlight ? time + ACTIVE_TRANSCRIPT_TURN_WINDOW_MS : 0 }
+}
+
+function projectTurn(sessionId: string, p: Projection, inFlight = false) {
   const events = p.events, turn = p.turn
   let step = 0
   const push = (type: string, data: unknown, time: number, surface = false) => {
@@ -235,10 +248,10 @@ function projectTurn(sessionId: string, p: Projection) {
         push('tool/result', { turn, step, message: { id: id + ':result', role: 'user', source: { kind: 'tool', callId: b.id },
           content: [{ type: 'tool-result', toolCallId: b.id, content, ...(result.block.is_error === true && { isError: true }) }] } }, result.time, true)
       }
-      push('step/end', { turn, step }, result?.time ?? time)
+      if (!inFlight || !tool || result) push('step/end', { turn, step }, result?.time ?? time)
     }
   }
-  push('turn/end', { turn, reason: { kind: 'completed' } }, p.tail.at(-1)!.time)
+  if (!inFlight) push('turn/end', { turn, reason: { kind: 'completed' } }, p.tail.at(-1)!.time)
 }
 
 export async function loadClaudeTranscriptEvents(conversationId: string, sessionId: string, projectsDir = projects(), expectedCwd?: string) {
@@ -247,8 +260,10 @@ export async function loadClaudeTranscriptEvents(conversationId: string, session
     const file = await locateClaudeTranscript(conversationId, projectsDir, expectedCwd)
     if (!file) throw new RpcError('HISTORY_UNAVAILABLE', 'The Claude transcript is unavailable.')
     let p = cache.get(key)
-    if (!p || !sameFile(p.cursor, file.stat)) {
-      const delta = await readDelta<ClaudeRecord>(file.path, file.stat, p?.cursor)
+    const unchanged = p?.cursor && sameFile(p.cursor, file.stat) ? p.cursor : undefined
+    if (!p || !unchanged || (p.inFlight && p.inFlightExpiresAt !== undefined && Date.now() >= p.inFlightExpiresAt)) {
+      const delta = unchanged ? { records: [], cursor: unchanged, append: true }
+        : await readDelta<ClaudeRecord>(file.path, file.stat, p?.cursor)
       if (!p || !delta.append) p = { events: [], records: 0, checkpoint: 0, tail: [], turn: 0 }
       const records = p.records + delta.records.length
       if (!records) requireComplete(delta.cursor)
@@ -263,7 +278,7 @@ export async function loadClaudeTranscriptEvents(conversationId: string, session
         const prompt = human(r)
         const results = r.type === 'user' ? blocks(r).filter(block => block.type === 'tool_result') : []
         if (results.length && p.tail.length) {
-          p.tail.push({ r: { type: 'user', message: { content: results } }, time })
+          p.tail.push({ r: { ...r, message: { content: results } }, time })
         }
         if (r.type === 'user' && !prompt) continue
         if (prompt && p.tail.length) {
@@ -274,7 +289,10 @@ export async function loadClaudeTranscriptEvents(conversationId: string, session
         if (!p.tail.length) p.turn++
         p.tail.push({ r, time })
       }
-      if (p.tail.length) projectTurn(sessionId, p)
+      const { inFlight, expiresAt } = claudeTailTurnInFlight(p.tail)
+      p.inFlight = inFlight
+      p.inFlightExpiresAt = expiresAt
+      if (p.tail.length) projectTurn(sessionId, p, inFlight)
       for (let i = resumeAt; i < previous.length && i < p.events.length; i++) {
         if (previous[i] === p.events[i]) continue
         if (!isDeepStrictEqual(previous[i], p.events[i])) break

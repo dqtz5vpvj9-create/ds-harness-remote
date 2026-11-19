@@ -25,6 +25,29 @@ export function cleanUserPrompt(raw?: string): string {
 }
 
 const MAX_CACHED_TRANSCRIPTS = 96
+const ACTIVE_TRANSCRIPT_TURN_WINDOW_MS = 15 * 60_000
+
+function tailTurnInFlight(records: readonly StepLogRecord[], trailingUnflushedTruncated: boolean, now = Date.now()) {
+  const settled = { inFlight: false, expiresAt: 0 }
+  const last = records.at(-1)
+  if (!last) return settled
+  if (trailingUnflushedTruncated) return { inFlight: true, expiresAt: now + ACTIVE_TRANSCRIPT_TURN_WINDOW_MS }
+  const lastTime = typeof last.created_at === 'string' ? Date.parse(last.created_at) : NaN
+  if (!Number.isFinite(lastTime) || now - lastTime >= ACTIVE_TRANSCRIPT_TURN_WINDOW_MS || lastTime - now >= 60_000) return settled
+  const active = { inFlight: true, expiresAt: lastTime + ACTIVE_TRANSCRIPT_TURN_WINDOW_MS }
+  let pendingAfterPlanner = false
+  for (let i = records.length - 1; i >= 0; i--) {
+    const record = records[i]!
+    if (record.type === 'ERROR_MESSAGE') return settled
+    if (record.type === 'PLANNER_RESPONSE') {
+      const callsTools = (Array.isArray(record.tool_calls) && record.tool_calls.length > 0) || record.truncated_fields?.includes('tool_calls')
+      return callsTools || (record.status && record.status !== 'DONE') || pendingAfterPlanner ? active : settled
+    }
+    if (record.type === 'USER_INPUT' || (i === 0 && record.step_index === 0 && record.type === 'SYSTEM_MESSAGE')) return active
+    if (record.type === 'SYSTEM_MESSAGE' || (record.status && record.status !== 'DONE' && record.status !== 'ERROR')) pendingAfterPlanner = true
+  }
+  return settled
+}
 
 interface Checkpoint {
   recordIndex: number
@@ -38,6 +61,8 @@ interface Checkpoint {
 interface HydratedTranscript {
   sessionId: string
   trailingUnflushedTruncated: boolean
+  inFlight: boolean
+  inFlightExpiresAt: number
   records: StepLogRecord[]
   events: HydratedSessionEvent[]
   checkpoint: Checkpoint
@@ -171,7 +196,8 @@ async function loadCachedTranscript(path: string, baseDir: string, conversationI
     }
   }
   const previous = entry.hydrated
-  if (!entry.dirty && previous?.sessionId === sessionId && !previous.trailingUnflushedTruncated) {
+  if (!entry.dirty && previous?.sessionId === sessionId && !previous.trailingUnflushedTruncated
+    && (!previous.inFlight || Date.now() < previous.inFlightExpiresAt)) {
     return previous.events.map(e => ({ ...e }))
   }
   const records = entry.truncatedIndices.length ? entry.rawRecords.slice() : entry.rawRecords
@@ -359,7 +385,8 @@ async function hydrateRecords(conversationId: string, sessionId: string, records
     }
   }
 
-  if (turnOpen) {
+  const { inFlight, expiresAt } = tailTurnInFlight(records, trailingUnflushedTruncated)
+  if (turnOpen && !inFlight) {
     // Hydration must not extend a settled turn until the time of the read.
     const settledAt = events.at(-1)?.event.time ?? Date.now()
     push('step/end', { turn: currentTurn, step: currentStep }, settledAt)
@@ -372,7 +399,7 @@ async function hydrateRecords(conversationId: string, sessionId: string, records
     i++
   }
   for (; i < events.length; i++) freezeEvent(events[i]!.event)
-  return { sessionId, trailingUnflushedTruncated, records, events, checkpoint }
+  return { sessionId, trailingUnflushedTruncated, inFlight, inFlightExpiresAt: expiresAt, records, events, checkpoint }
 }
 
 export interface DiscoveredSession {

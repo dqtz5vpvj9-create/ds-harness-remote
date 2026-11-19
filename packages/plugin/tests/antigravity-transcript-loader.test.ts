@@ -1,3 +1,4 @@
+import { externalTranscript } from './fixtures/external-transcript.js'
 import { runScenarios } from '../../../scripts/test-scenarios.mjs'
 import { createRequire } from 'node:module'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -48,6 +49,44 @@ function createDatabase() {
 const createdAt = '2026-10-07T00:00:00Z'
 
 describe('TranscriptLoader', () => {
+  it.each(['reply', 'expiry'])('keeps an external tool turn open until %s', async finish => {
+    let now = Date.now()
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+    const stamp = () => new Date(now).toISOString()
+    const path = await writeTranscript('external', [{ type: 'USER_INPUT', step_index: 0, created_at: stamp(), content: 'Run a tool' }])
+    const facade = externalTranscript('antigravity', id => loadTranscriptEvents('external', id, base))
+    const snapshot = () => facade.sourceSnapshot('external')
+    try {
+      const prompt = await snapshot()
+      expect(prompt).toMatchObject({ running: true, updatedAt: now })
+      expect(prompt.entries.at(-1)?.event.type).toBe('user/message')
+      now += 1000
+      await appendFile(path, JSON.stringify({ type: 'PLANNER_RESPONSE', step_index: 1, created_at: stamp(), status: 'DONE',
+        tool_calls: [{ name: 'shell', args: {} }] }) + '\n')
+      const calling = await snapshot()
+      expect(calling.running).toBe(true)
+      expect(calling.entries.at(-1)?.event.type).toBe('tool/call')
+      now += 1000
+      await appendFile(path, JSON.stringify({ type: 'GENERIC', step_index: 2, created_at: stamp(), status: 'DONE', content: 'result' }) + '\n')
+      const returned = await snapshot()
+      expect(returned).toMatchObject({ running: true, updatedAt: now })
+      expect(returned.entries.at(-1)?.event.type).toBe('tool/result')
+      expect(returned.entries.some(({ event }) => event.type === 'turn/end' || event.type === 'step/end')).toBe(false)
+      if (finish === 'reply') {
+        now += 1000
+        await appendFile(path, JSON.stringify({ type: 'PLANNER_RESPONSE', step_index: 3, created_at: stamp(), status: 'DONE', content: 'Finished' }) + '\n')
+      } else {
+        now += 15 * 60_000 - 1
+        expect((await snapshot()).running).toBe(true)
+        now++
+      }
+      const settled = await snapshot()
+      expect(settled.running).toBe(false)
+      expect(settled.entries.at(-1)?.event).toMatchObject({ type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+      if (finish === 'reply') expect(settled.entries.at(-3)?.event.type).toBe('assistant/message')
+    } finally { await facade.close() }
+  })
+
   it('hydrates durable timestamps, messages and tool identities', async () => {
     await runScenarios(
       [

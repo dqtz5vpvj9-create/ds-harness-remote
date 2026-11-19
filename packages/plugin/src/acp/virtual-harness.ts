@@ -49,6 +49,17 @@ function epochMilliseconds(value: number): number {
   return Number.isFinite(value) ? Math.trunc(value) : 0
 }
 
+function hasInFlightTranscriptTurn(entries: AcpSessionState['events'], now = Date.now()): boolean {
+  const time = entries.at(-1)?.event.time
+  if (time === undefined || !Number.isFinite(time) || now - time >= 15 * 60_000 || time - now >= 60_000) return false
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const { type } = entries[i]!.event
+    if (type === 'turn/end') return false
+    if (type === 'turn/start') return true
+  }
+  return false
+}
+
 function normalizedPrompt(text: string): string {
   return text.replace(/\r\n?/g, '\n').trim()
 }
@@ -293,7 +304,9 @@ export class AcpVirtualHarness implements RemoteTypertGatewayTarget {
     return { nativeId: session.acpSessionId, cwd: session.cwd, title, pendingRequests,
       ...(session.parentNativeId && { parentNativeId: session.parentNativeId }),
       ...(session.agentRole && { agentRole: session.agentRole }),
-      updatedAt: epochMilliseconds(session.updatedAt), running: session.running, selection: selected?.model === 'host-settings' ? undefined : selected,
+      updatedAt: epochMilliseconds(session.updatedAt),
+      running: session.running || ((this.backend === 'antigravity' || this.backend === 'claude') && hasInFlightTranscriptTurn(session.events)),
+      selection: selected?.model === 'host-settings' ? undefined : selected,
       ...(selected?.model === 'host-settings' ? this.modelDefaults.get(session.sessionId) : undefined) }
   }
 
@@ -342,6 +355,10 @@ export class AcpVirtualHarness implements RemoteTypertGatewayTarget {
     if (session.staleHistory && session.events.length === 0) throw new Error('Authoritative native history is unavailable; the retained history has not been replaced.')
     const entries = (this.backend === 'antigravity' || this.backend === 'claude') && !session.running
       ? session.events.map(entry => ({ ...entry })) : structuredClone(session.events)
+    const latestTime = entries.at(-1)?.event.time
+    if (!session.running && latestTime !== undefined && Number.isFinite(latestTime) && latestTime > epochMilliseconds(session.updatedAt)) {
+      session.updatedAt = epochMilliseconds(latestTime)
+    }
     return { ...this.describeSession(session), entries }
   }
 

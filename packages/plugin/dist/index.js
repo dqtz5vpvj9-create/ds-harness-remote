@@ -70862,6 +70862,16 @@ function waitForTitle(delay2, signal) {
 function epochMilliseconds(value) {
   return Number.isFinite(value) ? Math.trunc(value) : 0;
 }
+function hasInFlightTranscriptTurn(entries, now = Date.now()) {
+  const time3 = entries.at(-1)?.event.time;
+  if (time3 === void 0 || !Number.isFinite(time3) || now - time3 >= 15 * 6e4 || time3 - now >= 6e4) return false;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const { type } = entries[i].event;
+    if (type === "turn/end") return false;
+    if (type === "turn/start") return true;
+  }
+  return false;
+}
 function normalizedPrompt(text) {
   return text.replace(/\r\n?/g, "\n").trim();
 }
@@ -71110,7 +71120,7 @@ var AcpVirtualHarness = class _AcpVirtualHarness {
       ...session2.parentNativeId && { parentNativeId: session2.parentNativeId },
       ...session2.agentRole && { agentRole: session2.agentRole },
       updatedAt: epochMilliseconds(session2.updatedAt),
-      running: session2.running,
+      running: session2.running || (this.backend === "antigravity" || this.backend === "claude") && hasInFlightTranscriptTurn(session2.events),
       selection: selected?.model === "host-settings" ? void 0 : selected,
       ...selected?.model === "host-settings" ? this.modelDefaults.get(session2.sessionId) : void 0
     };
@@ -71153,6 +71163,10 @@ var AcpVirtualHarness = class _AcpVirtualHarness {
     } else await this.hydrateSession(session2);
     if (session2.staleHistory && session2.events.length === 0) throw new Error("Authoritative native history is unavailable; the retained history has not been replaced.");
     const entries = (this.backend === "antigravity" || this.backend === "claude") && !session2.running ? session2.events.map((entry) => ({ ...entry })) : structuredClone(session2.events);
+    const latestTime = entries.at(-1)?.event.time;
+    if (!session2.running && latestTime !== void 0 && Number.isFinite(latestTime) && latestTime > epochMilliseconds(session2.updatedAt)) {
+      session2.updatedAt = epochMilliseconds(latestTime);
+    }
     return { ...this.describeSession(session2), entries };
   }
   async sourceCreate(cwd2, signal) {
@@ -95568,9 +95582,19 @@ async function discoverClaudeWorkspaces(projectsDir = projects()) {
   }
   return [...workspaces.values()].sort((a, b) => b.updatedAt - a.updatedAt).map(({ updatedAt, ...workspace2 }) => workspace2);
 }
+var ACTIVE_TRANSCRIPT_TURN_WINDOW_MS = 15 * 6e4;
 var cache = /* @__PURE__ */ new Map();
 var pending = /* @__PURE__ */ new Map();
-function projectTurn(sessionId, p) {
+function claudeTailTurnInFlight(tail, now = Date.now()) {
+  const last = tail.at(-1)?.r;
+  const time3 = typeof last?.timestamp === "string" ? Date.parse(last.timestamp) : NaN;
+  if (!last || !Number.isFinite(time3) || now - time3 >= ACTIVE_TRANSCRIPT_TURN_WINDOW_MS || time3 - now >= 6e4) {
+    return { inFlight: false, expiresAt: 0 };
+  }
+  const inFlight = last.type === "user" || last.type === "assistant" && blocks(last).some((b) => b.type === "tool_use");
+  return { inFlight, expiresAt: inFlight ? time3 + ACTIVE_TRANSCRIPT_TURN_WINDOW_MS : 0 };
+}
+function projectTurn(sessionId, p, inFlight = false) {
   const events = p.events, turn = p.turn;
   let step = 0;
   const push2 = (type, data2, time3, surface = false) => {
@@ -95614,10 +95638,10 @@ function projectTurn(sessionId, p) {
           content: [{ type: "tool-result", toolCallId: b.id, content, ...result.block.is_error === true && { isError: true } }]
         } }, result.time, true);
       }
-      push2("step/end", { turn, step }, result?.time ?? time3);
+      if (!inFlight || !tool || result) push2("step/end", { turn, step }, result?.time ?? time3);
     }
   }
-  push2("turn/end", { turn, reason: { kind: "completed" } }, p.tail.at(-1).time);
+  if (!inFlight) push2("turn/end", { turn, reason: { kind: "completed" } }, p.tail.at(-1).time);
 }
 async function loadClaudeTranscriptEvents(conversationId, sessionId, projectsDir = projects(), expectedCwd) {
   const key = JSON.stringify([projectsDir, conversationId, sessionId]);
@@ -95625,8 +95649,9 @@ async function loadClaudeTranscriptEvents(conversationId, sessionId, projectsDir
     const file2 = await locateClaudeTranscript(conversationId, projectsDir, expectedCwd);
     if (!file2) throw new RpcError("HISTORY_UNAVAILABLE", "The Claude transcript is unavailable.");
     let p = cache.get(key);
-    if (!p || !sameFile(p.cursor, file2.stat)) {
-      const delta = await readDelta(file2.path, file2.stat, p?.cursor);
+    const unchanged = p?.cursor && sameFile(p.cursor, file2.stat) ? p.cursor : void 0;
+    if (!p || !unchanged || p.inFlight && p.inFlightExpiresAt !== void 0 && Date.now() >= p.inFlightExpiresAt) {
+      const delta = unchanged ? { records: [], cursor: unchanged, append: true } : await readDelta(file2.path, file2.stat, p?.cursor);
       if (!p || !delta.append) p = { events: [], records: 0, checkpoint: 0, tail: [], turn: 0 };
       const records = p.records + delta.records.length;
       if (!records) requireComplete(delta.cursor);
@@ -95639,7 +95664,7 @@ async function loadClaudeTranscriptEvents(conversationId, sessionId, projectsDir
         const prompt = human(r);
         const results = r.type === "user" ? blocks(r).filter((block) => block.type === "tool_result") : [];
         if (results.length && p.tail.length) {
-          p.tail.push({ r: { type: "user", message: { content: results } }, time: time3 });
+          p.tail.push({ r: { ...r, message: { content: results } }, time: time3 });
         }
         if (r.type === "user" && !prompt) continue;
         if (prompt && p.tail.length) {
@@ -95650,7 +95675,10 @@ async function loadClaudeTranscriptEvents(conversationId, sessionId, projectsDir
         if (!p.tail.length) p.turn++;
         p.tail.push({ r, time: time3 });
       }
-      if (p.tail.length) projectTurn(sessionId, p);
+      const { inFlight, expiresAt } = claudeTailTurnInFlight(p.tail);
+      p.inFlight = inFlight;
+      p.inFlightExpiresAt = expiresAt;
+      if (p.tail.length) projectTurn(sessionId, p, inFlight);
       for (let i = resumeAt; i < previous.length && i < p.events.length; i++) {
         if (previous[i] === p.events[i]) continue;
         if (!isDeepStrictEqual(previous[i], p.events[i])) break;
@@ -96441,6 +96469,28 @@ function cleanUserPrompt(raw) {
   return raw.trim();
 }
 var MAX_CACHED_TRANSCRIPTS = 96;
+var ACTIVE_TRANSCRIPT_TURN_WINDOW_MS2 = 15 * 6e4;
+function tailTurnInFlight(records, trailingUnflushedTruncated, now = Date.now()) {
+  const settled = { inFlight: false, expiresAt: 0 };
+  const last = records.at(-1);
+  if (!last) return settled;
+  if (trailingUnflushedTruncated) return { inFlight: true, expiresAt: now + ACTIVE_TRANSCRIPT_TURN_WINDOW_MS2 };
+  const lastTime = typeof last.created_at === "string" ? Date.parse(last.created_at) : NaN;
+  if (!Number.isFinite(lastTime) || now - lastTime >= ACTIVE_TRANSCRIPT_TURN_WINDOW_MS2 || lastTime - now >= 6e4) return settled;
+  const active2 = { inFlight: true, expiresAt: lastTime + ACTIVE_TRANSCRIPT_TURN_WINDOW_MS2 };
+  let pendingAfterPlanner = false;
+  for (let i = records.length - 1; i >= 0; i--) {
+    const record11 = records[i];
+    if (record11.type === "ERROR_MESSAGE") return settled;
+    if (record11.type === "PLANNER_RESPONSE") {
+      const callsTools = Array.isArray(record11.tool_calls) && record11.tool_calls.length > 0 || record11.truncated_fields?.includes("tool_calls");
+      return callsTools || record11.status && record11.status !== "DONE" || pendingAfterPlanner ? active2 : settled;
+    }
+    if (record11.type === "USER_INPUT" || i === 0 && record11.step_index === 0 && record11.type === "SYSTEM_MESSAGE") return active2;
+    if (record11.type === "SYSTEM_MESSAGE" || record11.status && record11.status !== "DONE" && record11.status !== "ERROR") pendingAfterPlanner = true;
+  }
+  return settled;
+}
 var transcripts = /* @__PURE__ */ new Map();
 var pendingReads = /* @__PURE__ */ new Map();
 var recordTimes = /* @__PURE__ */ new WeakMap();
@@ -96537,7 +96587,7 @@ async function loadCachedTranscript(path, baseDir, conversationId, sessionId) {
     }
   }
   const previous = entry.hydrated;
-  if (!entry.dirty && previous?.sessionId === sessionId && !previous.trailingUnflushedTruncated) {
+  if (!entry.dirty && previous?.sessionId === sessionId && !previous.trailingUnflushedTruncated && (!previous.inFlight || Date.now() < previous.inFlightExpiresAt)) {
     return previous.events.map((e) => ({ ...e }));
   }
   const records = entry.truncatedIndices.length ? entry.rawRecords.slice() : entry.rawRecords;
@@ -96719,7 +96769,8 @@ async function hydrateRecords(conversationId, sessionId, records, trailingUnflus
       }
     }
   }
-  if (turnOpen) {
+  const { inFlight, expiresAt } = tailTurnInFlight(records, trailingUnflushedTruncated);
+  if (turnOpen && !inFlight) {
     const settledAt = events.at(-1)?.event.time ?? Date.now();
     push2("step/end", { turn: currentTurn, step: currentStep }, settledAt);
     push2("turn/end", { turn: currentTurn, reason: { kind: "completed" } }, settledAt);
@@ -96730,7 +96781,7 @@ async function hydrateRecords(conversationId, sessionId, records, trailingUnflus
     i++;
   }
   for (; i < events.length; i++) freezeEvent(events[i].event);
-  return { sessionId, trailingUnflushedTruncated, records, events, checkpoint };
+  return { sessionId, trailingUnflushedTruncated, inFlight, inFlightExpiresAt: expiresAt, records, events, checkpoint };
 }
 async function querySqliteJson(dbPath, sql, params = []) {
   try {

@@ -1,3 +1,4 @@
+import { externalTranscript } from './fixtures/external-transcript.js'
 import { EventEmitter } from 'node:events'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { promises as fs } from 'node:fs'
@@ -22,6 +23,46 @@ afterEach(async () => { vi.unstubAllEnvs(); vi.restoreAllMocks(); await fs.rm(ho
 const line = (value: unknown) => JSON.stringify(value) + '\n'
 const user = (content: unknown) => ({ type: 'user', message: { role: 'user', content } })
 const assistant = (...content: unknown[]) => ({ type: 'assistant', message: { role: 'assistant', model: 'sonnet', content } })
+
+it.each(['reply', 'expiry'])('keeps an external Claude tool turn open until %s', async finish => {
+  let now = Date.now()
+  vi.spyOn(Date, 'now').mockImplementation(() => now)
+  const path = join(slug, 'external.jsonl')
+  const append = (message: ReturnType<typeof user> | ReturnType<typeof assistant>) =>
+    fs.appendFile(path, line({ ...message, timestamp: new Date(now).toISOString() }))
+  await append(user('Run a tool'))
+  const facade = externalTranscript('claude', id => loadClaudeTranscriptEvents('external', id, projects))
+  const snapshot = () => facade.sourceSnapshot('external')
+  try {
+    const prompt = await snapshot()
+    expect(prompt).toMatchObject({ running: true, updatedAt: now })
+    expect(prompt.entries.at(-1)?.event.type).toBe('user/message')
+    now += 1000
+    await append(assistant({ type: 'tool_use', id: 'tool', name: 'Read', input: {} }))
+    const calling = await snapshot()
+    expect(calling.running).toBe(true)
+    expect(calling.entries.at(-1)?.event.type).toBe('tool/call')
+    expect(calling.entries.some(({ event }) => event.type === 'step/end')).toBe(false)
+    now += 1000
+    await append(user([{ type: 'tool_result', tool_use_id: 'tool', content: 'value' }]))
+    const returned = await snapshot()
+    expect(returned).toMatchObject({ running: true, updatedAt: now })
+    expect(returned.entries.slice(-2).map(({ event }) => event.type)).toEqual(['tool/result', 'step/end'])
+    expect(returned.entries.some(({ event }) => event.type === 'turn/end')).toBe(false)
+    if (finish === 'reply') {
+      now += 1000
+      await append(assistant({ type: 'text', text: 'Finished' }))
+    } else {
+      now += 15 * 60_000 - 1
+      expect((await snapshot()).running).toBe(true)
+      now++
+    }
+    const settled = await snapshot()
+    expect(settled.running).toBe(false)
+    expect(settled.entries.at(-1)?.event).toMatchObject({ type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+    if (finish === 'reply') expect(settled.entries.at(-3)?.event.type).toBe('assistant/message')
+  } finally { await facade.close() }
+})
 
 it('discovers real workspaces, titles, subagent metadata and newest sessions without starting Claude', async () => {
   const childDir = join(slug, 'parent', 'subagents')

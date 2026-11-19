@@ -11,8 +11,10 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
+const temporaryDirectory = process.env.TMPDIR ?? '/mnt/cache/data-cache';
+
 test('ACP polling skips unchanged writes, appends only the suffix and retains tool context', async () => {
-    const directory = await mkdtemp('/mnt/cache/data-cache/hhpi-acp-poll-');
+    const directory = await mkdtemp(join(temporaryDirectory, 'hhpi-acp-poll-'));
     const config = { id: 'agy', machineId: 'machine', engine: 'antigravity' as const };
     const sessionId = sourceSessionId({ machineId: 'machine', sourceId: 'agy', engine: 'antigravity', nativeId: 'session' });
     const session = { ...config, nativeId: 'session', id: sessionId, cwd: directory, title: 'Native', updatedAt: 1,
@@ -84,7 +86,7 @@ test('ACP polling skips unchanged writes, appends only the suffix and retains to
 });
 
 test('ACP upload forwards supported images with the detected MIME type', async () => {
-    const directory = await mkdtemp('/mnt/cache/data-cache/hhpi-acp-upload-');
+    const directory = await mkdtemp(join(temporaryDirectory, 'hhpi-acp-upload-'));
     const config = { id: 'agy', machineId: 'machine', engine: 'antigravity' as const };
     const sessionId = sourceSessionId({ machineId: 'machine', sourceId: 'agy', engine: 'antigravity', nativeId: 'session' });
     const snapshot: AcpSourceSnapshot = { nativeId: 'session', cwd: directory, title: 'Native', running: false, updatedAt: 1, entries: [] };
@@ -110,7 +112,7 @@ test('ACP upload forwards supported images with the detected MIME type', async (
 });
 
 test('ACP source preserves history, source identity and write receipts across restart', async () => {
-    const directory = await mkdtemp('/mnt/cache/data-cache/hhpi-acp-contract-');
+    const directory = await mkdtemp(join(temporaryDirectory, 'hhpi-acp-contract-'));
     const config = { id: 'agy', machineId: 'windows', engine: 'antigravity' as const };
     const sessionId = sourceSessionId({ machineId: 'windows', sourceId: 'agy', engine: 'antigravity', nativeId: 'session' });
     let dispatches = 0, unavailable = false;
@@ -150,7 +152,7 @@ test('a native source plugin can discover an optional Remote sibling service', a
     const { default: RemoteAccessService } = await import('@deepseek-ai/dsh-api-remote-access');
     const { installSources } = await import('../src/remote/service.ts');
     const ctx = new Context();
-    const directory = await mkdtemp('/mnt/cache/data-cache/hhpi-acp-cordis-');
+    const directory = await mkdtemp(join(temporaryDirectory, 'hhpi-acp-cordis-'));
     let reads = 0;
     try {
         await ctx.plugin(TypertRegistry); new RemoteAccessService(ctx);
