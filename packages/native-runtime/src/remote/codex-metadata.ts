@@ -17,7 +17,7 @@ const ordinal = z.number().int().nonnegative().max(Math.floor((Number.MAX_SAFE_I
 const nullableTime = z.number().finite().nullable();
 const metadataPage = z.object({
     items: z.array(z.object({ turnId: z.string(), itemId: z.string(), ordinal, startedAtMs: nullableTime,
-        completedAtMs: nullableTime, revision: z.number().int().nonnegative(), predecessorId: z.string().nullable() })),
+        completedAtMs: nullableTime, revision: z.number().int().nonnegative(), predecessorId: z.string().nullable(), item: z.record(z.string(), z.unknown()).optional() })),
     turns: z.array(z.object({ id: z.string(), status: z.enum(['inProgress', 'completed', 'interrupted', 'failed']),
         startedAt: nullableTime, completedAt: nullableTime, ordinal, endOrdinal: ordinal.nullable(), error: z.unknown().optional() })),
     turnDirectory: z.array(z.object({ turn: ordinal, anchorSeq: z.number().int().nonnegative().safe(), time: z.number().finite(), toolCount: z.number().int().nonnegative(), title: z.string().max(200).optional() })).max(1000).optional(),

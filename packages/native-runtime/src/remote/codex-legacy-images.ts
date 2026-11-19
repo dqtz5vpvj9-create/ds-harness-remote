@@ -1,5 +1,6 @@
 /** Import only selected immutable image references from a previous projection.
  * Native identity/order and current bodies always come from the current source. */
+import { existsSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { retainedNativeImageCache } from './codex-attachments.ts';
 import { isRecord, nativeItemSchema, type NativeItemEntry, type NativeThread } from './codex-native.ts';
@@ -10,6 +11,7 @@ export function retainSelectedLegacyImages(paths: readonly string[], index: Sour
     thread: NativeThread, items: readonly NativeItemEntry[]): void {
     if (!items.some(({ item }) => item.type === 'imageView' || item.type === 'imageGeneration' || item.type === 'userMessage')) return;
     for (const path of paths) {
+        if (!existsSync(path)) continue;
         let db: DatabaseSync | undefined;
         try {
             db = new DatabaseSync(path, { readOnly: true });

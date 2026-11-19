@@ -1,6 +1,6 @@
 /** Native sparse metadata queries, adapted from HAPI nativeHistoryMetadata.ts (AGPL-3.0-only).
  * Source: hapi commit 55166cf8d87814ccfb383b538a8e8c55283bed81.
- * This file runs unchanged on the native machine; no item body is read here. */
+ * This file runs unchanged on the native machine; selected item bodies may be returned within a per-page byte budget. */
 import { DatabaseSync } from 'node:sqlite';
 import { globSync, readdirSync, statSync, opendirSync } from 'node:fs';
 import { readRolloutHeader, resolveRolloutPath } from './codex-rollout.mjs';
@@ -54,7 +54,7 @@ export function readNativeLifecycles({ home, candidates }) {
     } catch { return { absent: [] }; }
     finally { db?.close(); }
 }
-/** Read-only sparse index. Ordinary paging never selects bodies or replays rollouts. */
+/** Read-only sparse index. Body lookups are limited to selected items. */
 export function openNativeMetadata(home) {
     const path = join(home, 'thread_history_1.sqlite');
     let database;
@@ -64,7 +64,7 @@ export function openNativeMetadata(home) {
         throw error;
     }
     database.exec('PRAGMA busy_timeout = 5000');
-    return { query: sql => database.prepare(sql), close: () => database.close() };
+    return { home, query: sql => database.prepare(sql), close: () => database.close() };
 }
 const TURN_COLUMNS = 'turn_id, status, started_at, completed_at, rollout_ordinal, rollout_end_ordinal';
 const ITEM_COLUMNS = 'turn_id, item_id, rollout_ordinal, created_at_ms, started_at_ms, completed_at_ms, updated_at_ordinal';
@@ -74,12 +74,28 @@ export function nativeMetadataThreadId(threadId, rolloutPath) {
     const suffix = rolloutPath && basename(rolloutPath).match(/_([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl(?:\.zst)?$/i);
     return suffix ? suffix[1] : threadId;
 }
+const headerCache = new Map();
+const turnDirectoryCache = new Map();
+function cacheBounded(cache, key, value, limit) {
+    cache.set(key, value);
+    if (cache.size > limit) cache.delete(cache.keys().next().value);
+}
 async function sessionHeader(path, threadId, options) {
-    const metadata = JSON.parse(await readRolloutHeader(path, options));
-    if (options?.allowLegacy && metadata.ordinal == null) metadata.ordinal = 0;
-    if (metadata.type !== 'session_meta' || metadata.payload?.id !== threadId || !Number.isSafeInteger(metadata.ordinal))
-        throw new NativeMetadataUnavailable();
-    return metadata;
+    options?.signal?.throwIfAborted();
+    const { mtimeMs, size } = statSync(path);
+    const key = JSON.stringify([path, mtimeMs, size, Boolean(options?.allowLegacy)]);
+    let cached = headerCache.get(key);
+    if (!cached) {
+        const raw = await readRolloutHeader(path, options);
+        const metadata = JSON.parse(raw);
+        if (options?.allowLegacy && metadata.ordinal == null) metadata.ordinal = 0;
+        if (metadata.type !== 'session_meta' || !Number.isSafeInteger(metadata.ordinal) || metadata.payload?.id !== threadId)
+            throw new NativeMetadataUnavailable();
+        cached = { metadata, bytes: Buffer.byteLength(raw) };
+        cacheBounded(headerCache, key, cached, 512);
+    }
+    if (cached.metadata.payload?.id !== threadId || cached.bytes > (options?.maxBytes ?? Infinity)) throw new NativeMetadataUnavailable();
+    return cached.metadata;
 }
 const rolloutScanCache = new Map();
 function safeReadEntries(dir) {
@@ -211,6 +227,9 @@ export class NativeHistoryMetadata {
      * event. Preserve that status without inventing a timestamp or ordinal. */
     setInterruptedWithoutEnd(turnIds) { this.interruptedWithoutEnd = turnIds; }
     get coordinates() { return this.generations.map(generation => `${generation.id}:${generation.offset}:${generation.cutoff ?? 'head'}`).join('|'); }
+    get hasItemJson() {
+        return this._hasItemJson ??= this.database.query("SELECT 1 FROM pragma_table_info('thread_items') WHERE name = 'item_json'").get() != null;
+    }
     constructor(database, threadId, aliases = [threadId], cutovers = new Map()) {
         this.database = database;
         this.threadId = threadId;
@@ -302,8 +321,17 @@ export class NativeHistoryMetadata {
     /** Aggregate only indexed coordinates. Item revisions in later generations
      * shadow the same native item, while distinct inherited items still count. */
     turnDirectory(maxTurns = 1000) {
+        const head = this.generations.at(-1).id;
+        const itemsStamp = this.database.query(`SELECT COUNT(*) AS count, MAX(rollout_ordinal) AS ordinal,
+            MAX(updated_at_ordinal) AS revision FROM thread_items WHERE thread_id = ?`).get(head);
+        const turnsStamp = this.database.query(`SELECT COUNT(*) AS count, MAX(rollout_ordinal) AS ordinal,
+            COALESCE(MAX(rollout_end_ordinal), -1) AS end FROM thread_turns WHERE thread_id = ?`).get(head);
+        const headStamp = JSON.stringify([itemsStamp, turnsStamp, this.hasItemJson, [...this.interruptedWithoutEnd].sort()]);
+        const key = `${this.database.home}\0${this.coordinates}\0${maxTurns}\0${headStamp}`;
+        const cached = turnDirectoryCache.get(key);
+        if (cached) return cached.map(turn => ({ ...turn }));
         const turns = new Map();
-        const hasItemJson = this.database.query("SELECT 1 FROM pragma_table_info('thread_items') WHERE name = 'item_json'").get() != null;
+        const hasItemJson = this.hasItemJson;
         for (const [i, generation] of this.generations.entries()) {
             const newer = this.generations.slice(i + 1);
             const visible = newer.map(g => `(n.thread_id = ? ${g.cutoff === undefined ? '' : `AND n.rollout_ordinal < ${g.cutoff}`})`).join(' OR ');
@@ -312,7 +340,7 @@ export class NativeHistoryMetadata {
                 AND n.turn_id = thread_items.turn_id AND n.item_id = thread_items.item_id)` : '';
             const titleSelect = hasItemJson
                 ? `, (SELECT substr(coalesce(json_extract(u.item_json, '$.content[0].text'), json_extract(u.item_json, '$.content[1].text'), ''), 1, 160)
-                    FROM thread_items u WHERE u.thread_id = ? AND u.turn_id = items.turn_id AND u.rollout_ordinal = items.first_user LIMIT 1) AS user_title`
+                    FROM thread_items u WHERE u.thread_id = ? AND u.turn_id = items.turn_id AND u.rollout_ordinal = items.first_user AND json_valid(u.item_json) LIMIT 1) AS user_title`
                 : '';
             const rows = this.database.query(`WITH items AS (
                 SELECT turn_id, MIN(rollout_ordinal) AS first_item,
@@ -327,7 +355,7 @@ export class NativeHistoryMetadata {
             SELECT items.*, headers.rollout_ordinal, headers.rollout_end_ordinal, headers.started_at, headers.completed_at,
                 coalesce(items.turn_id, headers.turn_id) AS merged_turn_id${titleSelect}
             FROM items FULL OUTER JOIN headers USING (turn_id)`)
-                .all(...(hasItemJson ? [generation.id] : []), generation.id, ...newer.map(g => g.id), generation.id);
+                .all(generation.id, ...newer.map(g => g.id), generation.id, ...(hasItemJson ? [generation.id] : []));
             for (const row of rows) {
                 const turnId = row.merged_turn_id ?? row.turn_id;
                 const turn = turns.get(turnId) ?? { tools: 0 };
@@ -362,12 +390,16 @@ export class NativeHistoryMetadata {
             directory.push({ turn: row.ordinal ?? row.first, anchorSeq, toolCount: row.tools, time: row.time ?? 0,
                 ...(row.title ? { title: row.title } : {}) });
         }
-        return directory;
+        cacheBounded(turnDirectoryCache, key, directory, 64);
+        return directory.map(turn => ({ ...turn }));
+    }
+    generationForItem(item) {
+        return this.generations.findLast(g => item.rollout_ordinal >= g.offset);
     }
     predecessor(item) {
         // Scope to the selected execution; an old projection must not anchor a
         // body read into a different execution's duplicate item.
-        const generation = [...this.generations].reverse().find(g => item.rollout_ordinal >= g.offset);
+        const generation = this.generationForItem(item);
         const row = this.database.query(`SELECT ${ITEM_COLUMNS} FROM thread_items WHERE thread_id = ? AND turn_id = ?
             AND rollout_ordinal < ? ${generation.cutoff === undefined ? '' : `AND rollout_ordinal < ${generation.cutoff}`} ORDER BY rollout_ordinal DESC LIMIT 1`).get(generation.id, item.turn_id, item.rollout_ordinal - generation.offset);
         return row && this.shift(row, generation.offset);
@@ -405,6 +437,7 @@ export async function readNativeMetadata(request) {
     const { home, threadId, before, after, around, limit = 160, userOnly = false, position, unmaterialized } = request;
     if (typeof home !== 'string' || typeof threadId !== 'string' || !threadId || threadId.includes('\0')
         || !Number.isSafeInteger(limit) || limit < 1 || limit > 500
+        || request.includeItems !== undefined && typeof request.includeItems !== 'boolean'
         || unmaterialized !== undefined && unmaterialized !== true
         || position !== undefined && (!position || typeof position.turnId !== 'string' || !position.turnId || position.turnId.includes('\0')
             || position.itemId !== undefined && (typeof position.itemId !== 'string' || !position.itemId || position.itemId.includes('\0')))
@@ -451,11 +484,28 @@ export async function readNativeMetadata(request) {
             ...index.items(boundary, direction, limit + 1, userOnly).map(item => ({ kind: 'item', ordinal: item.rollout_ordinal, item })),
             ...(userOnly ? [] : index.turns(boundary, direction, limit + 1).map(turn => ({ kind: 'turn', ordinal: turn.rollout_end_ordinal, turn }))),
         ].sort((a, b) => (a.ordinal - b.ordinal) * (direction === 'asc' ? 1 : -1)).slice(0, limit);
-        const items = sources.filter(source => source.kind === 'item').map(({ item }) => ({
-            turnId: item.turn_id, itemId: item.item_id, ordinal: item.rollout_ordinal,
-            startedAtMs: item.started_at_ms ?? item.created_at_ms, completedAtMs: item.completed_at_ms,
-            revision: item.updated_at_ordinal, predecessorId: index.predecessor(item)?.item_id ?? null,
-        }));
+        const bodyQuery = request.includeItems && index.hasItemJson
+            ? db.query(`SELECT item_json FROM thread_items WHERE thread_id = ? AND turn_id = ? AND item_id = ?
+                AND length(CAST(item_json AS BLOB)) <= ?`) : undefined;
+        let remainingBytes = 1_200_000;
+        const items = sources.filter(source => source.kind === 'item').map(({ item }) => {
+            const entry = { turnId: item.turn_id, itemId: item.item_id, ordinal: item.rollout_ordinal,
+                startedAtMs: item.started_at_ms ?? item.created_at_ms, completedAtMs: item.completed_at_ms,
+                revision: item.updated_at_ordinal, predecessorId: index.predecessor(item)?.item_id ?? null };
+            if (!bodyQuery || remainingBytes === 0) return entry;
+            const raw = bodyQuery.get(index.generationForItem(item).id, entry.turnId, entry.itemId, remainingBytes)?.item_json;
+            if (typeof raw !== 'string' || !raw.length) return entry;
+            const bytes = Buffer.byteLength(raw);
+            if (bytes > remainingBytes) return entry;
+            try {
+                const body = JSON.parse(raw);
+                if (body && typeof body === 'object' && !Array.isArray(body)) {
+                    entry.item = body;
+                    remainingBytes -= bytes;
+                }
+            } catch { /* The native RPC can supply an unreadable indexed body. */ }
+            return entry;
+        });
         const turnIds = [...new Set([...items.map(item => item.turnId), ...sources.filter(source => source.kind === 'turn').map(source => source.turn.turn_id)])];
         const turns = turnIds.map(turnId => {
             const turn = index.turn(turnId);

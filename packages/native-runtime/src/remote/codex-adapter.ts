@@ -9,6 +9,7 @@ import { SourceAttentionJournal, SourceAttentionAggregateJournal, type SourceAtt
 import { CodexAccessBridge } from './codex-access-bridge.ts';
 import type { CodexCallResult } from './codex-access.ts';
 import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { isAbsolute, join } from 'node:path';
 import { CodexObservation, SupersededObservation } from './codex-observation.ts';
@@ -200,16 +201,26 @@ export class DirectCodexAdapter implements SourceAdapter {
         // A source lifetime is independent of any Pane. This never cancels its native turn.
         this.timer = setInterval(() => {
             if (this.disposed || !this.rpc.online && this.now() < this.retryReadsAt) return;
+            const now = this.now();
+            let warmCount = 0;
+            const idle: ThreadOwner[] = [];
             for (const owner of this.threads.values()) {
-                if (owner.history && owner.observers === 0 && !owner.refreshing && !owner.preparing && !this.receiptReads.has(owner.native.id) && this.now() - owner.touched > 30_000) {
-                    owner.observation.invalidateHistory(); void owner.attachments?.dispose(); owner.history.index.dispose();
-                    delete owner.history; delete owner.attachments; delete owner.details; owner.ready = false;
+                if (owner.history) {
+                    warmCount++;
+                    if (now - owner.touched > 30_000 && owner.observers === 0 && !owner.refreshing && !owner.preparing && !this.receiptReads.has(owner.native.id)) idle.push(owner);
                 }
                 if (owner.observers === 0) continue;
                 if (!owner.history || !owner.ready || owner.preparing) continue;
                 if (owner.dirty || owner.full || owner.pendingCompletions.size || owner.session.status === 'running' || owner.session.status === 'waiting') {
                     void this.refresh(owner, owner.full).catch(() => { if (!this.rpc.online) this.markOffline(owner); });
                 }
+            }
+            if (warmCount > 24) idle.sort((a, b) => a.touched - b.touched);
+            for (const owner of idle) {
+                if (warmCount <= 24 && now - owner.touched <= 600_000) continue;
+                owner.observation.invalidateHistory(); void owner.attachments?.dispose(); owner.history!.index.dispose();
+                delete owner.history; delete owner.attachments; delete owner.details; owner.ready = false;
+                warmCount--;
             }
         }, options.pollMs ?? 250);
         this.timer.unref();
@@ -795,7 +806,8 @@ export class DirectCodexAdapter implements SourceAdapter {
         // native item even when a small event page asks for only one record.
         const aligned = !userOnly && (request.limit ?? 160) === 160
             && (request.before !== undefined || request.after !== undefined || request.around !== undefined);
-        let query: NativeMetadataRequest = { home: initialized.codexHome, threadId: owner.native.id,
+        const includeItems = !this.fileUploads().hasImagePlans(owner.session.id);
+        let query: NativeMetadataRequest = { home: initialized.codexHome, threadId: owner.native.id, includeItems,
             limit: aligned ? TURN_PAGE_NATIVE_LIMIT : Math.max(2, Math.ceil((request.limit ?? 160) / 8)), ...(userOnly ? { userOnly: true } : {}),
             ...(request.before === undefined ? {} : { before: Math.floor((request.before - 1) / 8) }),
             ...(request.after === undefined ? {} : { after: Math.floor(request.after / 8) }),
@@ -804,7 +816,7 @@ export class DirectCodexAdapter implements SourceAdapter {
         if (aligned && query.around !== undefined && (metadata.hasAfter || !metadata.items.length && !metadata.turns.length)) {
             // The native around selector looks backwards. Seek forward from the
             // first item of the anchor turn, or from a centered slice of a giant
-            // turn. Both probes are metadata-only until the final range is known.
+            // turn. Only the final range is admitted.
             const anchor = query.around;
             const positions = [...metadata.items.map(item => ({ ordinal: item.ordinal, turnId: item.turnId })),
                 ...metadata.turns.flatMap(turn => turn.endOrdinal === null ? [] : [{ ordinal: turn.endOrdinal, turnId: turn.id }])]
@@ -817,7 +829,7 @@ export class DirectCodexAdapter implements SourceAdapter {
                 start = first && first.predecessorId === null ? first.ordinal
                     : positions[Math.min(positions.length - 1, Math.floor(query.limit / 2))]!.ordinal;
             }
-            query = { home: query.home, threadId: query.threadId, limit: query.limit, after: start };
+            query = { home: query.home, threadId: query.threadId, limit: query.limit, includeItems, after: start };
             const forward = await this.readPageMetadata(query, signal);
             if (forward.coordinates !== metadata.coordinates) throw new SupersededObservation();
             metadata = forward;
@@ -832,15 +844,31 @@ export class DirectCodexAdapter implements SourceAdapter {
         if (replaced && request.epoch !== undefined) throw new SourceError('STALE_VERSION', 'The native execution history changed.');
         const accepted: Array<{ items: typeof metadata.items; entries: NativeItemEntry[]; terminal: boolean }> = [];
         const ordered = [...metadata.items].sort((a, b) => a.ordinal - b.ordinal);
-        const singleItems = this.fileUploads().hasImagePlans(owner.session.id);
-        for (let offset = 0; offset < ordered.length;) {
-            const first = ordered[offset]!;
+        // An upload may have created an image plan during the metadata read.
+        const singleItems = !includeItems || this.fileUploads().hasImagePlans(owner.session.id);
+        const inlineEntry = (row: NativeMetadataPage['items'][number]): NativeItemEntry | undefined => {
+            if (singleItems || row.item === undefined) return undefined;
+            const parsed = nativeItemSchema.safeParse(row.item);
+            if (!parsed.success || parsed.data.id !== row.itemId) return undefined;
+            return { turnId: row.turnId, item: parsed.data,
+                ...(row.startedAtMs != null && { startedAtMs: row.startedAtMs }),
+                ...(row.completedAtMs != null && { completedAtMs: row.completedAtMs }) };
+        };
+        const changed = ordered.filter(item => replaced || index.cached<number>(`source-revision:${item.turnId}:${item.itemId}`) !== item.revision)
+            .map(item => ({ item, entry: inlineEntry(item) }));
+        let usedRpcBodyRead = false;
+        for (let offset = 0; offset < changed.length;) {
+            const { item: first, entry } = changed[offset]!;
             let end = offset + 1;
-            while (!singleItems && end < ordered.length && ordered[end]!.turnId === first.turnId
-                && ordered[end]!.predecessorId === ordered[end - 1]!.itemId) end++;
-            const selected = ordered.slice(offset, end);
-            const changed = selected.some(item => index.cached<number>(`source-revision:${item.turnId}:${item.itemId}`) !== item.revision);
-            if (changed) {
+            while (!singleItems && end < changed.length && changed[end]!.item.turnId === first.turnId
+                && changed[end]!.item.predecessorId === changed[end - 1]!.item.itemId
+                && Boolean(changed[end]!.entry) === Boolean(entry)) end++;
+            const group = changed.slice(offset, end);
+            const selected = group.map(row => row.item);
+            let entries: NativeItemEntry[];
+            if (entry) entries = group.map(row => row.entry!);
+            else {
+                usedRpcBodyRead = true;
                 const page = itemListSchema.parse(await this.rpc.request('thread/items/list', {
                     threadId: owner.native.id, turnId: first.turnId, sortDirection: 'asc', limit: selected.length,
                     ...(first.predecessorId ? { cursor: { type: 'item', itemId: first.predecessorId } } : {}),
@@ -848,9 +876,9 @@ export class DirectCodexAdapter implements SourceAdapter {
                 if (page.data.length !== selected.length || page.data.some((entry, i) => entry.turnId !== selected[i]!.turnId || entry.item.id !== selected[i]!.itemId)) {
                     throw new SupersededObservation();
                 }
-                const terminal = metadata.turns.find(turn => turn.id === first.turnId)?.status !== 'inProgress';
-                accepted.push({ items: selected, entries: page.data, terminal });
+                entries = page.data;
             }
+            accepted.push({ items: selected, entries, terminal: false });
             offset = end;
         }
         const reviewStarts = new Map<string, NativeReviewStart>();
@@ -861,13 +889,14 @@ export class DirectCodexAdapter implements SourceAdapter {
             if (turn.ordinal !== turn.endOrdinal) continue;
             const cached = replaced ? undefined : index.cached<NativeReviewStart>(`source-review-start:${turn.id}`);
             if (cached?.turnOrdinal === turn.ordinal) { reviewStarts.set(turn.id, cached); continue; }
-            const prefixQuery: NativeMetadataRequest = { home: initialized.codexHome, threadId: owner.native.id, position: { turnId: turn.id }, limit: 1 };
+            const prefixQuery: NativeMetadataRequest = { home: initialized.codexHome, threadId: owner.native.id, position: { turnId: turn.id }, limit: 1, includeItems };
             const prefix = await this.readMetadata(prefixQuery, signal);
             if (prefix.coordinates !== metadata.coordinates) throw new SupersededObservation();
             const first = prefix.items[0];
             if (!first || first.ordinal > turn.ordinal) continue;
-            let entry = accepted.flatMap(group => group.entries).find(entry => entry.turnId === turn.id && entry.item.id === first.itemId);
+            let entry = accepted.flatMap(group => group.entries).find(entry => entry.turnId === turn.id && entry.item.id === first.itemId) ?? inlineEntry(first);
             if (!entry) {
+                usedRpcBodyRead = true;
                 const page = itemListSchema.parse(await this.rpc.request('thread/items/list', { threadId: owner.native.id,
                     turnId: turn.id, sortDirection: 'asc', limit: 1 }, { signal }));
                 if (page.data.length !== 1 || page.data[0]!.turnId !== turn.id || page.data[0]!.item.id !== first.itemId) {
@@ -890,6 +919,7 @@ export class DirectCodexAdapter implements SourceAdapter {
             // Nested Review sparse rows can remain inProgress. Ask for one
             // bounded native tail and adopt only exact terminal turn facts;
             // never infer an end ordinal from the idle header or Review result.
+            usedRpcBodyRead = true;
             const page = turnListSchema.parse(await this.rpc.request('thread/turns/list', { threadId: owner.native.id,
                 sortDirection: 'desc', limit: 100, itemsView: 'notLoaded' }, { signal }));
             turns = turns.map(turn => {
@@ -903,12 +933,12 @@ export class DirectCodexAdapter implements SourceAdapter {
             });
         }
         for (const group of accepted) group.terminal = turns.find(turn => turn.id === group.entries[0]?.turnId)?.status !== 'inProgress';
-        if (accepted.length || prefixes.length) {
-            const verified = await this.readMetadata(query, signal);
-            const identity = (page: NativeMetadataPage) => JSON.stringify([page.coordinates, page.items, page.turns, page.first, page.last, page.hasBefore, page.hasAfter]);
+        if (usedRpcBodyRead || prefixes.length) {
+            const verified = await this.readMetadata({ ...query, includeItems: false }, signal);
+            const identity = (page: NativeMetadataPage) => JSON.stringify([page.coordinates, page.items.map(({ item: _body, ...row }) => row), page.turns, page.first, page.last, page.hasBefore, page.hasAfter]);
             if (verified.turnDirectory) metadata.turnDirectory = verified.turnDirectory;
             if (identity(metadata) !== identity(verified)) throw new SupersededObservation();
-            for (const prefix of prefixes) if (identity(prefix.page) !== identity(await this.readMetadata(prefix.query, signal))) {
+            for (const prefix of prefixes) if (identity(prefix.page) !== identity(await this.readMetadata({ ...prefix.query, includeItems: false }, signal))) {
                 throw new SupersededObservation();
             }
         }
@@ -954,11 +984,12 @@ export class DirectCodexAdapter implements SourceAdapter {
                 index.cache(`source-declared-revision:${item.turnId}:${item.itemId}`, item.revision);
             }
             for (const turn of turns) history.beginTurn(session, { ...turn });
+            const hash = createHash('sha256').update(owner.session.id).digest('hex');
+            const legacyPaths = accepted.length ? ['.v8.sqlite', '.v7.sqlite', '.v6.sqlite', '.v5.sqlite', '.v4.sqlite', '.v3.sqlite', '.v2.sqlite', '.sqlite']
+                .map(suffix => join(this.directory, 'history', `${hash}${suffix}`)).filter(existsSync) : [];
             for (const group of accepted) {
                 const entries = group.entries.map(entry => this.monotoneSnapshot(history, entry, group.terminal)).filter((entry): entry is NativeItemEntry => entry !== undefined);
-                const hash = createHash('sha256').update(owner.session.id).digest('hex');
-                retainSelectedLegacyImages(['.v8.sqlite', '.v7.sqlite', '.v6.sqlite', '.v5.sqlite', '.v4.sqlite', '.v3.sqlite', '.v2.sqlite', '.sqlite'].map(suffix => join(this.directory, 'history', `${hash}${suffix}`)),
-                    index, owner.session, owner.native, entries);
+                retainSelectedLegacyImages(legacyPaths, index, owner.session, owner.native, entries);
                 history.acceptItems(session, entries, group.terminal);
                 for (const item of group.items) index.cache(`source-revision:${item.turnId}:${item.itemId}`, item.revision);
             }
@@ -1089,7 +1120,9 @@ export class DirectCodexAdapter implements SourceAdapter {
         for (const version of [8, 7]) {
           let previous: DatabaseSync | undefined;
           try {
-            previous = new DatabaseSync(join(this.directory, 'history', `${hash}.v${version}.sqlite`), { readOnly: true });
+            const path = join(this.directory, 'history', `${hash}.v${version}.sqlite`);
+            if (!existsSync(path)) continue;
+            previous = new DatabaseSync(path, { readOnly: true });
             const metadata = (key: string) => (previous!.prepare('SELECT value FROM metadata WHERE key=?').get(key) as { value: string } | undefined)?.value;
             const cached = (key: string) => (previous!.prepare('SELECT value FROM native_cache WHERE key=?').get(key) as { value: string } | undefined)?.value;
             const session = metadata('session'), epoch = metadata('epoch'), sourceCoordinates = cached('native-source-coordinates');
