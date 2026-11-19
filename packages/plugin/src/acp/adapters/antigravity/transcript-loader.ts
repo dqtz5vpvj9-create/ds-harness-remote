@@ -232,6 +232,13 @@ async function hydrateRecords(conversationId: string, sessionId: string, records
     while (i < end && previous.records[i] === records[i]) i++
     if (i === end) checkpoint = previous.checkpoint
   }
+  const stepCounts = new Map<number, number>()
+  const stepKeys = records.map(record => {
+    if (record.type !== 'USER_INPUT' && record.type !== 'PLANNER_RESPONSE') return String(record.step_index)
+    const count = stepCounts.get(record.step_index) ?? 0
+    stepCounts.set(record.step_index, count + 1)
+    return count === 0 ? String(record.step_index) : `${record.step_index}_${count}`
+  })
   const events = previous?.events.slice(0, checkpoint.seq) ?? []
   let currentSeq = checkpoint.seq
   let currentTurn = checkpoint.turn
@@ -254,6 +261,7 @@ async function hydrateRecords(conversationId: string, sessionId: string, records
 
   for (let recordIndex = checkpoint.recordIndex; recordIndex < records.length; recordIndex++) {
     const record = records[recordIndex]!
+    const stepKey = stepKeys[recordIndex]!
     if (record.type === 'PLANNER_RESPONSE' || record.type === 'USER_INPUT') {
       checkpoint = { recordIndex, seq: currentSeq, turn: currentTurn, step: currentStep, turnOpen, plannerSeen }
     }
@@ -278,7 +286,7 @@ async function hydrateRecords(conversationId: string, sessionId: string, records
       const images = attachments.filter(image => image !== undefined)
       const prompt = text || (!images.length && attachments.length ? '[Image attachment unavailable]' : '')
       push('user/message', {
-        id: `user:${record.step_index}`,
+        id: `user:${stepKey}`,
         role: 'user',
         content: [...(prompt ? [{ type: 'text', text: prompt }] : []), ...images],
         source: { kind: 'user' },
@@ -311,7 +319,7 @@ async function hydrateRecords(conversationId: string, sessionId: string, records
           const name = typeof call.name === 'string' && call.name.length > 0 ? call.name : 'tool'
           const index = names.get(name) ?? 0
           names.set(name, index + 1)
-          contentBlocks.push({ type: 'tool-call', id: `${record.step_index}:${name}${index ? `:${index}` : ''}`,
+          contentBlocks.push({ type: 'tool-call', id: `${stepKey}:${name}${index ? `:${index}` : ''}`,
             name, arguments: typeof call.args === 'object' && call.args !== null ? JSON.stringify(call.args) : '{}' })
         }
 
@@ -320,7 +328,7 @@ async function hydrateRecords(conversationId: string, sessionId: string, records
           turn: currentTurn,
           step: currentStep,
           message: {
-            id: `${sessionId}:${record.step_index}`,
+            id: `${sessionId}:${stepKey}`,
             role: 'assistant',
             content: contentBlocks,
             source: { kind: 'model', provider: 'antigravity', model: typeof record.model === 'string' ? record.model : '' },
@@ -358,7 +366,7 @@ async function hydrateRecords(conversationId: string, sessionId: string, records
           const toolName = (typeof call.name === 'string' && call.name.length > 0) ? call.name : 'tool'
           const index = names.get(toolName) ?? 0
           names.set(toolName, index + 1)
-          const callId = `${record.step_index}:${toolName}${index ? `:${index}` : ''}`
+          const callId = `${stepKey}:${toolName}${index ? `:${index}` : ''}`
           push('tool/call', {
             turn: currentTurn,
             step: currentStep,

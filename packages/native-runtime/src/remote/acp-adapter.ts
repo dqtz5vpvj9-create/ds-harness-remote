@@ -151,7 +151,16 @@ export class DirectAcpAdapter implements SourceAdapter {
         this.controls = new ReceiptLedger(join(directory, 'controls'), undefined, true);
         this.nativeAccess = {
             capabilities: async () => ({ protocolVersion: 'remote-acp-v1', runtime: this.engine === 'claude' ? 'Claude' : 'Antigravity',
-                methods: { 'session/models': 'read', 'session/selectModel': 'write' }, unavailable: {} }),
+                methods: {
+                    'session/models': 'read',
+                    'session/selectModel': 'write',
+                    'thread/queue/list': 'read',
+                    'hhpi/queue/list': 'read',
+                    'thread/queue/update': 'write',
+                    'thread/queue/delete': 'write',
+                    'thread/queue/start': 'write',
+                    'hhpi/queue/steer': 'write',
+                }, unavailable: {} }),
             call: (request, lookup, signal) => this.control(request, lookup ?? false, signal),
             reply: async () => { throw new SourceError('UNSUPPORTED', 'This backend does not expose approval replies.'); },
             readEvents: () => { throw new SourceError('UNSUPPORTED', 'Use the source history subscription for this backend.'); },
@@ -175,7 +184,7 @@ export class DirectAcpAdapter implements SourceAdapter {
             status: value.pendingRequests?.length ? 'waiting' : value.running ? 'running' : 'idle',
             connection: sourceOnlineConnection(this.catalogById.get(value.nativeId)),
             activeTurnId: value.running ? value.nativeId : null,
-            capabilities: { send: true, steer: false, cancel: true, approve: Boolean(this.port().approve), files: this.files, images: this.engine === 'antigravity' },
+            capabilities: { send: true, steer: true, cancel: true, approve: Boolean(this.port().approve), files: this.files, images: this.engine === 'antigravity' },
             pendingRequests: value.pendingRequests ?? [], agent: value.parentNativeId || value.agentRole ? {
                 ...(value.selection ?? { provider: this.engine, model: '' }),
                 ...(value.parentNativeId && { parentNativeId: value.parentNativeId }),
@@ -415,7 +424,7 @@ export class DirectAcpAdapter implements SourceAdapter {
                 return { operationId: request.operationId, sessionId: request.sessionId, status: 'accepted', message: 'The native source accepted the decision.' };
             });
         }
-        if (!['send', 'cancel'].includes(request.kind))
+        if (!['send', 'steer', 'cancel'].includes(request.kind))
             throw new SourceError('UNSUPPORTED', 'This backend does not support the requested operation.');
         if (this.engine === 'claude' && request.images?.length) throw new SourceError('UNSUPPORTED', 'Claude requires text prompts.');
         const content: Record<string, unknown>[] = [...(request.text ? [{ type: 'text', text: request.text }] : []),
@@ -429,19 +438,27 @@ export class DirectAcpAdapter implements SourceAdapter {
                 content.push({ type: 'image', mediaType: stored.mimeType, data: bytes.toString('base64') });
             } else content.push({ type: 'text', text: `Attached file ${JSON.stringify(stored.name)}: ${JSON.stringify(stored.path)}` });
         }
+        const isPrompt = request.kind === 'send' || request.kind === 'steer';
         return this.operations.run(request, async () => {
-            if (request.kind === 'send' && !this.catalogById.has(nativeId)) {
+            if (isPrompt && !this.catalogById.has(nativeId)) {
                 if (this.port().resolve) await this.resolve(request.sessionId).catch(portError);
                 else if (!(await this.list().catch(portError)).some(session => session.nativeId === nativeId))
                     throw new SourceError('INVALID_REQUEST', 'The native session was not found.', 'not-dispatched');
             }
-            await callPort(() => this.port().call(nativeId, request.kind === 'send' ? 'session/prompt' : 'session/cancel',
-                request.kind === 'send' ? { requestId: request.operationId, content } : {}, this.lifetime.signal));
+            const result = await callPort(() => this.port().call(nativeId, isPrompt ? 'session/prompt' : 'session/cancel',
+                isPrompt ? { requestId: request.operationId, content, ...(request.kind === 'steer' ? { steer: true } : {}) } : {}, this.lifetime.signal));
             // Accepted means source admission, not turn completion. A failed
             // refresh cannot turn the confirmed send into a rejected draft.
             void this.refresh(request.sessionId).catch(() => undefined);
-            return { operationId: request.operationId, sessionId: request.sessionId, status: 'accepted', message: 'The native source accepted this operation.' };
-        }, request.kind === 'send' ? () => this.reconcileSend(request) : undefined);
+            const queued = isPrompt && Boolean(result && typeof result === 'object' && (result as { queued?: boolean }).queued);
+            return {
+                operationId: request.operationId,
+                sessionId: request.sessionId,
+                status: 'accepted',
+                message: 'The native source accepted this operation.',
+                ...(queued ? { ownerAdmission: { localId: request.operationId, state: 'queued' as const } } : {}),
+            };
+        }, isPrompt ? () => this.reconcileSend(request) : undefined);
     }
     private async reconcileSend(request: SourceOperation): Promise<SourceReceipt | undefined> {
         const observe = (index: SourceEventIndex) => {
@@ -455,7 +472,7 @@ export class DirectAcpAdapter implements SourceAdapter {
     }
     receipt(request: SourceOperation) {
         this.identity(request.sessionId);
-        return request.kind === 'send' ? this.operations.lookup(request, () => this.reconcileSend(request)) : this.operations.stored(request);
+        return (request.kind === 'send' || request.kind === 'steer') ? this.operations.lookup(request, () => this.reconcileSend(request)) : this.operations.stored(request);
     }
     async upload(request: SourceUploadRequest, signal?: AbortSignal): Promise<FileUploadValue> {
         await this.resolve(request.sessionId, signal);
@@ -498,21 +515,29 @@ export class DirectAcpAdapter implements SourceAdapter {
     }
     private async control(request: CodexCall, lookup: boolean, signal?: AbortSignal): Promise<CodexCallResult> {
         if (request.sourceId !== this.id) throw new SourceError('INVALID_REQUEST', 'The control belongs to another source.');
-        if (!['session/models', 'session/selectModel'].includes(request.method)) throw new SourceError('UNSUPPORTED', 'This native method is not supported by the selected backend.');
-        const params = request.params ?? {}, nativeId = params.sessionId;
+        const readMethods = ['session/models', 'thread/queue/list', 'hhpi/queue/list'];
+        const writeMethods = ['session/selectModel', 'thread/queue/update', 'thread/queue/delete', 'thread/queue/start', 'hhpi/queue/steer'];
+        if (!readMethods.includes(request.method) && !writeMethods.includes(request.method))
+            throw new SourceError('UNSUPPORTED', 'This native method is not supported by the selected backend.');
+        const params = request.params ?? {}, nativeId = typeof params.sessionId === 'string' ? params.sessionId : params.threadId;
         if (typeof nativeId !== 'string') throw new SourceError('INVALID_REQUEST', 'An explicit native session identity is required.');
         const id = sourceSessionId({ machineId: this.machineId, sourceId: this.id, engine: this.engine, nativeId });
         const execute = async (): Promise<CodexCallResult> => {
             if (!this.catalogById.has(nativeId)) await this.resolve(id, signal).catch(portError);
-            const result = await callPort(() => this.port().call(nativeId, request.method, params, this.lifetime.signal));
+            const result = await callPort(() => this.port().call(nativeId, request.method, { ...params, sessionId: nativeId }, this.lifetime.signal));
             if (request.method === 'session/selectModel') this.catalogById.delete(nativeId);
-            return { status: 'accepted', message: 'The native source confirmed this operation.', result };
+            if (request.method === 'thread/queue/start' || request.method === 'hhpi/queue/steer') void this.refresh(id).catch(() => undefined);
+            return {
+                status: 'accepted',
+                message: 'The native source confirmed this operation.',
+                result,
+            };
         };
-        if (request.method === 'session/models') return execute();
-        if (!request.operationId) throw new SourceError('INVALID_REQUEST', 'Model selection requires a stable operation identity.');
+        if (readMethods.includes(request.method)) return execute();
+        if (!request.operationId) throw new SourceError('INVALID_REQUEST', 'Native control write requires a stable operation identity.');
         const identity = [this.id, request.operationId], payload = [request.method, params];
         if (lookup) return await this.controls.stored(identity, payload, validOutcome) ?? { status: 'rejected', message: 'This operation has not been dispatched.' };
-        return this.controls.run(identity, payload, { status: 'indeterminate', message: 'Model selection may have been dispatched. Read the current source model before trying again.' }, validOutcome, execute);
+        return this.controls.run(identity, payload, { status: 'indeterminate', message: 'The control operation may have been dispatched. Refresh the current source state before trying again.' }, validOutcome, execute);
     }
     async dispose() { this.lifetime.abort(); await this.portValue?.close(); for (const index of this.indexes.values()) index.dispose(); }
 }

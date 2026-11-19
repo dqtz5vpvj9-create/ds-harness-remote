@@ -258,26 +258,29 @@ export class AcpLiveProjection {
       if (kind === 'tool_call_update' && !terminal) return
       if (!terminal && kind === 'tool_call' && follow.activeToolCalls.has(callId)) return
       const existingStep = follow.activeToolCalls.get(callId)
+      const step = existingStep ?? follow.step ?? 1
       if (existingStep === undefined) {
         this.ensureStep(follow, false)
         this.finishAssistant(follow)
         follow.afterTools = true
+        const currentStep = follow.step ?? 1
+        this.pushEvent(follow, 'tool/call', {
+          turn: follow.turn, step: currentStep,
+          callId,
+          name: toolName,
+          arguments: typeof update.parameters === 'object' && update.parameters !== null
+            ? JSON.stringify(update.parameters)
+            : typeof update.rawInput === 'object' && update.rawInput !== null
+              ? JSON.stringify(update.rawInput)
+              : '{}',
+          toolCallId: callId,
+          toolName,
+          status: status === 'completed' ? 'finished' : status === 'failed' ? 'failed' : 'running',
+        })
+        if (!terminal) follow.activeToolCalls.set(callId, currentStep)
       }
-      const step = existingStep ?? follow.step ?? 1
-      this.pushEvent(follow, 'tool/call', {
-        turn: follow.turn, step,
-        callId,
-        name: toolName,
-        arguments: typeof update.parameters === 'object' && update.parameters !== null
-          ? JSON.stringify(update.parameters)
-          : typeof update.rawInput === 'object' && update.rawInput !== null
-            ? JSON.stringify(update.rawInput)
-            : '{}',
-        toolCallId: callId,
-        toolName,
-        status: status === 'completed' ? 'finished' : status === 'failed' ? 'failed' : 'running',
-      })
       if (terminal) {
+        const targetStep = existingStep ?? follow.step ?? 1
         const value = update.output ?? update.rawOutput ?? update.content
         const output = piToolResult({
           status, content: Array.isArray(value) ? value : undefined,
@@ -287,7 +290,7 @@ export class AcpLiveProjection {
           output.content.push({ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value) })
         }
         this.pushEvent(follow, 'tool/result', {
-          turn: follow.turn, step, message: {
+          turn: follow.turn, step: targetStep, message: {
             id: `${callId}:result`, role: 'user', content: [{
               type: 'tool-result', toolCallId: callId, content: output.content,
               ...(output.isError ? { isError: true } : {}),
@@ -295,8 +298,6 @@ export class AcpLiveProjection {
           },
         })
         follow.activeToolCalls.delete(callId)
-      } else {
-        follow.activeToolCalls.set(callId, follow.step ?? 1)
       }
       if (session !== undefined) session.updatedAt = Date.now()
       return
@@ -308,6 +309,10 @@ export class AcpLiveProjection {
       return
     }
     if (kind === 'prompt_completed' || kind === 'prompt_failed') {
+      if (kind === 'prompt_completed' && update.stopReason === 'cancelled' && (follow.abortedTurns ?? 0) > 0) {
+        follow.abortedTurns = (follow.abortedTurns ?? 1) - 1
+        return
+      }
       const hasLiveContent = follow.stepOpen || follow.streamActive
       if (!hasLiveContent && Array.isArray(update.catchUp)) {
         for (const item of update.catchUp) {
@@ -319,7 +324,8 @@ export class AcpLiveProjection {
       this.closeFollowAfterRemoteStreamClosed(follow, piPromptOutcome(kind, update, acpBackendLabel(this.context.backend)))
       if (session !== undefined) {
         const completed = kind === 'prompt_completed'
-        const continued = completed && update.stopReason !== 'cancelled' && this.context.drainQueuedPrompt(session, follow)
+        const continued = completed && (update.stopReason !== 'cancelled' || Boolean(session.queuedPrompts?.length))
+          && this.context.drainQueuedPrompt(session, follow)
         if (!continued) {
           delete session.queuedPrompts
           session.running = false

@@ -7337,9 +7337,9 @@ function createCipher2(cipher) {
   }
   return null;
 }
-function createAEADCipher(id6, name2, block, kx, constants11, hash22 = "sha256") {
+function createAEADCipher(id7, name2, block, kx, constants11, hash22 = "sha256") {
   const cipher = new AEADCipher();
-  cipher.id = id6;
+  cipher.id = id7;
   cipher.name = name2;
   cipher.blockAlgorithm = block;
   cipher.kx = kx;
@@ -8025,14 +8025,14 @@ function rtpHeaderExtensionsParser(extensions, extIdUriMap) {
     return acc;
   }, {});
 }
-function serializeSdesMid(id6) {
-  return Buffer.from(id6);
+function serializeSdesMid(id7) {
+  return Buffer.from(id7);
 }
-function serializeSdesRTPStreamID(id6) {
-  return Buffer.from(id6);
+function serializeSdesRTPStreamID(id7) {
+  return Buffer.from(id7);
 }
-function serializeRepairedRtpStreamId(id6) {
-  return Buffer.from(id6);
+function serializeRepairedRtpStreamId(id7) {
+  return Buffer.from(id7);
 }
 function serializeTransportWideCC(transportSequenceNumber) {
   return bufferWriter([2], [transportSequenceNumber]);
@@ -9204,19 +9204,19 @@ function buildStatsReport(stats, rootIds) {
   const includedIds = /* @__PURE__ */ new Set();
   const queue = [...new Set(Array.from(rootIds))];
   while (queue.length > 0) {
-    const id6 = queue.shift();
-    if (!id6 || includedIds.has(id6)) {
+    const id7 = queue.shift();
+    if (!id7 || includedIds.has(id7)) {
       continue;
     }
-    const stat12 = index.get(id6);
+    const stat12 = index.get(id7);
     if (!stat12) {
       continue;
     }
-    includedIds.add(id6);
+    includedIds.add(id7);
     queue.push(...getReferencedStatsIds(stat12));
   }
   return new RTCStatsReport(
-    [...includedIds].map((id6) => index.get(id6)).filter((stat12) => !!stat12)
+    [...includedIds].map((id7) => index.get(id7)).filter((stat12) => !!stat12)
   );
 }
 function getApplicationStopRevision(transceiver) {
@@ -10592,12 +10592,12 @@ var init_lib = __esm({
         };
       };
       subscribe = (execute, complete, error62) => {
-        const id6 = this.event.eventId;
-        this.event.stack.push({ execute, id: id6, complete, error: error62 });
+        const id7 = this.event.eventId;
+        this.event.stack.push({ execute, id: id7, complete, error: error62 });
         this.event.eventId++;
         const unSubscribe = () => {
           this.event.stack = this.event.stack.filter(
-            (item) => item.id !== id6 && item
+            (item) => item.id !== id7 && item
           );
         };
         const disposer = (disposer2) => {
@@ -10612,12 +10612,12 @@ var init_lib = __esm({
       }
       queuingSubscribe = (execute, complete, error62) => {
         if (this.ended) throw new Error("event completed");
-        const id6 = this.event.eventId;
-        this.event.promiseStack.push({ execute, id: id6, complete, error: error62 });
+        const id7 = this.event.eventId;
+        this.event.promiseStack.push({ execute, id: id7, complete, error: error62 });
         this.event.eventId++;
         const unSubscribe = () => {
           this.event.stack = this.event.stack.filter(
-            (item) => item.id !== id6 && item
+            (item) => item.id !== id7 && item
           );
         };
         const disposer = (disposer2) => {
@@ -11316,8 +11316,8 @@ var init_lib = __esm({
         }
         this._bufferedAmountLowThreshold = value;
       }
-      setId(id6) {
-        this.id = id6;
+      setId(id7) {
+        this.id = id7;
       }
       setReadyState(state2) {
         if (state2 !== this.readyState) {
@@ -14638,12 +14638,12 @@ var init_lib = __esm({
     ];
     timer = {
       setTimeout: (...args) => {
-        const id6 = setTimeout(...args);
-        return () => clearTimeout(id6);
+        const id7 = setTimeout(...args);
+        return () => clearTimeout(id7);
       },
       setInterval: (callback, delay2) => {
-        const id6 = setInterval(callback, delay2);
-        return () => clearInterval(id6);
+        const id7 = setInterval(callback, delay2);
+        return () => clearInterval(id7);
       }
     };
     RTCP_HEADER_SIZE = 4;
@@ -22264,10 +22264,10 @@ var init_lib = __esm({
         body.writeUInt32BE(this.cumulativeTsn, 0);
         return Buffer.concat([
           body,
-          ...this.streams.map(([id6, seq]) => {
+          ...this.streams.map(([id7, seq2]) => {
             const streamBuffer = Buffer.alloc(4);
-            streamBuffer.writeUInt16BE(id6, 0);
-            streamBuffer.writeUInt16BE(seq, 2);
+            streamBuffer.writeUInt16BE(id7, 0);
+            streamBuffer.writeUInt16BE(seq2, 2);
             return streamBuffer;
           })
         ]);
@@ -24615,8 +24615,8 @@ var init_lib = __esm({
       getVideoTracks() {
         return this.tracks.filter((track) => track.kind === "video");
       }
-      getTrackById(id6) {
-        return this.tracks.find((track) => track.id === id6);
+      getTrackById(id7) {
+        return this.tracks.find((track) => track.id === id7);
       }
       get active() {
         return this.tracks.some((track) => !track.stopped);
@@ -26103,12 +26103,12 @@ var init_lib = __esm({
           ...[
             this.sctp.onReceive.subscribe(this.datachannelReceive),
             this.sctp.onReconfigStreams.subscribe((ids) => {
-              ids.forEach((id6) => {
-                const dc = this.dataChannels[id6];
+              ids.forEach((id7) => {
+                const dc = this.dataChannels[id7];
                 if (!dc) return;
                 dc.setReadyState("closing");
                 dc.setReadyState("closed");
-                delete this.dataChannels[id6];
+                delete this.dataChannels[id7];
               });
             }),
             this.sctp.stateChanged.connected.subscribe(() => {
@@ -26970,11 +26970,11 @@ var init_lib = __esm({
       get lostSeqNumbers() {
         return Object.keys(this._lost).map(Number).sort();
       }
-      getLost(seq) {
-        return this._lost[seq];
+      getLost(seq2) {
+        return this._lost[seq2];
       }
-      setLost(seq, count) {
-        this._lost[seq] = count;
+      setLost(seq2, count) {
+        this._lost[seq2] = count;
         if (this.nackLoop || this.closed) {
           return;
         }
@@ -27031,11 +27031,11 @@ var init_lib = __esm({
         this._lost = {};
       }
       updateRetryCount() {
-        this.lostSeqNumbers.forEach((seq) => {
-          const count = this._lost[seq]++;
+        this.lostSeqNumbers.forEach((seq2) => {
+          const count = this._lost[seq2]++;
           if (count > this.retryCount) {
-            this.removeLost(seq);
-            return seq;
+            this.removeLost(seq2);
+            return seq2;
           }
         });
       }
@@ -28873,7 +28873,7 @@ var init_lib = __esm({
               track,
               transceiver,
               streams: remoteStreamIds.map(
-                (id6) => new MediaStream({ id: id6, tracks: [track] })
+                (id7) => new MediaStream({ id: id7, tracks: [track] })
               )
             });
           }
@@ -29100,11 +29100,11 @@ var init_lib = __esm({
       rtpPacketSent(sentInfo) {
         this.sentInfos.delete(sentInfo.wideSeq);
         this.sentInfos.set(sentInfo.wideSeq, sentInfo);
-        for (const [seq, info] of this.sentInfos) {
+        for (const [seq2, info] of this.sentInfos) {
           if (this.sentInfos.size <= SENT_INFO_MAX_COUNT && sentInfo.sentAtMs - info.sentAtMs <= SENT_INFO_MAX_AGE_MS) {
             break;
           }
-          this.sentInfos.delete(seq);
+          this.sentInfos.delete(seq2);
         }
       }
     };
@@ -32954,7 +32954,7 @@ var init_lib = __esm({
           const candidateTarget = unfinished.map((index) => this.getTransportByMLineIndex(sdp, index)).filter(
             (iceTransport2) => !!iceTransport2
           ).reduce((acc, transport) => {
-            if (!acc.find(({ id: id6 }) => id6 === transport.id)) {
+            if (!acc.find(({ id: id7 }) => id7 === transport.id)) {
               acc.push(transport);
             }
             return acc;
@@ -48391,15 +48391,15 @@ var $ZodObjectJIT = /* @__PURE__ */ $constructor("$ZodObjectJIT", (inst, def) =>
     const syms = normalized.symbolKeys;
     const doc = new Doc(["payload", "ctx"], { shape, inst, memo: memo2, syms });
     const parseStr = (k) => `shape[${k}]._zod.run({ value: input[${k}], issues: [] }, ctx)`;
-    const prefixStr = (id6, k) => `
-          let ${id6}_ab = false;
-          for (let i = 0; i < ${id6}.issues.length; i++) {
-            const iss = ${id6}.issues[i];
+    const prefixStr = (id7, k) => `
+          let ${id7}_ab = false;
+          for (let i = 0; i < ${id7}.issues.length; i++) {
+            const iss = ${id7}.issues[i];
             iss.path = iss.path ? [${k}, ...iss.path] : [${k}];
             payload.issues.push(iss);
-            if (iss.continue !== true) ${id6}_ab = true;
+            if (iss.continue !== true) ${id7}_ab = true;
           }
-          if (${id6}_ab && ctx && ctx.abortEarly) {
+          if (${id7}_ab && ctx && ctx.abortEarly) {
             payload.value = newResult;
             return payload;
           }`;
@@ -48413,34 +48413,34 @@ var $ZodObjectJIT = /* @__PURE__ */ $constructor("$ZodObjectJIT", (inst, def) =>
     for (const key of normalized.allKeys) {
       if (key === "__proto__")
         continue;
-      const id6 = ids[key];
+      const id7 = ids[key];
       const k = typeof key === "symbol" ? `syms[${syms.indexOf(key)}]` : esc(key);
       const isPresent = `${k} in input`;
       const schema = shape[key];
       const optin = schema?._zod?.optin;
       const isOptionalIn = optin !== void 0;
       const isOptionalOut = schema?._zod?.optout === "optional";
-      doc.write(`const ${id6} = ${parseStr(k)};`);
+      doc.write(`const ${id7} = ${parseStr(k)};`);
       if (isOptionalIn && isOptionalOut) {
-        const assign = optin === "optional" ? `${id6}_present` : `${id6}.value !== undefined || ${id6}_present`;
+        const assign = optin === "optional" ? `${id7}_present` : `${id7}.value !== undefined || ${id7}_present`;
         doc.write(`
-        const ${id6}_present = ${isPresent};
-        if (!${id6}.issues.length || ${id6}_present) {
-          if (${id6}.issues.length) {${prefixStr(id6, k)}
+        const ${id7}_present = ${isPresent};
+        if (!${id7}.issues.length || ${id7}_present) {
+          if (${id7}.issues.length) {${prefixStr(id7, k)}
           }
 
           if (${assign}) {
-            newResult[${k}] = ${id6}.value;
+            newResult[${k}] = ${id7}.value;
           }
         }
 
       `);
       } else if (!isOptionalIn) {
         doc.write(`
-        const ${id6}_present = ${isPresent};
-        if (${id6}.issues.length) {${prefixStr(id6, k)}
+        const ${id7}_present = ${isPresent};
+        if (${id7}.issues.length) {${prefixStr(id7, k)}
         }
-        if (!${id6}_present && !${id6}.issues.length) {
+        if (!${id7}_present && !${id7}.issues.length) {
           payload.issues.push({
             code: "invalid_type",
             expected: "nonoptional",
@@ -48453,22 +48453,22 @@ var $ZodObjectJIT = /* @__PURE__ */ $constructor("$ZodObjectJIT", (inst, def) =>
           }
         }
 
-        if (${id6}_present) {
-          newResult[${k}] = ${id6}.value;
+        if (${id7}_present) {
+          newResult[${k}] = ${id7}.value;
         }
 
       `);
       } else {
         doc.write(`
-        if (${id6}.issues.length) {${prefixStr(id6, k)}
+        if (${id7}.issues.length) {${prefixStr(id7, k)}
         }
       `);
         if (optin === "defaulted") {
-          doc.write(`newResult[${k}] = ${id6}.value;`);
+          doc.write(`newResult[${k}] = ${id7}.value;`);
         } else {
           doc.write(`
-        if (${id6}.value !== undefined || ${isPresent}) {
-          newResult[${k}] = ${id6}.value;
+        if (${id7}.value !== undefined || ${isPresent}) {
+          newResult[${k}] = ${id7}.value;
         }
       `);
         }
@@ -60496,26 +60496,26 @@ function extractDefs(ctx, schema) {
     return;
   const idToSchema = /* @__PURE__ */ new Map();
   for (const entry of ctx.seen.entries()) {
-    const id6 = ctx.metadataRegistry.get(entry[0])?.id;
-    if (id6) {
-      const existing = idToSchema.get(id6);
+    const id7 = ctx.metadataRegistry.get(entry[0])?.id;
+    if (id7) {
+      const existing = idToSchema.get(id7);
       if (existing && existing !== entry[0]) {
-        throw new Error(`Duplicate schema id "${id6}" detected during JSON Schema conversion. Two different schemas cannot share the same id when converted together.`);
+        throw new Error(`Duplicate schema id "${id7}" detected during JSON Schema conversion. Two different schemas cannot share the same id when converted together.`);
       }
-      idToSchema.set(id6, entry[0]);
+      idToSchema.set(id7, entry[0]);
     }
   }
   const makeURI = (entry) => {
     const defsSegment = ctx.target === "draft-2020-12" ? "$defs" : "definitions";
     if (ctx.external) {
       const externalId = ctx.external.registry.get(entry[0])?.id;
-      const uriGenerator = ctx.external.uri ?? ((id7) => id7);
+      const uriGenerator = ctx.external.uri ?? ((id8) => id8);
       if (externalId) {
         return { ref: uriGenerator(externalId) };
       }
-      const id6 = entry[1].defId ?? entry[1].schema.id ?? `schema${ctx.counter++}`;
-      entry[1].defId = id6;
-      return { defId: id6, ref: `${uriGenerator("__shared")}#/${defsSegment}/${encodeJSONPointerSegment(id6)}` };
+      const id7 = entry[1].defId ?? entry[1].schema.id ?? `schema${ctx.counter++}`;
+      entry[1].defId = id7;
+      return { defId: id7, ref: `${uriGenerator("__shared")}#/${defsSegment}/${encodeJSONPointerSegment(id7)}` };
     }
     const uriPrefix = `#`;
     const defUriPrefix = `${uriPrefix}/${defsSegment}/`;
@@ -60563,8 +60563,8 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         continue;
       }
     }
-    const id6 = ctx.metadataRegistry.get(entry[0])?.id;
-    if (id6) {
+    const id7 = ctx.metadataRegistry.get(entry[0])?.id;
+    if (id7) {
       extractToDef(entry);
       continue;
     }
@@ -60797,10 +60797,10 @@ function finalize(ctx, schema) {
   } else {
   }
   if (ctx.external?.uri) {
-    const id6 = ctx.external.registry.get(schema)?.id;
-    if (!id6)
+    const id7 = ctx.external.registry.get(schema)?.id;
+    if (!id7)
       throw new Error("Schema is missing an `id` property");
-    result.$id = ctx.external.uri(id6);
+    result.$id = ctx.external.uri(id7);
   }
   assignProps(result, root2.defId ? root2.schema : root2.def ?? root2.schema);
   const rootMetaId = ctx.metadataRegistry.get(schema)?.id;
@@ -61406,7 +61406,7 @@ function stringifyKeyNames(bySchema, json2, visited) {
   const values = json2.enum ?? (json2.const !== void 0 ? [json2.const] : void 0);
   if (!numericType && !values?.some((v) => typeof v === "number"))
     return json2;
-  const { minimum, maximum, exclusiveMinimum, exclusiveMaximum, multipleOf, format, id: id6, ...rest } = json2;
+  const { minimum, maximum, exclusiveMinimum, exclusiveMaximum, multipleOf, format, id: id7, ...rest } = json2;
   if (rest.enum)
     rest.enum = rest.enum.map((v) => typeof v === "number" ? String(v) : v);
   else if (typeof rest.const === "number")
@@ -65176,6 +65176,77 @@ function canRepeatAfterOversizedResponse(endpoint) {
   return responseRetryReads.has(endpoint);
 }
 
+// packages/protocol/dist/hhpi-v1.js
+var id2 = external_exports.string().min(1).max(2048).refine((value) => !value.includes("\0"));
+var seq = external_exports.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
+var approval = external_exports.strictObject({
+  id: id2,
+  method: external_exports.string(),
+  turnId: id2.nullable(),
+  itemId: id2.nullable(),
+  params: external_exports.record(external_exports.string(), external_exports.unknown())
+});
+var sourceTurnSummarySchema = external_exports.strictObject({
+  turn: external_exports.number().int().nonnegative(),
+  anchorSeq: external_exports.number().int().nonnegative(),
+  title: external_exports.string(),
+  toolCount: external_exports.number().int().nonnegative(),
+  time: external_exports.number()
+});
+var sourceSessionSchema = external_exports.strictObject({
+  id: id2,
+  sourceId: id2,
+  machineId: id2,
+  engine: external_exports.string(),
+  nativeId: id2,
+  title: external_exports.string(),
+  cwd: external_exports.string(),
+  updatedAt: external_exports.number().finite(),
+  status: external_exports.enum(["idle", "running", "waiting", "offline"]),
+  activeTurnId: id2.nullable(),
+  connection: external_exports.strictObject({ state: external_exports.enum(["online", "offline"]), observedAt: external_exports.number().finite() }).optional(),
+  capabilities: external_exports.strictObject({
+    send: external_exports.boolean(),
+    steer: external_exports.boolean(),
+    cancel: external_exports.boolean(),
+    approve: external_exports.boolean(),
+    files: external_exports.boolean(),
+    images: external_exports.boolean().optional()
+  }),
+  pendingRequests: external_exports.array(approval),
+  codex: external_exports.strictObject({
+    model: external_exports.string().nullable(),
+    reasoningEffort: external_exports.string().nullable(),
+    parentThreadId: external_exports.string().nullable(),
+    agentNickname: external_exports.string().nullable(),
+    settings: external_exports.record(external_exports.string(), external_exports.unknown()).optional()
+  }).optional(),
+  agent: external_exports.strictObject({
+    provider: id2,
+    model: external_exports.string(),
+    reasoningEffort: external_exports.string().optional(),
+    parentNativeId: external_exports.string().optional(),
+    agentRole: external_exports.string().optional()
+  }).optional(),
+  legacyOrigin: external_exports.strictObject({ hubId: id2, sessionId: id2 }).optional()
+});
+var sourceWireEntrySchema = external_exports.strictObject({
+  type: external_exports.literal("event"),
+  event: external_exports.object({ seq, type: external_exports.string().min(1), time: external_exports.number().finite(), data: external_exports.unknown() }).passthrough()
+});
+var sourcePageSchema = external_exports.strictObject({
+  session: sourceSessionSchema,
+  epoch: id2,
+  version: seq,
+  entries: external_exports.array(sourceWireEntrySchema),
+  before: seq.nullable(),
+  after: seq.nullable(),
+  hasBefore: external_exports.boolean(),
+  hasAfter: external_exports.boolean(),
+  context: external_exports.array(seq),
+  turns: external_exports.array(sourceTurnSummarySchema).optional()
+});
+
 // packages/protocol/dist/wire-json.js
 function parseWireJson(input4) {
   try {
@@ -65730,35 +65801,35 @@ var rpcErrorPayloadSchema = external_exports.object({
   retryable: external_exports.boolean().optional(),
   details: external_exports.unknown().optional()
 });
-function createMessage(type, payload, id6 = cryptoRandomId()) {
+function createMessage(type, payload, id7 = cryptoRandomId()) {
   return {
     v: PROTOCOL_VERSION,
-    id: id6,
+    id: id7,
     type,
     timestamp: Date.now(),
     payload
   };
 }
-function createControlFrame(type, payload, id6 = cryptoRandomId()) {
+function createControlFrame(type, payload, id7 = cryptoRandomId()) {
   return {
     v: PROTOCOL_VERSION,
-    id: id6,
+    id: id7,
     type,
     timestamp: Date.now(),
     payload
   };
 }
-function createRelayDataFrame(type, payload, id6 = cryptoRandomId()) {
+function createRelayDataFrame(type, payload, id7 = cryptoRandomId()) {
   return {
     v: PROTOCOL_VERSION,
-    id: id6,
+    id: id7,
     type,
     timestamp: Date.now(),
     payload
   };
 }
-function createRpcRequest(method, params, id6) {
-  return createMessage("rpc.request", { method, params }, id6);
+function createRpcRequest(method, params, id7) {
+  return createMessage("rpc.request", { method, params }, id7);
 }
 function createRpcResponse(requestId, result) {
   return createMessage("rpc.response", { requestId, result });
@@ -65929,12 +66000,12 @@ function cryptoRandomId() {
 
 // packages/client-core/dist/remote-gateway.js
 var DIRECT_REMOTE_CALL_BYTES = 2 * 1024 * 1024;
-function remoteWorkspaceTypeAvailable(capabilities, workspaceTypes, id6, capability) {
+function remoteWorkspaceTypeAvailable(capabilities, workspaceTypes, id7, capability) {
   if (!capabilities.includes(capability))
     return false;
   if (workspaceTypes === void 0)
     return true;
-  const entries = workspaceTypes.filter((item) => item.id === id6);
+  const entries = workspaceTypes.filter((item) => item.id === id7);
   return entries.length === 1 && entries[0]?.capability === capability && entries[0].available;
 }
 var RemoteGatewayError = class extends Error {
@@ -66189,12 +66260,12 @@ function deriveCodexCwdWorkspaces(values) {
       continue;
     }
     const baseId = `cwd-${hashWorkspacePath(key)}`;
-    let id6 = baseId;
-    for (let suffix = 2; usedIds.has(id6); suffix += 1)
-      id6 = `${baseId}-${suffix}`;
-    usedIds.add(id6);
+    let id7 = baseId;
+    for (let suffix = 2; usedIds.has(id7); suffix += 1)
+      id7 = `${baseId}-${suffix}`;
+    usedIds.add(id7);
     byPath.set(key, {
-      id: id6,
+      id: id7,
       name: workspaceBasename(path),
       path,
       position: byPath.size,
@@ -68019,7 +68090,7 @@ function inspectSelectedPath(stats) {
     }
   }
   const pairs = [
-    ...[...selectedPairIds].map((id6) => candidatePairs.get(id6)).filter((pair) => pair !== void 0),
+    ...[...selectedPairIds].map((id7) => candidatePairs.get(id7)).filter((pair) => pair !== void 0),
     ...selectedPairs
   ];
   for (const pair of pairs) {
@@ -69412,18 +69483,18 @@ var RemoteSessionHistoryCache = class {
   }
   recordFollowSnapshot(client, sessionId, frame) {
     if (!isRecord4(frame) || frame.type !== "snapshot") return;
-    const id6 = sessionId.length > 0 ? sessionId : isRecord4(frame.header) && typeof frame.header.id === "string" ? frame.header.id : "";
-    if (id6.length === 0) return;
-    const existing = this.sessions.get(id6) ?? { unary: /* @__PURE__ */ new Map() };
+    const id7 = sessionId.length > 0 ? sessionId : isRecord4(frame.header) && typeof frame.header.id === "string" ? frame.header.id : "";
+    if (id7.length === 0) return;
+    const existing = this.sessions.get(id7) ?? { unary: /* @__PURE__ */ new Map() };
     const cloned = cloneStructured(frame);
     if (Array.isArray(cloned.records) && cloned.records.length > MAX_CACHED_RECORDS_PER_SESSION) {
       cloned.records = cloned.records.slice(cloned.records.length - MAX_CACHED_RECORDS_PER_SESSION);
       cloned.hasMore = true;
     }
-    this.invalidateUnary(id6, existing);
+    this.invalidateUnary(id7, existing);
     existing.client = client;
     existing.snapshot = cloned;
-    touchLru(this.sessions, id6, existing, MAX_CACHED_SESSIONS);
+    touchLru(this.sessions, id7, existing, MAX_CACHED_SESSIONS);
   }
   prependBackfilledRecords(client, sessionId, backfilled) {
     const entry = this.sessions.get(sessionId);
@@ -69454,10 +69525,10 @@ var RemoteSessionHistoryCache = class {
     const entry = this.sessions.get(sessionId);
     if (entry === void 0 || entry.client !== client || entry.snapshot === void 0) return;
     if (frame.type === "event" && isRecord4(frame.event) && typeof frame.event.seq === "number") {
-      const seq = frame.event.seq;
+      const seq2 = frame.event.seq;
       const currentCursor = typeof entry.snapshot.cursor === "number" ? entry.snapshot.cursor : -1;
-      if (seq <= currentCursor) return;
-      if (seq === currentCursor + 1 && Array.isArray(entry.snapshot.records)) {
+      if (seq2 <= currentCursor) return;
+      if (seq2 === currentCursor + 1 && Array.isArray(entry.snapshot.records)) {
         const records = [...entry.snapshot.records, cloneStructured(frame)];
         if (records.length > MAX_CACHED_RECORDS_PER_SESSION) {
           entry.snapshot.records = records.slice(records.length - MAX_CACHED_RECORDS_PER_SESSION);
@@ -69465,7 +69536,7 @@ var RemoteSessionHistoryCache = class {
         } else {
           entry.snapshot.records = records;
         }
-        entry.snapshot.cursor = seq;
+        entry.snapshot.cursor = seq2;
         this.invalidateUnary(sessionId, entry);
         touchLru(this.sessions, sessionId, entry, MAX_CACHED_SESSIONS);
       }
@@ -70223,16 +70294,16 @@ var AcpEventCarrier = class {
     return queue.iterate(() => queue.close());
   }
   async remoteEvents(signal) {
-    const id6 = `cursor-events:${Date.now()}:${Math.random()}`;
+    const id7 = `cursor-events:${Date.now()}:${Math.random()}`;
     const queue = new AsyncValueQueue(signal);
-    this.context.eventStreams.set(id6, queue);
+    this.context.eventStreams.set(id7, queue);
     const workspace2 = this.context.selectedWorkspaceId === void 0 ? void 0 : this.context.workspaceById.get(this.context.selectedWorkspaceId);
     queue.push({
       type: "ready",
-      clientId: id6,
+      clientId: id7,
       host: { home: workspace2?.path ?? "/" }
     });
-    return queue.iterate(() => this.context.eventStreams.delete(id6));
+    return queue.iterate(() => this.context.eventStreams.delete(id7));
   }
   emitRemoteEvent(event, args) {
     for (const queue of this.context.eventStreams.values()) queue.push({ type: "emit", event, args });
@@ -70257,15 +70328,15 @@ var AcpEventCarrier = class {
     await this.context.client.respond(pending2.requestHandle, decision, void 0, signal);
     return void 0;
   }
-  publishProjection(sessionId, key, value, seq = this.context.nextProjectionSeq()) {
+  publishProjection(sessionId, key, value, seq2 = this.context.nextProjectionSeq()) {
     for (const queue of this.context.controlStreams) {
       queue.push({
         type: "projection",
         sessionId,
-        seq,
+        seq: seq2,
         key,
         value,
-        asOfSeq: seq,
+        asOfSeq: seq2,
         changes: [{ key, val: value }]
       });
     }
@@ -70507,23 +70578,26 @@ var AcpLiveProjection = class {
       if (kind === "tool_call_update" && !terminal) return;
       if (!terminal && kind === "tool_call" && follow.activeToolCalls.has(callId)) return;
       const existingStep = follow.activeToolCalls.get(callId);
+      const step = existingStep ?? follow.step ?? 1;
       if (existingStep === void 0) {
         this.ensureStep(follow, false);
         this.finishAssistant(follow);
         follow.afterTools = true;
+        const currentStep = follow.step ?? 1;
+        this.pushEvent(follow, "tool/call", {
+          turn: follow.turn,
+          step: currentStep,
+          callId,
+          name: toolName,
+          arguments: typeof update.parameters === "object" && update.parameters !== null ? JSON.stringify(update.parameters) : typeof update.rawInput === "object" && update.rawInput !== null ? JSON.stringify(update.rawInput) : "{}",
+          toolCallId: callId,
+          toolName,
+          status: status2 === "completed" ? "finished" : status2 === "failed" ? "failed" : "running"
+        });
+        if (!terminal) follow.activeToolCalls.set(callId, currentStep);
       }
-      const step = existingStep ?? follow.step ?? 1;
-      this.pushEvent(follow, "tool/call", {
-        turn: follow.turn,
-        step,
-        callId,
-        name: toolName,
-        arguments: typeof update.parameters === "object" && update.parameters !== null ? JSON.stringify(update.parameters) : typeof update.rawInput === "object" && update.rawInput !== null ? JSON.stringify(update.rawInput) : "{}",
-        toolCallId: callId,
-        toolName,
-        status: status2 === "completed" ? "finished" : status2 === "failed" ? "failed" : "running"
-      });
       if (terminal) {
+        const targetStep = existingStep ?? follow.step ?? 1;
         const value = update.output ?? update.rawOutput ?? update.content;
         const output2 = piToolResult({
           status: status2,
@@ -70535,7 +70609,7 @@ var AcpLiveProjection = class {
         }
         this.pushEvent(follow, "tool/result", {
           turn: follow.turn,
-          step,
+          step: targetStep,
           message: {
             id: `${callId}:result`,
             role: "user",
@@ -70549,8 +70623,6 @@ var AcpLiveProjection = class {
           }
         });
         follow.activeToolCalls.delete(callId);
-      } else {
-        follow.activeToolCalls.set(callId, follow.step ?? 1);
       }
       if (session2 !== void 0) session2.updatedAt = Date.now();
       return;
@@ -70562,6 +70634,10 @@ var AcpLiveProjection = class {
       return;
     }
     if (kind === "prompt_completed" || kind === "prompt_failed") {
+      if (kind === "prompt_completed" && update.stopReason === "cancelled" && (follow.abortedTurns ?? 0) > 0) {
+        follow.abortedTurns = (follow.abortedTurns ?? 1) - 1;
+        return;
+      }
       const hasLiveContent = follow.stepOpen || follow.streamActive;
       if (!hasLiveContent && Array.isArray(update.catchUp)) {
         for (const item of update.catchUp) {
@@ -70573,7 +70649,7 @@ var AcpLiveProjection = class {
       this.closeFollowAfterRemoteStreamClosed(follow, piPromptOutcome(kind, update, acpBackendLabel(this.context.backend)));
       if (session2 !== void 0) {
         const completed = kind === "prompt_completed";
-        const continued = completed && update.stopReason !== "cancelled" && this.context.drainQueuedPrompt(session2, follow);
+        const continued = completed && (update.stopReason !== "cancelled" || Boolean(session2.queuedPrompts?.length)) && this.context.drainQueuedPrompt(session2, follow);
         if (!continued) {
           delete session2.queuedPrompts;
           session2.running = false;
@@ -70714,7 +70790,7 @@ var AcpLiveProjection = class {
     const reason = outcome.kind === "error" ? { kind: "error", failure: outcome.error } : outcome.kind === "aborted" ? { kind: "aborted", failure: { code: "ABORTED", message: `${acpBackendLabel(this.context.backend)} reply interrupted.` } } : { kind: outcome.kind === "max-tokens" ? "max-tokens" : "stop" };
     this.pushAssistantChunk(follow, { type: "finish", reason });
     const selection = this.context.modelSelection(follow.sessionId);
-    const seq = this.pushEvent(follow, "assistant/message", {
+    const seq2 = this.pushEvent(follow, "assistant/message", {
       turn: follow.turn,
       step: follow.step ?? 1,
       message: {
@@ -70725,7 +70801,7 @@ var AcpLiveProjection = class {
       },
       stream: follow.assistantAttempt?.stream ?? []
     });
-    this.endAssistantAttempt(follow, { kind: "committed", eventType: "assistant/message", seq });
+    this.endAssistantAttempt(follow, { kind: "committed", eventType: "assistant/message", seq: seq2 });
     follow.streamActive = false;
     follow.blockIndex = void 0;
     follow.reasoningBlockIndex = void 0;
@@ -70759,10 +70835,10 @@ var AcpLiveProjection = class {
   }
   pushEvent(follow, type, data2) {
     const session2 = this.context.sessions.get(follow.sessionId);
-    const seq = session2 !== void 0 ? session2.events.length : follow.nextSeq++;
+    const seq2 = session2 !== void 0 ? session2.events.length : follow.nextSeq++;
     const event = {
       type,
-      seq,
+      seq: seq2,
       time: Date.now(),
       data: data2,
       ...isSurfaceEvent(type) ? { surfaceOp: "append" } : {}
@@ -70771,9 +70847,9 @@ var AcpLiveProjection = class {
       session2.events.push({ type: "event", event });
       this.context.syncSessionCache?.(session2);
     }
-    follow.nextSeq = seq + 1;
+    follow.nextSeq = seq2 + 1;
     this.broadcast(follow, { type: "event", event });
-    return seq;
+    return seq2;
   }
 };
 
@@ -70905,8 +70981,8 @@ function restorePromptHistory(session2, rows) {
   const used = /* @__PURE__ */ new Set();
   for (const { event } of rows) {
     if (event.type !== "user/message") continue;
-    const id6 = string4(record2(record2(event.data).source).rpcId);
-    if (id6) used.add(id6);
+    const id7 = string4(record2(record2(event.data).source).rpcId);
+    if (id7) used.add(id7);
   }
   counts.clear();
   const entries = rows.map((row) => {
@@ -71111,7 +71187,7 @@ var AcpVirtualHarness = class _AcpVirtualHarness {
     const selected = this.selectedModels.get(session2.sessionId);
     const label = this.backendLabel();
     const title = session2.title && session2.title !== label ? session2.title : session2.agentRole || label;
-    const pendingRequests = [...this.pendingApprovals.values()].flatMap((approval) => approval.sessionId === session2.sessionId && approval.params ? [{ id: approval.requestHandle, method: "session/request_permission", turnId: null, itemId: null, params: approval.params }] : []);
+    const pendingRequests = [...this.pendingApprovals.values()].flatMap((approval2) => approval2.sessionId === session2.sessionId && approval2.params ? [{ id: approval2.requestHandle, method: "session/request_permission", turnId: null, itemId: null, params: approval2.params }] : []);
     return {
       nativeId: session2.acpSessionId,
       cwd: session2.cwd,
@@ -71126,9 +71202,9 @@ var AcpVirtualHarness = class _AcpVirtualHarness {
     };
   }
   async sourceMetadata(nativeId) {
-    const id6 = sessionPrefix(this.backend) + nativeId;
-    if (!this.sessions.has(id6)) await this.sourceCatalog();
-    const session2 = this.sessions.get(id6);
+    const id7 = sessionPrefix(this.backend) + nativeId;
+    if (!this.sessions.has(id7)) await this.sourceCatalog();
+    const session2 = this.sessions.get(id7);
     return session2 && this.describeSession(session2);
   }
   async sourceApprove(nativeId, requestId, decision, signal = new AbortController().signal) {
@@ -71138,14 +71214,14 @@ var AcpVirtualHarness = class _AcpVirtualHarness {
     await this.events.answerRemoteEvent({ eventId: requestId, outcome: { kind: "result", value: decision === "accept" ? "allowed-once" : "denied" } }, signal);
   }
   async sourceSnapshot(nativeId) {
-    const id6 = `${sessionPrefix(this.backend)}${nativeId}`;
-    if (!this.sessions.has(id6)) await this.sourceCatalog();
-    const session2 = this.sessions.get(id6);
+    const id7 = `${sessionPrefix(this.backend)}${nativeId}`;
+    if (!this.sessions.has(id7)) await this.sourceCatalog();
+    const session2 = this.sessions.get(id7);
     if (!session2) throw new Error("The native session was not found in this backend catalog.");
     if ((this.backend === "antigravity" || this.backend === "claude") && !session2.running && this.client.loadSessionHistory) {
       const baseline = session2.events;
       const count = baseline.length;
-      const rows = this.client instanceof AgentAcpClient ? record2(await this.client.call("dsh/sessionHistory", { sessionId: id6, backend: this.backend })).events : await this.client.loadSessionHistory(id6, this.backend);
+      const rows = this.client instanceof AgentAcpClient ? record2(await this.client.call("dsh/sessionHistory", { sessionId: id7, backend: this.backend })).events : await this.client.loadSessionHistory(id7, this.backend);
       if (!Array.isArray(rows)) throw new Error("The backend returned invalid session history.");
       if (!session2.running && session2.events === baseline && baseline.length === count) {
         const entries2 = restorePromptHistory(session2, rows);
@@ -71153,12 +71229,16 @@ var AcpVirtualHarness = class _AcpVirtualHarness {
           const event = entries2[i].event;
           if (event === session2.events[i]?.event) continue;
           const data2 = record2(event.data);
-          this.cacheImageAttachments(id6, array2(data2.content ?? record2(data2.message).content));
+          this.cacheImageAttachments(id7, array2(data2.content ?? record2(data2.message).content));
         }
         session2.events = entries2;
         session2.hydrated = true;
         session2.staleHistory = false;
         if (entries2.length) session2.blank = false;
+        if (!session2.running && !hasInFlightTranscriptTurn(session2.events) && session2.queuedPrompts?.length) {
+          const follow = await this.live.ensureFollow(session2);
+          this.drainQueuedPrompt(session2, follow);
+        }
       }
     } else await this.hydrateSession(session2);
     if (session2.staleHistory && session2.events.length === 0) throw new Error("Authoritative native history is unavailable; the retained history has not been replaced.");
@@ -71172,19 +71252,30 @@ var AcpVirtualHarness = class _AcpVirtualHarness {
   async sourceCreate(cwd2, signal) {
     const result = record2(await this.createSession({ cwd: cwd2 }, signal));
     if (result.ok !== true) throw Object.assign(new Error(String(record2(result.error).message ?? "Native session creation failed.")), { code: record2(result.error).code });
-    const id6 = string4(record2(result.value).sessionId);
-    const session2 = id6 && this.sessions.get(id6);
+    const id7 = string4(record2(result.value).sessionId);
+    const session2 = id7 && this.sessions.get(id7);
     if (!session2) throw new Error("Native session creation did not return an identity.");
     return { ...this.describeSession(session2), entries: [...session2.events] };
   }
   /** Explicit native identity: never route controls via preferredSessionId(). */
   async sourceCall(nativeId, endpoint, args, signal) {
-    const id6 = `${sessionPrefix(this.backend)}${nativeId}`;
-    if (["session/models", "session/selectModel", "session/prompt", "session/cancel"].includes(endpoint)) {
-      if (!this.sessions.has(id6)) await this.sourceCatalog();
-      if (!this.sessions.has(id6)) throw new Error("The native session was not found in this backend catalog.");
+    const id7 = `${sessionPrefix(this.backend)}${nativeId}`;
+    if ([
+      "session/models",
+      "session/selectModel",
+      "session/prompt",
+      "session/cancel",
+      "thread/queue/list",
+      "hhpi/queue/list",
+      "thread/queue/update",
+      "thread/queue/delete",
+      "thread/queue/start",
+      "hhpi/queue/steer"
+    ].includes(endpoint)) {
+      if (!this.sessions.has(id7)) await this.sourceCatalog();
+      if (!this.sessions.has(id7)) throw new Error("The native session was not found in this backend catalog.");
     } else await this.sourceSnapshot(nativeId);
-    const result = await this.dispatch(endpoint, { args: { ...args, sessionId: id6 } }, signal);
+    const result = await this.dispatch(endpoint, { args: { ...args, sessionId: id7 } }, signal);
     if (!result.ok) throw Object.assign(new Error(result.error.message), { code: result.error.code });
     return result.value;
   }
@@ -71302,6 +71393,17 @@ var AcpVirtualHarness = class _AcpVirtualHarness {
           return business(await this.prompt(requestArg(args), signal));
         case "session/cancel":
           return business(await this.cancel(requestArg(args), signal));
+        case "thread/queue/list":
+        case "hhpi/queue/list":
+          return business(this.listQueue(requestArg(args)));
+        case "thread/queue/update":
+          return business(this.updateQueueItem(requestArg(args)));
+        case "thread/queue/delete":
+          return business(this.deleteQueueItem(requestArg(args)));
+        case "thread/queue/start":
+          return business(await this.startQueueItem(requestArg(args), signal));
+        case "hhpi/queue/steer":
+          return business(await this.steerQueueItem(requestArg(args), signal));
         case "session/rename":
           return business(await this.renameSession(requestArg(args)));
         case "session/updateQueue":
@@ -71457,7 +71559,7 @@ var AcpVirtualHarness = class _AcpVirtualHarness {
     this.historyCache.delete(sessionId);
     for (const [workspaceId, workspace2] of this.workspaceById) {
       if (!workspace2.sessionIds.includes(sessionId)) continue;
-      const sessionIds = workspace2.sessionIds.filter((id6) => id6 !== sessionId);
+      const sessionIds = workspace2.sessionIds.filter((id7) => id7 !== sessionId);
       this.workspaceById.set(workspaceId, {
         ...workspace2,
         sessionIds,
@@ -71485,10 +71587,10 @@ var AcpVirtualHarness = class _AcpVirtualHarness {
     const session2 = this.registerSession(created.sessionId, cwd2, workspace2?.title);
     this.attachSessionToWorkspace(cwd2, session2.sessionId);
     this.publishWorkspaceBaseline();
-    const seq = this.nextProjectionSeq();
-    this.events.emitRemoteEvent("api-session/added", [this.sessionSummary(session2, seq)]);
-    this.events.publishProjection(session2.sessionId, "title", session2.title ?? this.backendLabel(), seq);
-    this.events.publishProjection(session2.sessionId, "modelSelection", this.modelSelectionProjection(session2.sessionId), seq);
+    const seq2 = this.nextProjectionSeq();
+    this.events.emitRemoteEvent("api-session/added", [this.sessionSummary(session2, seq2)]);
+    this.events.publishProjection(session2.sessionId, "title", session2.title ?? this.backendLabel(), seq2);
+    this.events.publishProjection(session2.sessionId, "modelSelection", this.modelSelectionProjection(session2.sessionId), seq2);
     return success2({ sessionId: session2.sessionId });
   }
   ensureSessionRegistered(sessionId) {
@@ -71531,20 +71633,128 @@ var AcpVirtualHarness = class _AcpVirtualHarness {
     const imageBlocks = images.map((image) => acpImageContent(image, `agy-image:${crypto.randomUUID()}.${image.mimeType === "image/jpeg" ? "jpg" : image.mimeType.slice(6)}`));
     this.cacheImageAttachments(sessionId, imageBlocks);
     const requestId = typeof request.requestId === "string" && request.requestId.length > 0 ? request.requestId : void 0;
-    const prompt = { text, images, imageBlocks, requestId };
-    if (!session2.running) await this.live.ensureFollow(session2);
+    const prompt = { id: `queue:${crypto.randomUUID()}`, text, images, imageBlocks, requestId };
+    const externalRunning = !session2.running && (this.backend === "antigravity" || this.backend === "claude") && hasInFlightTranscriptTurn(session2.events);
+    const steer = request.steer === true;
+    if (!session2.running && !externalRunning) await this.live.ensureFollow(session2);
     if (this.closed) return failure2("session-closed", "The virtual Harness was closed.");
     signal.throwIfAborted();
-    if (session2.running) {
+    if (steer && session2.running) {
+      const follow2 = await this.live.ensureFollow(session2);
+      const queue = (session2.queuedPrompts ?? []).filter((item) => !requestId || item.requestId !== requestId);
+      session2.queuedPrompts = [prompt, ...queue];
+      await this.interruptAndDrainSteer(session2, follow2, signal);
+      return success2({ accepted: true });
+    }
+    if (session2.running || externalRunning) {
       const queue = session2.queuedPrompts ??= [];
+      if (requestId && queue.some((item) => item.requestId === requestId)) {
+        return success2({ accepted: true, queued: true });
+      }
       if (queue.length >= 32) return failure2("rate-limited", "Too many queued prompts for this session.");
-      queue.push(prompt);
+      if (steer) queue.unshift(prompt);
+      else queue.push(prompt);
       return success2({ accepted: true, queued: true });
     }
     const follow = [...this.follows].find((f) => f.sessionId === session2.sessionId);
     if (!follow) return failure2("session-closed", "The session stream closed before submission.");
     await this.startPrompt(session2, prompt, signal, follow);
     return success2({ accepted: true });
+  }
+  async interruptAndDrainSteer(session2, follow, signal) {
+    this.submittingPrompts.delete(session2);
+    follow.abortedTurns = (follow.abortedTurns ?? 0) + 1;
+    await this.client.cancel(session2.acpSessionId, signal);
+    if (session2.running && session2.queuedPrompts?.length) {
+      this.live.closeFollowAfterRemoteStreamClosed(follow, { kind: "aborted", reason: { kind: "user" } });
+      this.drainQueuedPrompt(session2, follow);
+    }
+  }
+  resolveQueueSession(request) {
+    const rawId = string4(request.sessionId) ?? string4(request.threadId) ?? extractSessionId(request);
+    if (!rawId) return void 0;
+    return this.ensureSessionRegistered(rawId) ?? this.sessions.get(rawId) ?? this.sessions.get(`${sessionPrefix(this.backend)}${rawId}`);
+  }
+  listQueue(request) {
+    const session2 = this.resolveQueueSession(request);
+    if (!session2) return failure2("session-not-found", "The Session was not found.");
+    const data2 = (session2.queuedPrompts ?? []).map((item, index) => {
+      const id7 = item.id ?? item.requestId ?? `queued:${index}`;
+      const clientUserMessageId = item.requestId ?? id7;
+      return {
+        id: id7,
+        clientUserMessageId,
+        input: [
+          ...item.text ? [{ type: "text", text: item.text, text_elements: [] }] : [],
+          ...item.images.map((image) => ({ type: "image", url: `data:${image.mimeType};base64,${image.data}` }))
+        ]
+      };
+    });
+    return success2({ data: data2, nextCursor: null });
+  }
+  updateQueueItem(request) {
+    const session2 = this.resolveQueueSession(request);
+    if (!session2) return failure2("session-not-found", "The Session was not found.");
+    const itemId = requiredString(request.queuedSubmissionId, "queuedSubmissionId");
+    const queue = session2.queuedPrompts ?? [];
+    const target3 = queue.find((item) => (item.id ?? item.requestId) === itemId || item.requestId === itemId);
+    if (!target3) return failure2("queue-item-not-found", "This message has already left the source queue.");
+    const input4 = array2(request.input);
+    const editedText = input4.filter((part) => record2(part).type === "text" && typeof record2(part).text === "string").map((part) => String(record2(part).text)).join("\n");
+    if (!editedText.trim() && target3.images.length === 0) {
+      return failure2("bad-request", "Enter text for this queued message.");
+    }
+    target3.text = editedText;
+    return success2({ updated: true });
+  }
+  deleteQueueItem(request) {
+    const session2 = this.resolveQueueSession(request);
+    if (!session2) return failure2("session-not-found", "The Session was not found.");
+    const itemId = requiredString(request.queuedSubmissionId, "queuedSubmissionId");
+    const queue = session2.queuedPrompts ?? [];
+    const index = queue.findIndex((item) => (item.id ?? item.requestId) === itemId || item.requestId === itemId);
+    if (index === -1) return success2({ deleted: false });
+    queue.splice(index, 1);
+    if (queue.length === 0) delete session2.queuedPrompts;
+    return success2({ deleted: true });
+  }
+  async startQueueItem(request, signal) {
+    const session2 = this.resolveQueueSession(request);
+    if (!session2) return failure2("session-not-found", "The Session was not found.");
+    const externalRunning = !session2.running && (this.backend === "antigravity" || this.backend === "claude") && hasInFlightTranscriptTurn(session2.events);
+    if (session2.running || externalRunning) {
+      return failure2("session-busy", "The source is no longer idle. Its queued messages were kept.");
+    }
+    const itemId = requiredString(request.queuedSubmissionId, "queuedSubmissionId");
+    const queue = session2.queuedPrompts ?? [];
+    const index = queue.findIndex((item) => (item.id ?? item.requestId) === itemId || item.requestId === itemId);
+    if (index === -1) return failure2("queue-item-not-found", "This message has already left the source queue.");
+    const [target3] = queue.splice(index, 1);
+    if (queue.length === 0) delete session2.queuedPrompts;
+    const follow = await this.live.ensureFollow(session2);
+    await this.startPrompt(session2, target3, signal, follow);
+    return success2({ started: true });
+  }
+  async steerQueueItem(request, signal) {
+    const session2 = this.resolveQueueSession(request);
+    if (!session2) return failure2("session-not-found", "The Session was not found.");
+    const itemId = requiredString(request.queuedSubmissionId, "queuedSubmissionId");
+    const queue = session2.queuedPrompts ?? [];
+    const index = queue.findIndex((item) => (item.id ?? item.requestId) === itemId || item.requestId === itemId);
+    if (index === -1) return failure2("queue-item-not-found", "This message has already left the source queue.");
+    const [target3] = queue.splice(index, 1);
+    queue.unshift(target3);
+    if (session2.running) {
+      const follow = await this.live.ensureFollow(session2);
+      await this.interruptAndDrainSteer(session2, follow, signal);
+      return success2({ steered: true });
+    }
+    const externalRunning = (this.backend === "antigravity" || this.backend === "claude") && hasInFlightTranscriptTurn(session2.events);
+    if (!externalRunning) {
+      const follow = await this.live.ensureFollow(session2);
+      this.drainQueuedPrompt(session2, follow);
+    }
+    return success2({ steered: true });
   }
   drainQueuedPrompt(session2, follow) {
     const next = session2.queuedPrompts?.shift();
@@ -71851,7 +72061,7 @@ var AcpVirtualHarness = class _AcpVirtualHarness {
   }
   async discoverAndAttachSessions(workspace2, limit = 30) {
     if (this.backend === "cursor") return;
-    const previousTitles = new Map([...this.sessions].map(([id6, session2]) => [id6, session2.title]));
+    const previousTitles = new Map([...this.sessions].map(([id7, session2]) => [id7, session2.title]));
     try {
       const discovered = (await this.client.listSessions?.(workspace2.path, this.backend, limit) ?? []).slice(0, limit);
       const attached = new Set(workspace2.sessionIds);
@@ -71907,7 +72117,7 @@ var AcpVirtualHarness = class _AcpVirtualHarness {
   }
   attachSessionToWorkspace(cwd2, sessionId) {
     const workspace2 = [...this.workspaceById.values()].find((item) => item.path === cwd2) ?? createAcpWorkspaceView(cwd2, this.backend);
-    const sessionIds = [sessionId, ...workspace2.sessionIds.filter((id6) => id6 !== sessionId)];
+    const sessionIds = [sessionId, ...workspace2.sessionIds.filter((id7) => id7 !== sessionId)];
     const next = {
       ...workspace2,
       sessionIds,
@@ -71924,10 +72134,10 @@ var AcpVirtualHarness = class _AcpVirtualHarness {
     const title = this.backend === "antigravity" ? "Antigravity" : this.backend === "opencode" ? "OpenCode" : workspace2.title;
     const session2 = this.registerSession(sessionId, cwd2, title);
     this.attachSessionToWorkspace(cwd2, session2.sessionId);
-    const seq = this.nextProjectionSeq();
-    this.events.emitRemoteEvent("api-session/added", [this.sessionSummary(session2, seq)]);
-    this.events.publishProjection(session2.sessionId, "title", session2.title ?? this.backendLabel(), seq);
-    this.events.publishProjection(session2.sessionId, "modelSelection", this.modelSelectionProjection(session2.sessionId), seq);
+    const seq2 = this.nextProjectionSeq();
+    this.events.emitRemoteEvent("api-session/added", [this.sessionSummary(session2, seq2)]);
+    this.events.publishProjection(session2.sessionId, "title", session2.title ?? this.backendLabel(), seq2);
+    this.events.publishProjection(session2.sessionId, "modelSelection", this.modelSelectionProjection(session2.sessionId), seq2);
     this.publishWorkspaceBaseline();
     return session2;
   }
@@ -72003,10 +72213,10 @@ var AcpVirtualHarness = class _AcpVirtualHarness {
       this.selectedPermissions.set(resolved, preset);
       this.selectedPermissions.set(sessionId, preset);
     }
-    const seq = this.nextProjectionSeq();
-    this.events.publishProjection(resolved, "permissions", this.permissionsProjection(resolved), seq);
+    const seq2 = this.nextProjectionSeq();
+    this.events.publishProjection(resolved, "permissions", this.permissionsProjection(resolved), seq2);
     if (resolved !== sessionId) {
-      this.events.publishProjection(sessionId, "permissions", this.permissionsProjection(resolved), seq);
+      this.events.publishProjection(sessionId, "permissions", this.permissionsProjection(resolved), seq2);
     }
     const session2 = this.sessions.get(resolved);
     if (session2 !== void 0) this.syncSessionCache(session2);
@@ -72103,10 +72313,10 @@ var AcpVirtualHarness = class _AcpVirtualHarness {
     if (rawSessionId && rawSessionId !== sessionId) this.selectedModels.set(rawSessionId, confirmed);
     const session2 = this.sessions.get(sessionId);
     if (session2 !== void 0) this.syncSessionCache(session2);
-    const seq = this.nextProjectionSeq();
-    this.events.publishProjection(sessionId, "modelSelection", this.modelSelectionProjection(sessionId), seq);
+    const seq2 = this.nextProjectionSeq();
+    this.events.publishProjection(sessionId, "modelSelection", this.modelSelectionProjection(sessionId), seq2);
     if (rawSessionId && rawSessionId !== sessionId) {
-      this.events.publishProjection(rawSessionId, "modelSelection", this.modelSelectionProjection(sessionId), seq);
+      this.events.publishProjection(rawSessionId, "modelSelection", this.modelSelectionProjection(sessionId), seq2);
     }
     return success2({ selected: this.modelSelection(sessionId) });
   }
@@ -72272,7 +72482,7 @@ async function probeRemoteHostFeatures(client, clientVersion) {
   const remoteV3 = capabilities.has("harness.remote.v3");
   const terminal = capabilities.has("harness.terminal.v1");
   const workspaceTypes = "workspaceTypes" in value ? parseRemoteWorkspaceTypes(value.workspaceTypes) : void 0;
-  const available = (id6, capability) => remoteWorkspaceTypeAvailable(value.capabilities, workspaceTypes, id6, capability);
+  const available = (id7, capability) => remoteWorkspaceTypeAvailable(value.capabilities, workspaceTypes, id7, capability);
   const codex = available("codex", "codex.appserver.v1");
   const cursor3 = available("cursor", "agent.acp.cursor.v1");
   const antigravity = available("antigravity", "agent.acp.antigravity.v1");
@@ -79965,7 +80175,7 @@ var ClientHosts = class {
     await link3.pending?.catch(() => void 0);
   }
   async close() {
-    const results = await Promise.allSettled([...this.hosts.keys()].map((id6) => this.release(id6)));
+    const results = await Promise.allSettled([...this.hosts.keys()].map((id7) => this.release(id7)));
     const failure5 = results.find((result) => result.status === "rejected");
     if (failure5?.status === "rejected") throw failure5.reason;
   }
@@ -80019,7 +80229,7 @@ var LoopbackHost = class {
     this.onClose = onClose;
     this.ports = [...getPorts()];
     this.timer = setInterval(() => {
-      for (const [id6, handle] of this.handles) if (Date.now() - handle.touched > 6e4) this.close(id6);
+      for (const [id7, handle] of this.handles) if (Date.now() - handle.touched > 6e4) this.close(id7);
     }, 1e4);
     this.timer.unref();
   }
@@ -80030,7 +80240,7 @@ var LoopbackHost = class {
   setPorts(ports) {
     this.ports = [...ports];
     const allowed = new Set(ports);
-    for (const [id6, handle] of this.handles) if (!allowed.has(handle.port)) this.close(id6);
+    for (const [id7, handle] of this.handles) if (!allowed.has(handle.port)) this.close(id7);
   }
   async call(input4) {
     if (this.closed) throw new RpcError("TRANSPORT_CLOSED", "Preview connection closed.");
@@ -80148,13 +80358,13 @@ var LoopbackHost = class {
     if (this.closed) return;
     this.closed = true;
     clearInterval(this.timer);
-    for (const id6 of this.handles.keys()) this.close(id6);
+    for (const id7 of this.handles.keys()) this.close(id7);
     this.onClose?.();
   }
-  close(id6, expected) {
-    const handle = this.handles.get(id6);
+  close(id7, expected) {
+    const handle = this.handles.get(id7);
     if (expected !== void 0 && handle !== expected) return;
-    this.handles.delete(id6);
+    this.handles.delete(id7);
     if (handle?.kind === "http") {
       handle.response?.destroy();
       handle.request.destroy();
@@ -80313,20 +80523,20 @@ var LoopbackPreview = class {
         socket.destroy();
         return;
       }
-      const id6 = randomUUID();
+      const id7 = randomUUID();
       const headers = this.headers(req, port);
       const protocols = (req.headers["sec-websocket-protocol"] ?? "").split(",").map((item) => item.trim()).filter(Boolean);
-      void this.client.rpc("loopback.call", { op: "ws.open", id: id6, port, path: req.url ?? "/", headers, protocols }, this.lifetime.signal).then((result) => {
+      void this.client.rpc("loopback.call", { op: "ws.open", id: id7, port, path: req.url ?? "/", headers, protocols }, this.lifetime.signal).then((result) => {
         if (socket.destroyed || this.lifetime.signal.aborted) {
           socket.destroy();
-          void this.release(id6);
+          void this.release(id7);
           return;
         }
         selectedProtocols.set(req, result.protocol);
-        ws.handleUpgrade(req, socket, head, (local) => this.websocket(id6, local));
+        ws.handleUpgrade(req, socket, head, (local) => this.websocket(id7, local));
       }).catch(() => {
         socket.destroy();
-        void this.release(id6);
+        void this.release(id7);
       });
     });
     await new Promise((resolve11, reject) => {
@@ -80353,11 +80563,11 @@ var LoopbackPreview = class {
     return cleanHeaders(headerPairs(req.headers)).filter(([name2]) => !["origin", "referer"].includes(name2.toLowerCase())).concat(req.headers.origin === void 0 ? [] : [["origin", `http://127.0.0.1:${port}`]]);
   }
   async http(port, authority, req, res) {
-    const id6 = randomUUID();
+    const id7 = randomUUID();
     const controller = new AbortController();
     const abort = () => {
       controller.abort();
-      void this.release(id6);
+      void this.release(id7);
     };
     res.once("close", abort);
     const signal = AbortSignal.any([controller.signal, this.lifetime.signal]);
@@ -80371,7 +80581,7 @@ var LoopbackPreview = class {
       }
       const head = await this.client.rpc("loopback.call", {
         op: "http.open",
-        id: id6,
+        id: id7,
         port,
         path: req.url ?? "/",
         method: req.method ?? "GET",
@@ -80397,7 +80607,7 @@ var LoopbackPreview = class {
       headers["referrer-policy"] = "no-referrer";
       res.writeHead(head.status, headers);
       while (!signal.aborted) {
-        const chunk = await this.client.rpc("loopback.call", { op: "http.read", id: id6 }, signal);
+        const chunk = await this.client.rpc("loopback.call", { op: "http.read", id: id7 }, signal);
         if (chunk.data !== "" && !res.write(Buffer.from(chunk.data, "base64"))) {
           await new Promise((resolve11, reject) => {
             const ready = () => {
@@ -80426,10 +80636,10 @@ var LoopbackPreview = class {
       } else res.destroy();
     } finally {
       res.off("close", abort);
-      await this.release(id6);
+      await this.release(id7);
     }
   }
-  websocket(id6, socket) {
+  websocket(id7, socket) {
     let input4 = Promise.resolve();
     let queued = 0;
     let count = 0;
@@ -80438,7 +80648,7 @@ var LoopbackPreview = class {
     const close = () => {
       controller.abort();
       socket.terminate();
-      void this.release(id6);
+      void this.release(id7);
     };
     socket.on("error", close);
     socket.on("close", close);
@@ -80451,7 +80661,7 @@ var LoopbackPreview = class {
         return;
       }
       input4 = input4.then(async () => {
-        await this.client.rpc("loopback.call", { op: "ws.send", id: id6, data: bytes.toString("base64"), binary }, signal);
+        await this.client.rpc("loopback.call", { op: "ws.send", id: id7, data: bytes.toString("base64"), binary }, signal);
         queued -= bytes.length;
         count -= 1;
       }).catch(close);
@@ -80459,7 +80669,7 @@ var LoopbackPreview = class {
     void (async () => {
       try {
         while (!signal.aborted) {
-          const result = await this.client.rpc("loopback.call", { op: "ws.read", id: id6 }, signal);
+          const result = await this.client.rpc("loopback.call", { op: "ws.read", id: id7 }, signal);
           for (const message of result.messages) {
             if (socket.bufferedAmount > 1024 * 1024) throw new Error("slow preview");
             await new Promise((resolve11, reject) => socket.send(Buffer.from(message.data, "base64"), { binary: message.binary }, (error62) => error62 ? reject(error62) : resolve11()));
@@ -80472,8 +80682,8 @@ var LoopbackPreview = class {
       }
     })();
   }
-  async release(id6) {
-    if (!this.lifetime.signal.aborted) await this.client.rpc("loopback.call", { op: "close", id: id6 }).catch(() => void 0);
+  async release(id7) {
+    if (!this.lifetime.signal.aborted) await this.client.rpc("loopback.call", { op: "close", id: id7 }).catch(() => void 0);
   }
 };
 
@@ -81152,7 +81362,7 @@ async function loadCatalog(client, signal, pendingThreads) {
   ]);
   let projects2 = projectsResult;
   if (pendingThreads !== void 0) {
-    const listedIds = new Set(threads.map((thread) => string5(thread.id)).filter((id6) => id6 !== void 0));
+    const listedIds = new Set(threads.map((thread) => string5(thread.id)).filter((id7) => id7 !== void 0));
     for (const [threadId, thread] of pendingThreads) {
       if (listedIds.has(threadId)) pendingThreads.delete(threadId);
       else threads.unshift(thread);
@@ -81247,8 +81457,8 @@ async function loadModelDirectory(client, signal) {
     for (const value of array3(result.data)) {
       const source = record5(value);
       if (source.hidden === true) continue;
-      const id6 = string5(source.model) ?? string5(source.id);
-      if (id6 === void 0 || models2.has(id6)) continue;
+      const id7 = string5(source.model) ?? string5(source.id);
+      if (id7 === void 0 || models2.has(id7)) continue;
       const efforts2 = array3(source.supportedReasoningEfforts).map((value2) => {
         const effort = record5(value2);
         const effortId = string5(effort.reasoningEffort);
@@ -81263,8 +81473,8 @@ async function loadModelDirectory(client, signal) {
       const defaultEffort2 = string5(source.defaultReasoningEffort);
       const description = string5(source.description);
       const model = {
-        id: id6,
-        name: string5(source.displayName) ?? id6,
+        id: id7,
+        name: string5(source.displayName) ?? id7,
         ...description === void 0 ? {} : { description },
         ...efforts2.length === 0 ? {} : {
           reasoning: {
@@ -81273,8 +81483,8 @@ async function loadModelDirectory(client, signal) {
           }
         }
       };
-      models2.set(id6, model);
-      if (source.isDefault === true) defaultModelId = id6;
+      models2.set(id7, model);
+      if (source.isDefault === true) defaultModelId = id7;
     }
     cursor3 = typeof result.nextCursor === "string" && result.nextCursor.length > 0 ? result.nextCursor : void 0;
     if (cursor3 === void 0) break;
@@ -81313,12 +81523,12 @@ function projectWorkspace(project2) {
 }
 function projectCodexProject(value, fallbackPosition) {
   const source = record5(value);
-  const id6 = string5(source.id);
-  if (id6 === void 0) return void 0;
+  const id7 = string5(source.id);
+  if (id7 === void 0) return void 0;
   const roots = array3(source.roots).map((root2) => string5(record5(root2).path)).filter((path) => path !== void 0 && path.length > 0).map((path) => ({ path }));
   if (roots.length === 0) return void 0;
   return {
-    id: id6,
+    id: id7,
     name: string5(source.name) ?? basename(roots[0].path),
     roots,
     position: finiteNumber(source.position) ?? fallbackPosition,
@@ -81878,9 +82088,9 @@ var CodexEventCarrier = class {
     await this.context.client.respond(pending2.requestHandle, decision, signal);
     return void 0;
   }
-  publishProjection(sessionId, key, value, seq) {
+  publishProjection(sessionId, key, value, seq2) {
     for (const queue of this.context.controlStreams) {
-      queue.push({ type: "projection", sessionId, seq, key, value, changes: [{ key, val: value }] });
+      queue.push({ type: "projection", sessionId, seq: seq2, key, value, changes: [{ key, val: value }] });
     }
   }
 };
@@ -81919,7 +82129,7 @@ var MAX_LIVE_TOOL_OUTPUT = 128 * 1024;
 var DEFAULT_HISTORY_MESSAGES = 50;
 function projectCodexNativeHistory(thread, sessionId, sessionGeneration = "legacy") {
   const entries = [];
-  let seq = 0;
+  let seq2 = 0;
   let turnNumber = 0;
   const active2 = activeTurnId(thread.turns);
   const threadModel = projectCodexModel(thread);
@@ -81929,7 +82139,7 @@ function projectCodexNativeHistory(thread, sessionId, sessionGeneration = "legac
     ...threadModel.reasoningEffort === void 0 ? {} : { reasoningEffort: threadModel.reasoningEffort }
   };
   const append = (type, data2, time3 = Date.now(), view, sourceEventSeqs) => {
-    const eventSeq = seq++;
+    const eventSeq = seq2++;
     entries.push({
       type: "event",
       event: {
@@ -82004,7 +82214,7 @@ function projectCodexNativeHistory(thread, sessionId, sessionGeneration = "legac
       ...sessionGeneration === "v3" ? { isSeeded: false } : {}
     },
     entries,
-    lastSeq: seq - 1,
+    lastSeq: seq2 - 1,
     nextTurn: turnNumber,
     ...active2 === void 0 ? {} : { activeTurnId: active2 }
   };
@@ -82070,7 +82280,7 @@ function adaptCodexHistoryPage(value, sessionGeneration) {
 }
 function itemEvents(item, turn, step, requestId, selection = modelSelection(), sessionId = CODEX_SESSION_PREFIX, supplementalImages = []) {
   const type = string5(item.type);
-  const id6 = string5(item.id) ?? `${turn}:${step}:${hashString(JSON.stringify(item))}`;
+  const id7 = string5(item.id) ?? `${turn}:${step}:${hashString(JSON.stringify(item))}`;
   const text = itemText2(item);
   const itemModel = projectCodexModel(item);
   const effectiveSelection = itemModel.model === void 0 ? selection : {
@@ -82081,9 +82291,9 @@ function itemEvents(item, turn, step, requestId, selection = modelSelection(), s
   if (type === "userMessage") return [{
     type: "user/message",
     data: {
-      id: id6,
+      id: id7,
       role: "user",
-      content: messageContent(item, `${sessionId}:${id6}`, "text", text),
+      content: messageContent(item, `${sessionId}:${id7}`, "text", text),
       source: requestId === void 0 || requestId === "" ? { kind: "user" } : { kind: "user", rpcId: requestId }
     }
   }];
@@ -82093,11 +82303,11 @@ function itemEvents(item, turn, step, requestId, selection = modelSelection(), s
       turn,
       step,
       message: {
-        id: id6,
+        id: id7,
         role: "assistant",
         content: messageContent(
           item,
-          `${sessionId}:${id6}`,
+          `${sessionId}:${id7}`,
           type === "reasoning" ? "reasoning" : "text",
           text,
           type === "agentMessage" ? supplementalImages : []
@@ -82112,10 +82322,10 @@ function itemEvents(item, turn, step, requestId, selection = modelSelection(), s
     return [
       {
         type: "tool/call",
-        data: { turn, step, callId: id6, name: name2, arguments: JSON.stringify(args) },
+        data: { turn, step, callId: id7, name: name2, arguments: JSON.stringify(args) },
         view: { for: "call", view: toolCallView(item, type, args) }
       },
-      toolResultEvent(item, turn, step, id6, toolResultText(item, type, text))
+      toolResultEvent(item, turn, step, id7, toolResultText(item, type, text))
     ];
   }
   if (type === "error") return [{
@@ -82124,7 +82334,7 @@ function itemEvents(item, turn, step, requestId, selection = modelSelection(), s
       turn,
       step,
       message: {
-        id: id6,
+        id: id7,
         role: "assistant",
         content: [{ type: "text", text: text ?? "CodeX reported an error." }],
         source: { kind: "model", provider: effectiveSelection.provider, model: effectiveSelection.model }
@@ -82142,7 +82352,7 @@ function messageContent(item, attachmentSeed, fallbackType, fallbackText, supple
   }
   return [{ type: fallbackType, text: fallbackText ?? "" }];
 }
-function toolResultEvent(item, turn, step, id6, resultText) {
+function toolResultEvent(item, turn, step, id7, resultText) {
   const type = string5(item.type) ?? "unknown";
   return {
     type: "tool/result",
@@ -82150,15 +82360,15 @@ function toolResultEvent(item, turn, step, id6, resultText) {
       turn,
       step,
       message: {
-        id: `${id6}:result`,
+        id: `${id7}:result`,
         role: "user",
         content: [{
           type: "tool-result",
-          toolCallId: id6,
+          toolCallId: id7,
           content: [{ type: "text", text: resultText }],
           ...item.status === "failed" || item.success === false ? { isError: true } : {}
         }],
-        source: { kind: "tool", callId: id6 }
+        source: { kind: "tool", callId: id7 }
       }
     },
     view: { for: "result", view: toolResultView(item, type, resultText) }
@@ -82486,10 +82696,10 @@ var CodexLiveProjection = class {
     if (frame.method === "thread/name/updated") {
       const name2 = string5(params.threadName);
       if (name2 === void 0) return;
-      const seq = this.context.nextProjectionSeq();
+      const seq2 = this.context.nextProjectionSeq();
       this.context.updateThreadName(follow.threadId, name2);
       const title = name2.trim() === "" ? null : name2.slice(0, 256);
-      this.context.publishProjection(follow.sessionId, "title", title, seq);
+      this.context.publishProjection(follow.sessionId, "title", title, seq2);
       return;
     }
     if (frame.method === "thread/settings/updated") {
@@ -82614,8 +82824,8 @@ var CodexLiveProjection = class {
         ...previous?.reasoningEffort === void 0 ? {} : { reasoningEffort: previous.reasoningEffort }
       };
       this.context.selectedModels.set(follow.sessionId, selected);
-      const seq = this.pushEvent(follow, "request/context", { provider: CODEX_PROVIDER, model });
-      this.context.publishProjection(follow.sessionId, "modelSelection", modelSelectionProjection(selected), seq);
+      const seq2 = this.pushEvent(follow, "request/context", { provider: CODEX_PROVIDER, model });
+      this.context.publishProjection(follow.sessionId, "modelSelection", modelSelectionProjection(selected), seq2);
       return;
     }
     if (frame.method === "turn/completed") {
@@ -82676,8 +82886,8 @@ var CodexLiveProjection = class {
       if (event.type === "tool/call" && follow.startedItems.has(itemId)) continue;
       if (event.type === "tool/result") this.pushToolResult(follow, itemId, event);
       else {
-        const seq = this.pushEvent(follow, event.type, event.data, event.view);
-        if (event.type === "assistant/message") assistantMessageSeq = seq;
+        const seq2 = this.pushEvent(follow, event.type, event.data, event.view);
+        if (event.type === "assistant/message") assistantMessageSeq = seq2;
       }
     }
     if (type === "agentMessage" && assistantMessageSeq !== void 0) {
@@ -82697,10 +82907,10 @@ var CodexLiveProjection = class {
     follow.liveToolResultSeq.delete(`${itemId}:call`);
   }
   pushEvent(follow, type, data2, view, placement) {
-    const seq = follow.nextSeq++;
+    const seq2 = follow.nextSeq++;
     const event = {
       type,
-      seq,
+      seq: seq2,
       time: Date.now(),
       data: adaptEventData(
         type,
@@ -82718,7 +82928,7 @@ var CodexLiveProjection = class {
       event,
       ...view === void 0 ? {} : { view }
     });
-    return seq;
+    return seq2;
   }
   cacheImageBlocks(sessionId, value) {
     for (const block of collectImageBlocks(value)) {
@@ -82861,14 +83071,14 @@ var CodexLiveProjection = class {
   pushToolResult(follow, itemId, event) {
     const previous = follow.liveToolResultSeq.get(itemId);
     const projected = previous === void 0 ? event : toolResultContentReplacement(event);
-    const seq = this.pushEvent(
+    const seq2 = this.pushEvent(
       follow,
       projected.type,
       projected.data,
       projected.view,
       previous === void 0 ? void 0 : { replaceSeq: previous }
     );
-    follow.liveToolResultSeq.set(itemId, seq);
+    follow.liveToolResultSeq.set(itemId, seq2);
   }
   resetLiveTurn(follow) {
     follow.startedItems.clear();
@@ -83315,14 +83525,14 @@ var CodexVirtualHarness = class _CodexVirtualHarness {
       ...reasoningEffort === void 0 ? {} : { reasoningEffort }
     };
     this.selectedModels.set(sessionId, selected);
-    const seq = Date.now();
-    this.events.publishProjection(sessionId, "modelSelection", modelSelectionProjection(selected), seq);
+    const seq2 = Date.now();
+    this.events.publishProjection(sessionId, "modelSelection", modelSelectionProjection(selected), seq2);
     return success3({ selected });
   }
   nextProjectionSeq() {
-    const seq = Math.max(Date.now(), this.lastProjectionSeq + 1);
-    this.lastProjectionSeq = seq;
-    return seq;
+    const seq2 = Math.max(Date.now(), this.lastProjectionSeq + 1);
+    this.lastProjectionSeq = seq2;
+    return seq2;
   }
   updateThreadName(threadId, name2) {
     const pending2 = this.pendingThreads.get(threadId);
@@ -83480,14 +83690,14 @@ var CodexVirtualHarness = class _CodexVirtualHarness {
     this.selectedModels.set(projected.id, selection);
     this.selectedPermissions.set(projected.id, permissionPreset2);
     void this.refreshAndPublishWorkspaces(true).catch(() => void 0);
-    const seq = this.nextProjectionSeq();
+    const seq2 = this.nextProjectionSeq();
     this.events.emitRemoteEvent("api-session/added", [this.sessionSummary(projected, {
       blank: true,
       modelSelection: selection,
       lastPromptAt: null,
-      asOfSeq: seq
+      asOfSeq: seq2
     })]);
-    this.events.publishProjection(projected.id, "title", displayTitle(projected), seq);
+    this.events.publishProjection(projected.id, "title", displayTitle(projected), seq2);
     return success3({ sessionId: projected.id });
   }
   async forkSession(request, signal) {
@@ -83501,8 +83711,8 @@ var CodexVirtualHarness = class _CodexVirtualHarness {
     this.selectedModels.set(projected.id, this.modelSelection(sessionId, await this.models(signal)));
     this.setPermissionSelection(projected.id, permissionPreset2);
     await this.refreshAndPublishWorkspaces(true);
-    const seq = this.nextProjectionSeq();
-    this.events.publishProjection(projected.id, "title", displayTitle(projected), seq);
+    const seq2 = this.nextProjectionSeq();
+    this.events.publishProjection(projected.id, "title", displayTitle(projected), seq2);
     return success3({ sessionId: projected.id });
   }
   async prompt(request, signal) {
@@ -83583,11 +83793,11 @@ var CodexVirtualHarness = class _CodexVirtualHarness {
     const sessionId = requiredString2(request.sessionId, "sessionId");
     const title = requiredString2(request.title, "title");
     await this.client.request("thread/name/set", { threadId: nativeThreadId(sessionId), name: title }, signal);
-    const seq = this.nextProjectionSeq();
+    const seq2 = this.nextProjectionSeq();
     this.updateThreadName(nativeThreadId(sessionId), title);
-    this.events.publishProjection(sessionId, "title", title, seq);
+    this.events.publishProjection(sessionId, "title", title, seq2);
     await this.refreshAndPublishWorkspaces(true);
-    return success3({ title, seq });
+    return success3({ title, seq: seq2 });
   }
   async sessionProjections(request, signal) {
     const sessionId = requiredString2(request.sessionId, "sessionId");
@@ -84061,14 +84271,14 @@ function normalizeRecords(value) {
   let previousSeq;
   for (const record11 of value) {
     if (!isEventEntry(record11)) continue;
-    const seq = entrySeq(record11);
-    if (previousSeq !== void 0 && seq !== void 0 && seq > previousSeq + 1) {
-      for (let fillerSeq = previousSeq + 1; fillerSeq < seq; fillerSeq += 1) {
+    const seq2 = entrySeq(record11);
+    if (previousSeq !== void 0 && seq2 !== void 0 && seq2 > previousSeq + 1) {
+      for (let fillerSeq = previousSeq + 1; fillerSeq < seq2; fillerSeq += 1) {
         records.push(createLegacyGapRecord(fillerSeq, record11));
       }
     }
     records.push(normalizeEntry(record11));
-    if (seq !== void 0) previousSeq = seq;
+    if (seq2 !== void 0) previousSeq = seq2;
   }
   return records;
 }
@@ -84080,12 +84290,12 @@ function entrySeq(value) {
   if (!isEventEntry(value)) return void 0;
   return isEventSeq(value.event.seq) ? value.event.seq : void 0;
 }
-function createLegacyGapRecord(seq, nextRecord) {
+function createLegacyGapRecord(seq2, nextRecord) {
   return {
     type: "event",
     event: {
       type: "legacy/session-gap",
-      seq,
+      seq: seq2,
       time: eventTime(nextRecord),
       ignorable: true,
       data: {}
@@ -84961,13 +85171,13 @@ async function downloadRemoteFile(gateway, sessionId, path, signal, assertCurren
 
 // packages/plugin/src/remote-session-tools.ts
 import { createHash } from "node:crypto";
-var id2 = external_exports.string().min(1).max(256);
+var id3 = external_exports.string().min(1).max(256);
 var MAX_REMOTE_WORKSPACES = 512;
 var MAX_REMOTE_SESSIONS = 2048;
 var MAX_SESSIONS_PER_WORKSPACE = 2048;
 var sequence = external_exports.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
-var workspace = external_exports.object({ hostId: id2, backend: external_exports.literal("harness"), workspaceId: id2 }).strict();
-var session = workspace.extend({ sessionId: id2 });
+var workspace = external_exports.object({ hostId: id3, backend: external_exports.literal("harness"), workspaceId: id3 }).strict();
+var session = workspace.extend({ sessionId: id3 });
 var operationId = external_exports.string().regex(/^[A-Za-z0-9_-]{16,128}$/);
 var cursor = external_exports.object({ throughSeq: sequence, beforeSeq: sequence }).strict().refine((value) => value.beforeSeq <= value.throughSeq);
 var sessionToolInputs = {
@@ -84986,7 +85196,7 @@ var sessionToolInputs = {
   remote_get_operation: external_exports.object({ operationId }).strict()
 };
 var rowSchema = external_exports.object({
-  sessionId: id2,
+  sessionId: id3,
   title: external_exports.string().optional(),
   running: external_exports.boolean(),
   blank: external_exports.boolean(),
@@ -84995,7 +85205,7 @@ var rowSchema = external_exports.object({
   origin: external_exports.string().optional(),
   projections: external_exports.unknown().optional()
 });
-var workspaceRow = external_exports.object({ workspaceId: id2, path: external_exports.string(), title: external_exports.string(), sessionIds: external_exports.array(id2).max(MAX_SESSIONS_PER_WORKSPACE) });
+var workspaceRow = external_exports.object({ workspaceId: id3, path: external_exports.string(), title: external_exports.string(), sessionIds: external_exports.array(id3).max(MAX_SESSIONS_PER_WORKSPACE) });
 var record7 = (value) => value !== null && typeof value === "object" && !Array.isArray(value) ? value : {};
 var RemoteSessionToolError = class extends Error {
 };
@@ -85188,7 +85398,7 @@ var RemoteSessionTools = class {
           }
           const value = record7(result.value);
           if (operation === "remote_create_session") {
-            const sessionId = id2.parse(value.sessionId);
+            const sessionId = id3.parse(value.sessionId);
             entry.receipt = { ...receipt, sessionId, status: "accepted" };
           } else if (operation === "remote_interrupt_session" && value.accepted !== true) {
             entry.receipt = { ...receipt, status: "unknown" };
@@ -85340,7 +85550,7 @@ var ObservedState = class {
     this.update();
   }
   event(event, live) {
-    const data2 = record7(event.data), id6 = typeof data2.id === "string" ? data2.id : void 0;
+    const data2 = record7(event.data), id7 = typeof data2.id === "string" ? data2.id : void 0;
     if (event.type === "turn/start") {
       this.failed = false;
       this.approvals.clear();
@@ -85356,8 +85566,8 @@ var ObservedState = class {
       this.questions.clear();
       if (live) this.running = false;
     }
-    if (event.type === "approval/asked" && id6) this.approvals.add(id6);
-    if (event.type === "approval/decided" && id6) this.approvals.delete(id6);
+    if (event.type === "approval/asked" && id7) this.approvals.add(id7);
+    if (event.type === "approval/decided" && id7) this.approvals.delete(id7);
     const callId = record7(record7(data2.message).source).callId ?? data2.callId ?? data2.id;
     if (event.type === "tool/call" && (data2.name ?? data2.toolName) === "ask_user_question" && typeof callId === "string") this.questions.add(callId);
     if (event.type === "tool/result" && typeof callId === "string") this.questions.delete(callId);
@@ -85465,18 +85675,18 @@ async function withQueueLock(lock, operation) {
   await mkdir2(dirname2(lock), { recursive: true, mode: 448 });
   const deadline = Date.now() + 15e3;
   await ensureQueueMarker(lock, deadline);
-  const id6 = `${process.pid}-${uuidV7()}`;
-  const holder = `${lock}.holder-${id6}`;
-  await publishExclusive(holder, `${id6} choosing
+  const id7 = `${process.pid}-${uuidV7()}`;
+  const holder = `${lock}.holder-${id7}`;
+  await publishExclusive(holder, `${id7} choosing
 `);
   try {
     const ticket = 1 + (await participants(lock)).reduce((max, entry) => Math.max(max, entry.ticket ?? 0), 0);
     if (!Number.isSafeInteger(ticket)) throw new ServerCredentialsBusyError();
-    await atomicWritePrivate(holder, `${id6} ${ticket}
+    await atomicWritePrivate(holder, `${id7} ${ticket}
 `);
     for (; ; ) {
       const entries = await participants(lock);
-      const preceding = entries.some((entry) => entry.id !== id6 && (entry.ticket === void 0 || entry.ticket < ticket || entry.ticket === ticket && entry.id < id6));
+      const preceding = entries.some((entry) => entry.id !== id7 && (entry.ticket === void 0 || entry.ticket < ticket || entry.ticket === ticket && entry.id < id7));
       if (!preceding) break;
       if (Date.now() >= deadline) throw new ServerCredentialsBusyError();
       await new Promise((resolve11) => setTimeout(resolve11, 50));
@@ -85522,21 +85732,21 @@ async function participants(lock) {
   for (const name2 of entries) {
     if (!name2.startsWith(prefix)) continue;
     if (name2.endsWith(".tmp")) continue;
-    const id6 = name2.slice(prefix.length);
-    if (!/^\d+-[0-9a-f-]{36}$/.test(id6)) throw new ServerCredentialsBusyError();
+    const id7 = name2.slice(prefix.length);
+    if (!/^\d+-[0-9a-f-]{36}$/.test(id7)) throw new ServerCredentialsBusyError();
     const path = join3(dirname2(lock), name2);
     const record11 = await readLockRecord(path);
     if (record11 === void 0) continue;
-    const match = new RegExp(`^${id6} (choosing|[1-9]\\d*)\\n$`).exec(record11);
+    const match = new RegExp(`^${id7} (choosing|[1-9]\\d*)\\n$`).exec(record11);
     if (match === null) throw new ServerCredentialsBusyError();
-    const pid = Number(id6.slice(0, id6.indexOf("-")));
+    const pid = Number(id7.slice(0, id7.indexOf("-")));
     if (await ownerExited(pid)) {
       await rm2(path, { force: true });
       continue;
     }
     const ticket = match[1] === "choosing" ? void 0 : Number(match[1]);
     if (ticket !== void 0 && !Number.isSafeInteger(ticket)) throw new ServerCredentialsBusyError();
-    result.push({ id: id6, ...ticket === void 0 ? {} : { ticket } });
+    result.push({ id: id7, ...ticket === void 0 ? {} : { ticket } });
   }
   return result;
 }
@@ -86611,17 +86821,17 @@ function resolveConfig(input4 = {}, env = process.env) {
     },
     acp: {
       enabled: acpEnabled,
-      backends: [.../* @__PURE__ */ new Set(["codex", "cursor", "antigravity", "pi", "claude", "opencode", "hermes", ...parsed.acp?.backends?.filter((item) => item.id !== "kimi").map((item) => item.id) ?? []])].map((id6) => {
-        const configured = parsed.acp?.backends?.find((item) => item.id === id6);
-        const legacy = parsed.acp?.backend === id6 ? parsed.acp : void 0;
+      backends: [.../* @__PURE__ */ new Set(["codex", "cursor", "antigravity", "pi", "claude", "opencode", "hermes", ...parsed.acp?.backends?.filter((item) => item.id !== "kimi").map((item) => item.id) ?? []])].map((id7) => {
+        const configured = parsed.acp?.backends?.find((item) => item.id === id7);
+        const legacy = parsed.acp?.backend === id7 ? parsed.acp : void 0;
         const defaults = { codex: "codex", cursor: "agent", antigravity: "agy", pi: "pi-acp", claude: "claude-agent-acp", opencode: "opencode", hermes: "hermes" };
-        const cursorCommand = id6 === "codex" ? parsed.codex?.binary : id6 === "cursor" ? parsed.cursor?.binary ?? env.DSH_REMOTE_CURSOR_BINARY ?? env.DSH_REMOTE_ACP_BINARY : void 0;
+        const cursorCommand = id7 === "codex" ? parsed.codex?.binary : id7 === "cursor" ? parsed.cursor?.binary ?? env.DSH_REMOTE_CURSOR_BINARY ?? env.DSH_REMOTE_ACP_BINARY : void 0;
         const cwd2 = configured?.cwd ?? legacy?.cwd;
         return {
-          id: id6,
-          enabled: configured?.enabled ?? legacy?.enabled ?? (id6 === "codex" ? codexEnabled : id6 === "cursor" ? cursorEnabled : id6 === "pi" ? true : id6 === "claude" ? true : id6 === "opencode" ? true : id6 === "hermes" ? false : parsed.acp !== void 0),
-          command: configured?.command ?? legacy?.command ?? cursorCommand ?? defaults[id6] ?? id6,
-          args: id6 === "codex" ? ["app-server"] : configured?.args ?? legacy?.args ?? (id6 === "pi" || id6 === "claude" ? [] : id6 === "hermes" ? ["acp"] : id6 === "antigravity" ? ["--input-format", "stream-json", "--output-format", "stream-json"] : ["acp"]),
+          id: id7,
+          enabled: configured?.enabled ?? legacy?.enabled ?? (id7 === "codex" ? codexEnabled : id7 === "cursor" ? cursorEnabled : id7 === "pi" ? true : id7 === "claude" ? true : id7 === "opencode" ? true : id7 === "hermes" ? false : parsed.acp !== void 0),
+          command: configured?.command ?? legacy?.command ?? cursorCommand ?? defaults[id7] ?? id7,
+          args: id7 === "codex" ? ["app-server"] : configured?.args ?? legacy?.args ?? (id7 === "pi" || id7 === "claude" ? [] : id7 === "hermes" ? ["acp"] : id7 === "antigravity" ? ["--input-format", "stream-json", "--output-format", "stream-json"] : ["acp"]),
           ...cwd2 === void 0 ? {} : { cwd: cwd2 }
         };
       })
@@ -87847,11 +88057,11 @@ var ExternalNativePeerConnection = class {
   }
   request(method, payload) {
     if (this.closed) return Promise.reject(new Error("native rtc helper is closed"));
-    const id6 = this.nextRequestId++;
+    const id7 = this.nextRequestId++;
     const promise2 = new Promise((resolve11, reject) => {
-      this.pending.set(id6, { resolve: resolve11, reject });
+      this.pending.set(id7, { resolve: resolve11, reject });
     });
-    this.write({ id: id6, method, payload });
+    this.write({ id: id7, method, payload });
     return promise2;
   }
   notify(method, payload) {
@@ -90986,11 +91196,11 @@ var CodexAppServerClient = class {
     if (!this.ready) throw new CodexAppServerError("CODEX_UNAVAILABLE", "Codex App Server is not ready.");
     return this.request(method, params, timeoutMs);
   }
-  async respond(id6, result) {
-    this.write({ id: id6, result });
+  async respond(id7, result) {
+    this.write({ id: id7, result });
   }
-  async respondError(id6, code, message) {
-    this.write({ id: id6, error: { code, message } });
+  async respondError(id7, code, message) {
+    this.write({ id: id7, error: { code, message } });
   }
   onInbound(handler) {
     this.inboundHandlers.add(handler);
@@ -91071,19 +91281,19 @@ var CodexAppServerClient = class {
     }
   }
   request(method, params, timeoutMs) {
-    const id6 = this.nextId++;
+    const id7 = this.nextId++;
     const result = new Promise((resolve11, reject) => {
       const timer2 = setTimeout(() => {
-        this.pending.delete(id6);
+        this.pending.delete(id7);
         reject(new CodexAppServerError("CODEX_REQUEST_TIMEOUT", "Codex App Server request timed out."));
       }, timeoutMs);
       timer2.unref?.();
-      this.pending.set(id6, { resolve: resolve11, reject, timer: timer2 });
+      this.pending.set(id7, { resolve: resolve11, reject, timer: timer2 });
     });
     try {
-      this.write({ id: id6, method, params });
+      this.write({ id: id7, method, params });
     } catch (error62) {
-      const pending2 = this.takePending(id6);
+      const pending2 = this.takePending(id7);
       pending2?.reject(error62 instanceof Error ? error62 : new Error("Codex App Server write failed."));
     }
     return result;
@@ -91154,15 +91364,15 @@ var CodexAppServerClient = class {
     this.failureNotified = true;
     for (const handler of this.unavailableHandlers) handler(code);
   }
-  takePending(id6) {
-    const pending2 = this.pending.get(id6);
+  takePending(id7) {
+    const pending2 = this.pending.get(id7);
     if (pending2 === void 0) return void 0;
-    this.pending.delete(id6);
+    this.pending.delete(id7);
     clearTimeout(pending2.timer);
     return pending2;
   }
   failPending(error62) {
-    for (const id6 of [...this.pending.keys()]) this.takePending(id6)?.reject(error62);
+    for (const id7 of [...this.pending.keys()]) this.takePending(id7)?.reject(error62);
   }
 };
 var CODEX_THREAD_UNMATERIALIZED = "CODEX_THREAD_UNMATERIALIZED";
@@ -91191,7 +91401,7 @@ function isRecord12(value) {
 }
 
 // packages/plugin/src/codex/method-policy.ts
-var id3 = external_exports.string().min(1).max(256);
+var id4 = external_exports.string().min(1).max(256);
 var cursor2 = external_exports.string().min(1).max(4096).nullable().optional();
 var textInput = external_exports.object({
   type: external_exports.literal("text"),
@@ -91240,16 +91450,16 @@ var schemas = {
     useStateDbOnly: external_exports.boolean().optional(),
     searchTerm: external_exports.string().max(1024).optional()
   }).strict(),
-  "thread/read": external_exports.object({ threadId: id3, includeTurns: external_exports.boolean().optional() }).strict(),
+  "thread/read": external_exports.object({ threadId: id4, includeTurns: external_exports.boolean().optional() }).strict(),
   "dsh/sessionHistory": external_exports.object({
-    threadId: id3,
+    threadId: id4,
     beforeSeq: external_exports.number().int().nonnegative().optional(),
     throughSeq: external_exports.number().int().min(-1).optional(),
     maxMessages: external_exports.number().int().min(1).max(CODEX_HISTORY_PAGE_MAX_MESSAGES).optional()
   }).strict(),
   "dsh/sessionAttachment": external_exports.object({
-    threadId: id3,
-    attachmentId: id3
+    threadId: id4,
+    attachmentId: id4
   }).strict(),
   "dsh/directoryList": external_exports.object({
     path: external_exports.string().min(1).max(4096)
@@ -91261,21 +91471,21 @@ var schemas = {
     permissionPreset: permissionPreset.optional()
   }).strict(),
   "thread/resume": external_exports.object({
-    threadId: id3,
+    threadId: id4,
     model: external_exports.string().min(1).max(128).optional(),
     permissionPreset: permissionPreset.optional()
   }).strict(),
   "thread/fork": external_exports.object({
-    threadId: id3,
-    lastTurnId: id3.optional(),
+    threadId: id4,
+    lastTurnId: id4.optional(),
     permissionPreset: permissionPreset.optional()
   }).strict(),
-  "thread/name/set": external_exports.object({ threadId: id3, name: external_exports.string().trim().min(1).max(256) }).strict(),
-  "thread/archive": external_exports.object({ threadId: id3 }).strict(),
-  "thread/unarchive": external_exports.object({ threadId: id3 }).strict(),
-  "thread/unsubscribe": external_exports.object({ threadId: id3 }).strict(),
+  "thread/name/set": external_exports.object({ threadId: id4, name: external_exports.string().trim().min(1).max(256) }).strict(),
+  "thread/archive": external_exports.object({ threadId: id4 }).strict(),
+  "thread/unarchive": external_exports.object({ threadId: id4 }).strict(),
+  "thread/unsubscribe": external_exports.object({ threadId: id4 }).strict(),
   "turn/start": external_exports.object({
-    threadId: id3,
+    threadId: id4,
     input: input3,
     model: external_exports.string().min(1).max(128).optional(),
     effort: external_exports.enum(["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]).optional(),
@@ -91283,8 +91493,8 @@ var schemas = {
     personality: external_exports.string().min(1).max(64).optional(),
     permissionPreset: permissionPreset.optional()
   }).strict(),
-  "turn/steer": external_exports.object({ threadId: id3, input: input3, expectedTurnId: id3 }).strict(),
-  "turn/interrupt": external_exports.object({ threadId: id3, turnId: id3 }).strict()
+  "turn/steer": external_exports.object({ threadId: id4, input: input3, expectedTurnId: id4 }).strict(),
+  "turn/interrupt": external_exports.object({ threadId: id4, turnId: id4 }).strict()
 };
 var CODEX_APP_ALLOWLIST = Object.freeze(Object.keys(schemas));
 function parseCodexCall(method, params) {
@@ -91460,7 +91670,7 @@ async function previewCall(peer, input4, invoke) {
   if (!Array.isArray(result.records) || typeof params.threadId !== "string") return result;
   let cache2 = details.get(peer);
   if (!cache2) details.set(peer, cache2 = /* @__PURE__ */ new Map());
-  for (const [id6, value] of cache2) if (value.until < Date.now()) cache2.delete(id6);
+  for (const [id7, value] of cache2) if (value.until < Date.now()) cache2.delete(id7);
   const pending2 = /* @__PURE__ */ new Map();
   let pendingBytes = 0;
   const records = result.records.map((raw) => {
@@ -91471,8 +91681,8 @@ async function previewCall(peer, input4, invoke) {
     if (pending2.size >= 64 || pendingBytes + bytes > MAX_CACHE) {
       throw new RpcError("RESPONSE_TOO_LARGE", "History requires chunked transfer.");
     }
-    const id6 = randomUUID12();
-    pending2.set(id6, { threadId: params.threadId, record: raw, bytes, until: Date.now() + 10 * 6e4 });
+    const id7 = randomUUID12();
+    pending2.set(id7, { threadId: params.threadId, record: raw, bytes, until: Date.now() + 10 * 6e4 });
     pendingBytes += bytes;
     const message = object4(data2.message);
     return { ...record11, view: void 0, event: { ...event, data: {
@@ -91486,7 +91696,7 @@ async function previewCall(peer, input4, invoke) {
       isError: data2.isError === true,
       failed: data2.failed,
       error: data2.error ? { message: "Tool execution failed" } : void 0,
-      remoteDetail: { threadId: params.threadId, detailId: id6 }
+      remoteDetail: { threadId: params.threadId, detailId: id7 }
     } } };
   });
   const preview = { ...result, records };
@@ -91497,7 +91707,7 @@ async function previewCall(peer, input4, invoke) {
     cachedBytes -= cache2.get(oldest).bytes;
     cache2.delete(oldest);
   }
-  for (const [id6, detail] of pending2) cache2.set(id6, detail);
+  for (const [id7, detail] of pending2) cache2.set(id7, detail);
   return preview;
 }
 
@@ -91740,11 +91950,11 @@ var CodexPeerBridge = class {
   }
   pruneTransfers() {
     const staleBefore = Date.now() - TRANSFER_IDLE_MS;
-    for (const [id6, transfer] of this.incomingTransfers) {
-      if (transfer.touchedAt < staleBefore) this.incomingTransfers.delete(id6);
+    for (const [id7, transfer] of this.incomingTransfers) {
+      if (transfer.touchedAt < staleBefore) this.incomingTransfers.delete(id7);
     }
-    for (const [id6, transfer] of this.outgoingTransfers) {
-      if (transfer.touchedAt < staleBefore) this.outgoingTransfers.delete(id6);
+    for (const [id7, transfer] of this.outgoingTransfers) {
+      if (transfer.touchedAt < staleBefore) this.outgoingTransfers.delete(id7);
     }
   }
   requireOpen() {
@@ -92067,13 +92277,13 @@ var CodexRemoteDomain = class {
   async respond(connectionId, input4) {
     await this.expireApprovals();
     const params = parseRespond(input4);
-    const approval = this.approvals.get(params.requestHandle);
-    if (approval === void 0 || approval.connectionId !== connectionId) {
+    const approval2 = this.approvals.get(params.requestHandle);
+    if (approval2 === void 0 || approval2.connectionId !== connectionId) {
       throw new RpcError("CODEX_APPROVAL_NOT_FOUND", "The Codex approval is missing, expired, or belongs to another connection.");
     }
     this.approvals.delete(params.requestHandle);
     this.scheduleApprovalExpiry();
-    await this.requireAppServer().respond(approval.upstreamId, { decision: params.decision });
+    await this.requireAppServer().respond(approval2.upstreamId, { decision: params.decision });
     return { resolved: true };
   }
   async detachPeer(connectionId) {
@@ -92086,10 +92296,10 @@ var CodexRemoteDomain = class {
       this.clearTurnWatchdog(threadId);
     }
     const appServer = this.appServer;
-    const pending2 = [...this.approvals.entries()].filter(([, approval]) => approval.connectionId === connectionId);
-    for (const [handle, approval] of pending2) {
+    const pending2 = [...this.approvals.entries()].filter(([, approval2]) => approval2.connectionId === connectionId);
+    for (const [handle, approval2] of pending2) {
       this.approvals.delete(handle);
-      await appServer?.respond(approval.upstreamId, { decision: "decline" }).catch(() => void 0);
+      await appServer?.respond(approval2.upstreamId, { decision: "decline" }).catch(() => void 0);
     }
     this.scheduleApprovalExpiry();
   }
@@ -92260,10 +92470,10 @@ var CodexRemoteDomain = class {
     if (message.method === "thread/status/changed" && threadId !== void 0 && isTerminalThreadStatus(message.params)) {
       this.turnOwners.delete(threadId);
       this.clearTurnWatchdog(threadId);
-      for (const [handle, approval] of this.approvals) {
-        if (approval.threadId !== threadId) continue;
+      for (const [handle, approval2] of this.approvals) {
+        if (approval2.threadId !== threadId) continue;
         this.approvals.delete(handle);
-        void this.appServer?.respond(approval.upstreamId, { decision: "decline" }).catch(() => void 0);
+        void this.appServer?.respond(approval2.upstreamId, { decision: "decline" }).catch(() => void 0);
       }
       this.scheduleApprovalExpiry();
     }
@@ -92559,24 +92769,24 @@ var CodexRemoteDomain = class {
   }
   resolveUpstreamApproval(params) {
     if (!isRecord14(params) || typeof params.requestId !== "string" && typeof params.requestId !== "number") return;
-    for (const [handle, approval] of this.approvals) {
-      if (approval.upstreamId === params.requestId) this.approvals.delete(handle);
+    for (const [handle, approval2] of this.approvals) {
+      if (approval2.upstreamId === params.requestId) this.approvals.delete(handle);
     }
   }
   async expireApprovals() {
     const now = Date.now();
     const appServer = this.appServer;
-    for (const [handle, approval] of this.approvals) {
-      if (approval.expiresAt > now) continue;
+    for (const [handle, approval2] of this.approvals) {
+      if (approval2.expiresAt > now) continue;
       this.approvals.delete(handle);
-      await appServer?.respond(approval.upstreamId, { decision: "decline" }).catch(() => void 0);
+      await appServer?.respond(approval2.upstreamId, { decision: "decline" }).catch(() => void 0);
     }
     this.scheduleApprovalExpiry();
   }
   scheduleApprovalExpiry() {
     if (this.approvalExpiryTimer !== void 0) clearTimeout(this.approvalExpiryTimer);
     this.approvalExpiryTimer = void 0;
-    const nextExpiry = Math.min(...[...this.approvals.values()].map((approval) => approval.expiresAt));
+    const nextExpiry = Math.min(...[...this.approvals.values()].map((approval2) => approval2.expiresAt));
     if (!Number.isFinite(nextExpiry)) return;
     this.approvalExpiryTimer = setTimeout(() => {
       this.approvalExpiryTimer = void 0;
@@ -92618,10 +92828,10 @@ var CodexRemoteDomain = class {
     this.clearTurnWatchdog(threadId);
     if (owner === void 0 || this.closed) return;
     this.turnOwners.delete(threadId);
-    for (const [handle, approval] of this.approvals) {
-      if (approval.threadId !== threadId) continue;
+    for (const [handle, approval2] of this.approvals) {
+      if (approval2.threadId !== threadId) continue;
       this.approvals.delete(handle);
-      void this.appServer?.respond(approval.upstreamId, { decision: "decline" }).catch(() => void 0);
+      void this.appServer?.respond(approval2.upstreamId, { decision: "decline" }).catch(() => void 0);
     }
     this.scheduleApprovalExpiry();
     const turn = {
@@ -93317,17 +93527,17 @@ var CursorAcpClient = class {
   async call(method, params, timeoutMs) {
     if (!this.ready) throw new CursorAcpError(this.code("UNAVAILABLE"), `${this.adapterLabel} ACP is not ready.`);
     const backend = this.options.modelBackend ?? (this.options.authenticationMethod === null ? void 0 : "cursor");
-    const id6 = isRecord15(params) && typeof params.sessionId === "string" ? params.sessionId : void 0;
+    const id7 = isRecord15(params) && typeof params.sessionId === "string" ? params.sessionId : void 0;
     if (backend && (method === "dsh/sessionModels" || method === "dsh/selectModel")) {
-      const state2 = id6 ? this.modelStates.get(id6) : void 0;
-      if (!state2 || !id6) throw new CursorAcpError("ACP_SESSION_NOT_LOADED", "Load the ACP session before selecting a model.");
+      const state2 = id7 ? this.modelStates.get(id7) : void 0;
+      if (!state2 || !id7) throw new CursorAcpError("ACP_SESSION_NOT_LOADED", "Load the ACP session before selecting a model.");
       if (method === "dsh/sessionModels") return state2.catalog();
-      if (this.modelBusy.has(id6)) throw new CursorAcpError("PROMPT_IN_PROGRESS", "Stop the reply before changing its model.");
+      if (this.modelBusy.has(id7)) throw new CursorAcpError("PROMPT_IN_PROGRESS", "Stop the reply before changing its model.");
       const selection = params;
-      this.modelBusy.add(id6);
+      this.modelBusy.add(id7);
       try {
         const result2 = await state2.select(
-          id6,
+          id7,
           selection.model,
           selection.reasoningEffort,
           (method2, params2) => this.request(method2, params2, timeoutMs ?? ACP_REQUEST_TIMEOUT_MS)
@@ -93335,20 +93545,20 @@ var CursorAcpClient = class {
         for (const handler of this.inboundHandlers) handler({
           kind: "notification",
           method: "session/update",
-          params: { sessionId: id6, update: { sessionUpdate: "model_selection", selected: result2.selected } }
+          params: { sessionId: id7, update: { sessionUpdate: "model_selection", selected: result2.selected } }
         });
         return result2;
       } finally {
-        this.modelBusy.delete(id6);
+        this.modelBusy.delete(id7);
       }
     }
-    if (backend && method === "session/prompt" && id6) {
-      if (this.modelBusy.has(id6)) throw new CursorAcpError("PROMPT_IN_PROGRESS", "The ACP session is busy.");
-      this.modelBusy.add(id6);
+    if (backend && method === "session/prompt" && id7) {
+      if (this.modelBusy.has(id7)) throw new CursorAcpError("PROMPT_IN_PROGRESS", "The ACP session is busy.");
+      this.modelBusy.add(id7);
       try {
         return await this.request(method, params, timeoutMs ?? ACP_PROMPT_TIMEOUT_MS);
       } finally {
-        this.modelBusy.delete(id6);
+        this.modelBusy.delete(id7);
       }
     }
     if (method === "session/cancel" && this.options.authenticationMethod === null) {
@@ -93359,7 +93569,7 @@ var CursorAcpClient = class {
     const result = await this.request(method, params, budget);
     if (backend && (method === "session/new" || method === "session/load")) {
       const returnedId = isRecord15(result) && typeof result.sessionId === "string" ? result.sessionId : void 0;
-      const sessionId = method === "session/load" ? id6 : returnedId;
+      const sessionId = method === "session/load" ? id7 : returnedId;
       if (!this.ready || !sessionId || returnedId && returnedId !== sessionId) throw new CursorAcpError("ACP_INVALID_SESSION", "ACP returned an invalid session.");
       const state2 = new AcpSessionModelState(backend);
       state2.update(result);
@@ -93367,16 +93577,16 @@ var CursorAcpClient = class {
     }
     return result;
   }
-  resumePromptAfterResponse(id6) {
-    for (const pending2 of this.pending.values()) if (pending2.prompt?.approvals.delete(id6)) pending2.timer.refresh();
+  resumePromptAfterResponse(id7) {
+    for (const pending2 of this.pending.values()) if (pending2.prompt?.approvals.delete(id7)) pending2.timer.refresh();
   }
-  async respond(id6, result) {
-    this.write({ jsonrpc: "2.0", id: id6, result });
-    this.resumePromptAfterResponse(id6);
+  async respond(id7, result) {
+    this.write({ jsonrpc: "2.0", id: id7, result });
+    this.resumePromptAfterResponse(id7);
   }
-  async respondError(id6, code, message) {
-    this.write({ jsonrpc: "2.0", id: id6, error: { code, message } });
-    this.resumePromptAfterResponse(id6);
+  async respondError(id7, code, message) {
+    this.write({ jsonrpc: "2.0", id: id7, error: { code, message } });
+    this.resumePromptAfterResponse(id7);
   }
   onInbound(handler) {
     this.inboundHandlers.add(handler);
@@ -93479,7 +93689,7 @@ var CursorAcpClient = class {
     }
   }
   request(method, params, timeoutMs) {
-    const id6 = this.nextId++;
+    const id7 = this.nextId++;
     const prompt = method === "session/prompt" && isRecord15(params) && typeof params.sessionId === "string" ? { sessionId: params.sessionId, approvals: /* @__PURE__ */ new Set() } : void 0;
     const result = new Promise((resolve11, reject) => {
       const timer2 = setTimeout(() => {
@@ -93487,17 +93697,17 @@ var CursorAcpClient = class {
           timer2.refresh();
           return;
         }
-        this.pending.delete(id6);
+        this.pending.delete(id7);
         if (prompt) void this.call("session/cancel", { sessionId: prompt.sessionId }).catch(() => void 0);
         reject(new CursorAcpError(this.code("REQUEST_TIMEOUT"), `${this.adapterLabel} ACP request timed out.`));
       }, timeoutMs);
       timer2.unref?.();
-      this.pending.set(id6, { resolve: resolve11, reject, timer: timer2, prompt });
+      this.pending.set(id7, { resolve: resolve11, reject, timer: timer2, prompt });
     });
     try {
-      this.write({ jsonrpc: "2.0", id: id6, method, params });
+      this.write({ jsonrpc: "2.0", id: id7, method, params });
     } catch (error62) {
-      const pending2 = this.takePending(id6);
+      const pending2 = this.takePending(id7);
       pending2?.reject(error62 instanceof Error ? error62 : new Error("Cursor ACP write failed."));
     }
     return result;
@@ -93579,15 +93789,15 @@ var CursorAcpClient = class {
     this.failureNotified = true;
     for (const handler of this.unavailableHandlers) handler(code);
   }
-  takePending(id6) {
-    const pending2 = this.pending.get(id6);
+  takePending(id7) {
+    const pending2 = this.pending.get(id7);
     if (pending2 === void 0) return void 0;
-    this.pending.delete(id6);
+    this.pending.delete(id7);
     clearTimeout(pending2.timer);
     return pending2;
   }
   failPending(error62) {
-    for (const id6 of [...this.pending.keys()]) this.takePending(id6)?.reject(error62);
+    for (const id7 of [...this.pending.keys()]) this.takePending(id7)?.reject(error62);
   }
 };
 function safeUpstreamError2(value, label = "Cursor") {
@@ -93618,10 +93828,10 @@ function acpHistoryEvents(messages, sessionId, provider) {
     data: data2,
     ...surface ? { surfaceOp: "append" } : {}
   } });
-  const id6 = () => `${provider}-history:${sessionId}:${events.length}`;
+  const id7 = () => `${provider}-history:${sessionId}:${events.length}`;
   const flushMessage = () => {
     if (!pending2) return;
-    const message = { id: id6(), role: pending2.role, content: pending2.content };
+    const message = { id: id7(), role: pending2.role, content: pending2.content };
     if (pending2.role === "user") push2("user/message", { ...message, source: { kind: "user" } }, true);
     else push2("assistant/message", { turn, step, message: { ...message, source: { kind: "model", provider, model: "" } }, stream: [] }, true);
     pending2 = void 0;
@@ -93629,7 +93839,7 @@ function acpHistoryEvents(messages, sessionId, provider) {
   const result = (tool) => {
     if (tool.emitted || !tool.terminal) return;
     tool.emitted = true;
-    push2("tool/result", { turn, step, message: { id: id6(), role: "user", source: { kind: "tool", callId: tool.id }, content: [{
+    push2("tool/result", { turn, step, message: { id: id7(), role: "user", source: { kind: "tool", callId: tool.id }, content: [{
       type: "tool-result",
       toolCallId: tool.id,
       content: tool.output,
@@ -93822,9 +94032,9 @@ var IsolatedAcpClient = class {
         if (incomingId !== boundId) return;
         this.updateConfiguration(boundId, message);
         if (message.kind === "request") {
-          const id7 = `${this.backend}-callback:${++this.nextCallback}`;
-          this.callbacks.set(id7, { client: client2, id: message.id });
-          message = { ...message, id: id7 };
+          const id8 = `${this.backend}-callback:${++this.nextCallback}`;
+          this.callbacks.set(id8, { client: client2, id: message.id });
+          message = { ...message, id: id8 };
         }
         for (const handler of this.inbound) handler(message);
       };
@@ -93838,21 +94048,21 @@ var IsolatedAcpClient = class {
       });
       try {
         const result = await client2.call(method, params, timeoutMs);
-        const id7 = method === "session/load" ? p.sessionId : result.sessionId;
-        if (typeof id7 !== "string" || !/^[A-Za-z0-9_-]{1,240}$/.test(id7) || this.clients.has(id7) || this.closed || method === "session/load" && typeof result.sessionId === "string" && result.sessionId !== id7) throw new CursorAcpError("ACP_INVALID_SESSION", `${this.label} returned an invalid session.`);
-        this.clients.set(id7, client2);
+        const id8 = method === "session/load" ? p.sessionId : result.sessionId;
+        if (typeof id8 !== "string" || !/^[A-Za-z0-9_-]{1,240}$/.test(id8) || this.clients.has(id8) || this.closed || method === "session/load" && typeof result.sessionId === "string" && result.sessionId !== id8) throw new CursorAcpError("ACP_INVALID_SESSION", `${this.label} returned an invalid session.`);
+        this.clients.set(id8, client2);
         const config2 = { ...result };
-        this.updateConfiguration(id7, { kind: "notification", method: "session/update", params: {
+        this.updateConfiguration(id8, { kind: "notification", method: "session/update", params: {
           update: { sessionUpdate: "config_option_update", configOptions: config2.configOptions }
         } }, config2);
         for (const key of ["models", "modes"]) {
           if (replayConfiguration[key]) config2[key] = { ...config2[key], ...replayConfiguration[key] };
         }
-        this.configurations.set(id7, config2);
-        boundId = id7;
+        this.configurations.set(id8, config2);
+        boundId = id8;
         replaying = false;
         for (const message of queued) receive(message);
-        return { ...result, sessionId: id7 };
+        return { ...result, sessionId: id8 };
       } catch (error62) {
         await this.dispose(client2);
         throw error62;
@@ -93860,46 +94070,46 @@ var IsolatedAcpClient = class {
     }
     const client = this.clients.get(String(p.sessionId));
     if (!client) throw new CursorAcpError("ACP_SESSION_NOT_LOADED", `Load the ${this.label} session before using it.`);
-    const id6 = String(p.sessionId);
+    const id7 = String(p.sessionId);
     if (this.backend === "cursor" && (method === "dsh/sessionModels" || method === "dsh/selectModel")) return client.call(method, params, timeoutMs);
-    if (method === "dsh/sessionModels") return this.models(id6);
+    if (method === "dsh/sessionModels") return this.models(id7);
     if (method === "dsh/selectModel") {
-      if (this.busy.has(id6)) throw new CursorAcpError("PROMPT_IN_PROGRESS", `Stop the ${this.label} reply before changing its model.`);
-      const config2 = this.configurations.get(id6);
+      if (this.busy.has(id7)) throw new CursorAcpError("PROMPT_IN_PROGRESS", `Stop the ${this.label} reply before changing its model.`);
+      const config2 = this.configurations.get(id7);
       if (!config2?.models?.availableModels?.some((item) => item.modelId === p.model) || p.reasoningEffort !== void 0 && !config2?.modes?.availableModes?.some((item) => item.id === p.reasoningEffort)) {
         throw new CursorAcpError("INVALID_MESSAGE", `The ${this.label} model or thinking level is not available.`);
       }
-      this.busy.add(id6);
+      this.busy.add(id7);
       try {
-        const modelResult = await client.call("session/set_config_option", { sessionId: id6, configId: "model", value: p.model });
-        this.updateConfiguration(id6, { kind: "notification", method: "session/update", params: { update: { sessionUpdate: "config_option_update", configOptions: modelResult.configOptions } } });
-        if (this.configurations.get(id6)?.models?.currentModelId !== p.model) throw new CursorAcpError("ACP_MODEL_NOT_CONFIRMED", `${this.label} did not confirm the model change.`);
+        const modelResult = await client.call("session/set_config_option", { sessionId: id7, configId: "model", value: p.model });
+        this.updateConfiguration(id7, { kind: "notification", method: "session/update", params: { update: { sessionUpdate: "config_option_update", configOptions: modelResult.configOptions } } });
+        if (this.configurations.get(id7)?.models?.currentModelId !== p.model) throw new CursorAcpError("ACP_MODEL_NOT_CONFIRMED", `${this.label} did not confirm the model change.`);
         if (p.reasoningEffort !== void 0) {
-          if (!this.configurations.get(id6)?.modes?.availableModes?.some((item) => item.id === p.reasoningEffort)) throw new CursorAcpError("INVALID_MESSAGE", "The selected model does not support this thinking level.");
-          const thinkingResult = await client.call("session/set_config_option", { sessionId: id6, configId: "thought_level", value: p.reasoningEffort });
-          this.updateConfiguration(id6, { kind: "notification", method: "session/update", params: { update: { sessionUpdate: "config_option_update", configOptions: thinkingResult.configOptions } } });
-          if (this.configurations.get(id6)?.modes?.currentModeId !== p.reasoningEffort) throw new CursorAcpError("ACP_MODEL_NOT_CONFIRMED", `${this.label} did not confirm the thinking change.`);
+          if (!this.configurations.get(id7)?.modes?.availableModes?.some((item) => item.id === p.reasoningEffort)) throw new CursorAcpError("INVALID_MESSAGE", "The selected model does not support this thinking level.");
+          const thinkingResult = await client.call("session/set_config_option", { sessionId: id7, configId: "thought_level", value: p.reasoningEffort });
+          this.updateConfiguration(id7, { kind: "notification", method: "session/update", params: { update: { sessionUpdate: "config_option_update", configOptions: thinkingResult.configOptions } } });
+          if (this.configurations.get(id7)?.modes?.currentModeId !== p.reasoningEffort) throw new CursorAcpError("ACP_MODEL_NOT_CONFIRMED", `${this.label} did not confirm the thinking change.`);
         }
-        return { selected: this.models(id6).current };
+        return { selected: this.models(id7).current };
       } finally {
-        this.busy.delete(id6);
+        this.busy.delete(id7);
       }
     }
     if (method === "session/prompt") {
-      if (this.busy.has(id6)) throw new CursorAcpError("PROMPT_IN_PROGRESS", `The ${this.label} session is busy.`);
-      this.busy.add(id6);
+      if (this.busy.has(id7)) throw new CursorAcpError("PROMPT_IN_PROGRESS", `The ${this.label} session is busy.`);
+      this.busy.add(id7);
       try {
         return await client.call(method, params, timeoutMs);
       } finally {
-        this.busy.delete(id6);
+        this.busy.delete(id7);
       }
     }
     return client.call(method, params, timeoutMs);
   }
-  updateConfiguration(id6, message, initial) {
+  updateConfiguration(id7, message, initial) {
     if (message.method !== "session/update") return;
     const update = message.params.update;
-    const config2 = initial ?? this.configurations.get(id6);
+    const config2 = initial ?? this.configurations.get(id7);
     if (!update || !config2) return;
     if (update.sessionUpdate === "current_mode_update" && typeof update.currentModeId === "string") config2.modes = { ...config2.modes, currentModeId: update.currentModeId };
     if (update.sessionUpdate === "config_option_update" && Array.isArray(update.configOptions)) {
@@ -93917,8 +94127,8 @@ var IsolatedAcpClient = class {
       }
     }
   }
-  models(id6) {
-    const config2 = this.configurations.get(id6);
+  models(id7) {
+    const config2 = this.configurations.get(id7);
     const modes = config2?.modes;
     return {
       current: { provider: "pi", model: config2?.models?.currentModelId ?? "", reasoningEffort: modes?.currentModeId },
@@ -93969,16 +94179,16 @@ var IsolatedAcpClient = class {
       }
     }
   }
-  async respond(id6, result) {
-    const pending2 = this.callbacks.get(String(id6));
+  async respond(id7, result) {
+    const pending2 = this.callbacks.get(String(id7));
     if (!pending2) throw new CursorAcpError("ACP_CALLBACK_NOT_FOUND", `The ${this.label} callback is unavailable.`);
-    this.callbacks.delete(String(id6));
+    this.callbacks.delete(String(id7));
     await pending2.client.respond(pending2.id, result);
   }
-  async respondError(id6, code, message) {
-    const pending2 = this.callbacks.get(String(id6));
+  async respondError(id7, code, message) {
+    const pending2 = this.callbacks.get(String(id7));
     if (!pending2) return;
-    this.callbacks.delete(String(id6));
+    this.callbacks.delete(String(id7));
     await pending2.client.respondError(pending2.id, code, message);
   }
   onInbound(handler) {
@@ -94221,9 +94431,9 @@ var TerminalFollower = class {
   }
 };
 var OwnedTerminal = class {
-  constructor(sessionId, id6, cwd2, cols, rows, removed) {
+  constructor(sessionId, id7, cwd2, cols, rows, removed) {
     this.sessionId = sessionId;
-    this.id = id6;
+    this.id = id7;
     this.cwd = cwd2;
     this.cols = cols;
     this.rows = rows;
@@ -94425,12 +94635,12 @@ var RemoteTerminalController = class {
     if (endpoint === "terminal/shells") return { ok: true, value: await this.shells(signal) };
     if (endpoint === "terminal/list") return { ok: true, value: [...this.shared.terminals.values()].filter((item) => item.sessionId === sessionId && item.shell && item.process).map((item) => item.info()) };
     if (endpoint === "terminal/create") return { ok: true, value: await this.create(sessionId, cwd2, args, signal) };
-    const id6 = identifier(args.id);
+    const id7 = identifier(args.id);
     if (endpoint === "terminal/close") {
-      await this.shared.terminals.get(`${sessionId}/${id6}`)?.close();
+      await this.shared.terminals.get(`${sessionId}/${id7}`)?.close();
       return { ok: true };
     }
-    const terminal = this.requireTerminal(sessionId, id6);
+    const terminal = this.requireTerminal(sessionId, id7);
     await terminal.enqueue(async () => {
       this.check(signal);
       if (terminal.closing) throw this.scopeError("TERMINAL_NOT_FOUND", "The terminal is closing.");
@@ -94524,7 +94734,7 @@ var RemoteTerminalController = class {
   }
   async create(sessionId, cwd2, args, signal) {
     const request = typeof args.request === "object" && args.request !== null ? args.request : {};
-    const id6 = identifier(request.id), key = `${sessionId}/${id6}`;
+    const id7 = identifier(request.id), key = `${sessionId}/${id7}`;
     const existing = this.shared.terminals.get(key);
     if (existing) {
       if (existing.closing) throw this.scopeError("TERMINAL_NOT_FOUND", "The terminal is closing.");
@@ -94536,7 +94746,7 @@ var RemoteTerminalController = class {
     if (this.shared.terminals.size >= MAX_TERMINALS || [...this.shared.terminals.values()].filter((item) => item.sessionId === sessionId).length >= MAX_SESSION_TERMINALS) throw new RpcError("RATE_LIMITED", "Too many remote terminals are active.");
     const terminal = new OwnedTerminal(
       sessionId,
-      id6,
+      id7,
       cwd2,
       dimension(request.cols ?? 80, MAX_COLS),
       dimension(request.rows ?? 24, MAX_ROWS),
@@ -94582,8 +94792,8 @@ var RemoteTerminalController = class {
     signal.throwIfAborted();
     if (!this.enabled()) throw new RpcError("TERMINAL_DISABLED", "Remote terminal is disabled on this Host.");
   }
-  requireTerminal(sessionId, id6) {
-    const terminal = this.shared.terminals.get(`${sessionId}/${id6}`);
+  requireTerminal(sessionId, id7) {
+    const terminal = this.shared.terminals.get(`${sessionId}/${id7}`);
     if (!terminal?.process || terminal.closing) throw this.scopeError("TERMINAL_NOT_FOUND", "The terminal is no longer available.");
     return terminal;
   }
@@ -94848,7 +95058,7 @@ var TERMINAL_CALLS = /* @__PURE__ */ new Set([
   "terminal/close"
 ]);
 var TERMINAL_STREAMS = /* @__PURE__ */ new Set(["terminal/follow", "terminal/retain"]);
-var id4 = external_exports.string().regex(/^[A-Za-z0-9_:-]{1,256}$/);
+var id5 = external_exports.string().regex(/^[A-Za-z0-9_:-]{1,256}$/);
 var TerminalPolicy = class _TerminalPolicy {
   constructor(enabled, deviceId, owners) {
     this.enabled = enabled;
@@ -94876,12 +95086,12 @@ var TerminalPolicy = class _TerminalPolicy {
     for (const [key2, attachment] of this.attachments) if (this.owners.get(key2) !== this.deviceId || this.claims.get(key2) !== attachment.claim) this.attachments.delete(key2);
     const args = external_exports.object({ args: external_exports.record(external_exports.string(), external_exports.unknown()) }).strict().parse(payload).args;
     const rawSessionId = args.agentId ?? args.sessionId;
-    const sessionId = id4.parse(rawSessionId);
+    const sessionId = id5.parse(rawSessionId);
     const codexSession = parseCodexSessionId(sessionId);
     void codexSession;
     if (endpoint === "terminal/environment" || endpoint === "terminal/shells" || endpoint === "terminal/list") return {};
-    const request = endpoint === "terminal/create" ? external_exports.object({ id: id4 }).passthrough().parse(args.request) : void 0;
-    const terminalId = id4.parse(request?.id ?? args.id);
+    const request = endpoint === "terminal/create" ? external_exports.object({ id: id5 }).passthrough().parse(args.request) : void 0;
+    const terminalId = id5.parse(request?.id ?? args.id);
     const key = `${sessionId}/${terminalId}`;
     if (endpoint === "terminal/create") {
       if (this.owners.has(key) && this.owners.get(key) !== this.deviceId) this.deny();
@@ -94892,9 +95102,9 @@ var TerminalPolicy = class _TerminalPolicy {
       return { key, created, claim: this.claims.get(key) };
     }
     if (this.owners.get(key) !== this.deviceId) this.deny();
-    if (endpoint === "terminal/follow") this.attachments.set(key, { id: id4.parse(args.attachmentId), claim: this.claims.get(key) });
+    if (endpoint === "terminal/follow") this.attachments.set(key, { id: id5.parse(args.attachmentId), claim: this.claims.get(key) });
     if (endpoint === "terminal/write" || endpoint === "terminal/resize") {
-      if (this.attachments.get(key)?.id !== id4.parse(args.attachmentId)) this.deny();
+      if (this.attachments.get(key)?.id !== id5.parse(args.attachmentId)) this.deny();
     }
     return { key, claim: this.claims.get(key) };
   }
@@ -94924,8 +95134,8 @@ var AcpWorkspaceTools = class {
   }
   payload(sessionId, backend, args) {
     const scopedId = `${backend === "antigravity" ? "acp" : backend}:${sessionId}`;
-    const ids = [args.workspaceFileScopeId, args.agentId, args.sessionId].filter((id6) => id6 !== void 0);
-    if (!ids.length || ids.some((id6) => id6 !== scopedId)) throw new RpcError("PERMISSION_DENIED", "The tool scope does not match the ACP session.");
+    const ids = [args.workspaceFileScopeId, args.agentId, args.sessionId].filter((id7) => id7 !== void 0);
+    if (!ids.length || ids.some((id7) => id7 !== scopedId)) throw new RpcError("PERMISSION_DENIED", "The tool scope does not match the ACP session.");
     return { args };
   }
   async call(sessionId, backend, endpoint, args) {
@@ -95015,8 +95225,8 @@ var BUILTIN_ACP_SPECS = Object.freeze({
     downloadUrl: "https://hermes-agent.nousresearch.com"
   })
 });
-function isBuiltinAcpBackend(id6) {
-  return Object.prototype.hasOwnProperty.call(BUILTIN_ACP_SPECS, id6);
+function isBuiltinAcpBackend(id7) {
+  return Object.prototype.hasOwnProperty.call(BUILTIN_ACP_SPECS, id7);
 }
 function defaultCheckExecutable(candidate, platform4 = process.platform) {
   try {
@@ -95053,7 +95263,7 @@ function discoverSystemNpmPrefix(platform4 = process.platform) {
   }
   return void 0;
 }
-function candidateBinaryPaths(id6, options = {}) {
+function candidateBinaryPaths(id7, options = {}) {
   const platform4 = options.platform ?? process.platform;
   const pJoin = platform4 === "win32" ? win322.join : posix2.join;
   const env = options.env ?? process.env;
@@ -95065,12 +95275,12 @@ function candidateBinaryPaths(id6, options = {}) {
   const candidates = [];
   const npmBackends = /* @__PURE__ */ new Set(["codex", "claude", "pi", "opencode"]);
   const npmBinDirs = [];
-  if (npmBackends.has(id6)) {
+  if (npmBackends.has(id7)) {
     const resolvedPrefix = options.npmPrefix ?? discoverSystemNpmPrefix(platform4);
     if (resolvedPrefix) {
       npmBinDirs.push(platform4 === "win32" ? resolvedPrefix : pJoin(resolvedPrefix, "bin"));
     }
-    if (id6 === "claude") {
+    if (id7 === "claude") {
       for (const dir of (env.PATH ?? "").split(platform4 === "win32" ? ";" : ":")) {
         if ((platform4 === "win32" ? win322 : posix2).isAbsolute(dir)) npmBinDirs.push(dir);
       }
@@ -95083,7 +95293,7 @@ function candidateBinaryPaths(id6, options = {}) {
     }
   }
   if (platform4 === "win32") {
-    switch (id6) {
+    switch (id7) {
       case "hermes":
         candidates.push(
           "D:\\Hermes\\bin\\hermes.exe",
@@ -95141,7 +95351,7 @@ function candidateBinaryPaths(id6, options = {}) {
         break;
     }
   } else {
-    switch (id6) {
+    switch (id7) {
       case "codex":
         candidates.push(
           "/Applications/ChatGPT.app/Contents/Resources/codex-cli/codex",
@@ -95219,10 +95429,10 @@ function lookupSystemPath(command, platform4 = process.platform) {
     return void 0;
   }
 }
-function findExistingBinary(id6, options = {}) {
+function findExistingBinary(id7, options = {}) {
   const platform4 = options.platform ?? process.platform;
   const check2 = options.checkExecutable ?? ((path) => defaultCheckExecutable(path, platform4));
-  const candidates = candidateBinaryPaths(id6, options);
+  const candidates = candidateBinaryPaths(id7, options);
   for (const candidate of candidates) {
     if (check2(candidate)) {
       return platform4 === "win32" ? win322.resolve(candidate) : posix2.resolve(candidate);
@@ -95237,7 +95447,7 @@ function findExistingBinary(id6, options = {}) {
     opencode: "opencode",
     hermes: "hermes"
   };
-  const defaultCmd = defaultCommands[id6] ?? id6;
+  const defaultCmd = defaultCommands[id7] ?? id7;
   const fromPath = lookupSystemPath(defaultCmd, platform4);
   if (fromPath && check2(fromPath)) {
     return fromPath;
@@ -95417,11 +95627,11 @@ async function* files(dir, pattern2) {
     }
   }
 }
-async function locateClaudeTranscript(id6, dir = projects(), expectedCwd) {
-  if (!validId.test(id6)) throw new RpcError("INVALID_MESSAGE", "Invalid Claude session identity.");
-  const name2 = id6 + ".jsonl";
+async function locateClaudeTranscript(id7, dir = projects(), expectedCwd) {
+  if (!validId.test(id7)) throw new RpcError("INVALID_MESSAGE", "Invalid Claude session identity.");
+  const name2 = id7 + ".jsonl";
   let found;
-  for await (const file2 of files(dir, id6.startsWith("agent-") ? ["*/" + name2, "*/*/subagents/" + name2] : "*/" + name2)) {
+  for await (const file2 of files(dir, id7.startsWith("agent-") ? ["*/" + name2, "*/*/subagents/" + name2] : "*/" + name2)) {
     if (found) throw new RpcError("HISTORY_UNAVAILABLE", "Claude session identity is ambiguous.");
     found = file2;
   }
@@ -95533,14 +95743,14 @@ async function scanClaudeSessions(projectsDir) {
   const items = [];
   for await (const file2 of files(projectsDir, ["*/*.jsonl", "*/*/subagents/agent-*.jsonl"])) {
     const { path, stat: stat12, parentNativeId } = file2;
-    const id6 = basename6(path, ".jsonl");
-    if (!validId.test(id6)) continue;
+    const id7 = basename6(path, ".jsonl");
+    if (!validId.test(id7)) continue;
     const info = await summarize(path, stat12);
     const cwd2 = info.cwd || await workspaceOf(file2);
     if (!cwd2) continue;
     const meta3 = parentNativeId ? await lineage(path) : {};
     items.push({
-      conversationId: id6,
+      conversationId: id7,
       cwd: cwd2,
       title: info.title || info.firstText || info.commandText || meta3.agentRole || meta3.description || "Claude",
       createdAt: info.createdAt,
@@ -95618,10 +95828,10 @@ function projectTurn(sessionId, p, inFlight = false) {
       step++;
       const args = tool ? JSON.stringify(b.input ?? {}) : void 0;
       const part = tool ? { type: "tool-call", id: b.id, name: b.name, arguments: args } : { type: b.type === "thinking" ? "reasoning" : "text", text: value };
-      const id6 = sessionId + ":" + turn + ":" + step;
+      const id7 = sessionId + ":" + turn + ":" + step;
       push2("step/start", { turn, step }, time3);
       push2("assistant/message", { turn, step, message: {
-        id: id6,
+        id: id7,
         role: "assistant",
         content: [part],
         source: { kind: "model", provider: "claude", model: r.message?.model || "native" }
@@ -95632,7 +95842,7 @@ function projectTurn(sessionId, p, inFlight = false) {
         const output2 = result.block.content;
         const content = typeof output2 === "string" ? [{ type: "text", text: output2 }] : Array.isArray(output2) ? output2.map(record2).filter((v) => v.type === "text" && typeof v.text === "string").map((v) => ({ type: "text", text: v.text })) : [];
         push2("tool/result", { turn, step, message: {
-          id: id6 + ":result",
+          id: id7 + ":result",
           role: "user",
           source: { kind: "tool", callId: b.id },
           content: [{ type: "tool-result", toolCallId: b.id, content, ...result.block.is_error === true && { isError: true } }]
@@ -95704,9 +95914,9 @@ async function loadClaudeTranscriptEvents(conversationId, sessionId, projectsDir
 // packages/plugin/src/acp/adapters/claude-cli-process.ts
 var efforts = ["low", "medium", "high", "xhigh", "max"];
 var models = ["sonnet", "claude-sonnet-4-6", "opus", "claude-opus-4-6", "haiku", "claude-haiku-4-5"];
-var catalog = [{ id: "claude", name: "Claude", models: models.map((id6) => ({
-  id: id6,
-  name: id6,
+var catalog = [{ id: "claude", name: "Claude", models: models.map((id7) => ({
+  id: id7,
+  name: id7,
   reasoning: { efforts: efforts.map((value) => ({ id: value, name: value })) }
 })) }];
 function executable(binary) {
@@ -95758,14 +95968,14 @@ var ClaudeCliAcpClient = class {
   async respondError() {
     return this.respond();
   }
-  async history(id6, cwd2) {
-    const session2 = this.sessions.get(id6);
-    if (session2?.fresh && session2.cwd === cwd2 && !await locateClaudeTranscript(id6, this.options.projectsDir, cwd2)) return [];
-    return loadClaudeTranscriptEvents(id6, "claude:" + id6, this.options.projectsDir, cwd2);
+  async history(id7, cwd2) {
+    const session2 = this.sessions.get(id7);
+    if (session2?.fresh && session2.cwd === cwd2 && !await locateClaudeTranscript(id7, this.options.projectsDir, cwd2)) return [];
+    return loadClaudeTranscriptEvents(id7, "claude:" + id7, this.options.projectsDir, cwd2);
   }
   async call(method, params, timeoutMs) {
     if (!this.isReady()) await this.start();
-    const p = record2(params), id6 = String(p.sessionId ?? "");
+    const p = record2(params), id7 = String(p.sessionId ?? "");
     if (method === "session/list") {
       const rows = await discoverClaudeSessions(typeof p.cwd === "string" ? p.cwd : "", Infinity, this.options.projectsDir);
       return { sessions: rows.map((row) => ({ ...row, sessionId: row.conversationId, updatedAt: new Date(row.updatedAt).toISOString() })) };
@@ -95776,14 +95986,14 @@ var ClaudeCliAcpClient = class {
       this.sessions.set(uuid3, { cwd: p.cwd, fresh: true });
       return { sessionId: uuid3 };
     }
-    const session2 = this.sessions.get(id6);
+    const session2 = this.sessions.get(id7);
     if (method === "session/load") {
       if (typeof p.cwd !== "string" || !isAbsolute7(p.cwd) || session2 && session2.cwd !== p.cwd) throw new CursorAcpError("ACP_WORKSPACE_UNAVAILABLE", "Claude workspace mismatch.");
       if (!session2) {
-        if (!await locateClaudeTranscript(id6, this.options.projectsDir, p.cwd)) throw new CursorAcpError("HISTORY_UNAVAILABLE", "Claude session is unavailable.");
-        this.sessions.set(id6, { cwd: p.cwd, fresh: false });
+        if (!await locateClaudeTranscript(id7, this.options.projectsDir, p.cwd)) throw new CursorAcpError("HISTORY_UNAVAILABLE", "Claude session is unavailable.");
+        this.sessions.set(id7, { cwd: p.cwd, fresh: false });
       }
-      return { sessionId: id6 };
+      return { sessionId: id7 };
     }
     if (["dsh/models", "dsh/sessionModels", "session/models"].includes(method)) {
       return { current: session2?.selection ?? { provider: "claude", model: "host-settings" }, routable: true, groups: catalog, failures: [] };
@@ -95809,7 +96019,7 @@ var ClaudeCliAcpClient = class {
     session2.active = active2;
     let timer2;
     try {
-      let file2 = await locateClaudeTranscript(id6, this.options.projectsDir, session2.cwd);
+      let file2 = await locateClaudeTranscript(id7, this.options.projectsDir, session2.cwd);
       active2.signal.throwIfAborted();
       if (file2) session2.fresh = false;
       if (!file2 && !session2.fresh) throw new CursorAcpError("HISTORY_UNAVAILABLE", "The Claude transcript is unavailable.");
@@ -95821,7 +96031,7 @@ var ClaudeCliAcpClient = class {
       active2.signal.throwIfAborted();
       if (!worker) {
         if ([...this.sessions.values()].filter((s) => s.worker).length >= 30) throw new CursorAcpError("ACP_PROCESS_LIMIT", "Too many Claude workers are active.");
-        worker = this.launch(id6, session2, !!file2);
+        worker = this.launch(id7, session2, !!file2);
       }
       clearTimeout(worker.idle);
       const result = new Promise((resolve11, reject) => {
@@ -95832,11 +96042,11 @@ var ClaudeCliAcpClient = class {
             void this.stop(session2);
           }, timeoutMs);
         }
-        worker.child.stdin.write(JSON.stringify({ type: "user", session_id: id6, parent_tool_use_id: null, message: { role: "user", content: p.prompt } }) + "\n");
+        worker.child.stdin.write(JSON.stringify({ type: "user", session_id: id7, parent_tool_use_id: null, message: { role: "user", content: p.prompt } }) + "\n");
       });
       const completed = await result;
       if (!active2.signal.aborted && session2.worker === worker) {
-        file2 = await locateClaudeTranscript(id6, this.options.projectsDir, session2.cwd);
+        file2 = await locateClaudeTranscript(id7, this.options.projectsDir, session2.cwd);
         worker.mtimeMs = file2?.stat.mtimeMs ?? 0;
         if (file2) session2.fresh = false;
         worker.idle = setTimeout(() => {
@@ -95854,7 +96064,7 @@ var ClaudeCliAcpClient = class {
       session2.active = void 0;
     }
   }
-  launch(id6, session2, resume) {
+  launch(id7, session2, resume) {
     const selection = session2.selection;
     const args = [
       ...this.command.prefix,
@@ -95867,7 +96077,7 @@ var ClaudeCliAcpClient = class {
       "--verbose",
       "--include-partial-messages",
       resume ? "--resume" : "--session-id",
-      id6,
+      id7,
       ...selection ? ["--model", selection.model] : [],
       ...selection?.reasoningEffort ? ["--effort", selection.reasoningEffort] : [],
       "--permission-mode",
@@ -95906,7 +96116,7 @@ var ClaudeCliAcpClient = class {
           if (end > 8 * 1024 * 1024) throw new Error("Claude stream frame is too large.");
           const line = buffer3.slice(0, end);
           buffer3 = buffer3.slice(end + 1);
-          if (line.trim() && worker.turn) this.frame(id6, worker, JSON.parse(line));
+          if (line.trim() && worker.turn) this.frame(id7, worker, JSON.parse(line));
         }
         if (buffer3.length > 8 * 1024 * 1024) throw Error();
       } catch {
@@ -95916,11 +96126,11 @@ var ClaudeCliAcpClient = class {
     });
     return worker;
   }
-  frame(id6, worker, frame) {
+  frame(id7, worker, frame) {
     const t = worker.turn;
-    if (frame.session_id && frame.session_id !== id6) throw new CursorAcpError("SESSION_MISMATCH", "Claude returned a different session.");
+    if (frame.session_id && frame.session_id !== id7) throw new CursorAcpError("SESSION_MISMATCH", "Claude returned a different session.");
     const emit2 = (update) => {
-      for (const listener of this.listeners) listener({ kind: "notification", method: "session/update", params: { sessionId: id6, update } });
+      for (const listener of this.listeners) listener({ kind: "notification", method: "session/update", params: { sessionId: id7, update } });
     };
     const chunk = (kind, text) => {
       if (typeof text === "string" && text) emit2({ sessionUpdate: kind === "thinking" ? "agent_thought_chunk" : "agent_message_chunk", content: { type: "text", text } });
@@ -96019,10 +96229,10 @@ function claudeHistoryEvents(messages, sessionId, provider = "claude") {
     data: data2,
     ...surface ? { surfaceOp: "append" } : {}
   } });
-  const id6 = () => `${provider}-history:${sessionId}:${events.length}`;
+  const id7 = () => `${provider}-history:${sessionId}:${events.length}`;
   const flushMessage = () => {
     if (!pending2) return;
-    const message = { id: id6(), role: pending2.role, content: pending2.content };
+    const message = { id: id7(), role: pending2.role, content: pending2.content };
     if (pending2.role === "user") push2("user/message", { ...message, source: { kind: "user" } }, true);
     else push2("assistant/message", { turn, step, message: { ...message, source: { kind: "model", provider, model: "" } }, stream: [] }, true);
     pending2 = void 0;
@@ -96030,7 +96240,7 @@ function claudeHistoryEvents(messages, sessionId, provider = "claude") {
   const result = (tool) => {
     if (tool.emitted || !tool.terminal) return;
     tool.emitted = true;
-    push2("tool/result", { turn, step, message: { id: id6(), role: "user", source: { kind: "tool", callId: tool.id }, content: [{
+    push2("tool/result", { turn, step, message: { id: id7(), role: "user", source: { kind: "tool", callId: tool.id }, content: [{
       type: "tool-result",
       toolCallId: tool.id,
       content: tool.output,
@@ -96152,29 +96362,29 @@ var ClaudeAcpClient = class extends CursorAcpClient {
   }
   onInbound(handler) {
     return super.onInbound((message) => {
-      const id6 = message.params?.sessionId;
-      if (message.kind === "notification" && message.method === "session/update" && id6 && this.loads.has(id6)) return;
+      const id7 = message.params?.sessionId;
+      if (message.kind === "notification" && message.method === "session/update" && id7 && this.loads.has(id7)) return;
       handler(message);
     });
   }
   async call(method, params, timeoutMs) {
     if (this.shuttingDown) throw new CursorAcpError("ACP_CLOSED", `${this.label} ACP is closed.`);
-    const id6 = params?.sessionId;
-    if (method === "session/load" && typeof id6 === "string") {
-      if (this.live.has(id6)) return this.live.get(id6);
-      const pending2 = this.loads.get(id6);
+    const id7 = params?.sessionId;
+    if (method === "session/load" && typeof id7 === "string") {
+      if (this.live.has(id7)) return this.live.get(id7);
+      const pending2 = this.loads.get(id7);
       if (pending2) return pending2;
       this.checkSessionLimit();
       const load = Promise.resolve().then(() => super.call(method, params, timeoutMs)).then((result) => {
-        this.assertLoaded(result, id6);
-        this.live.set(id6, result);
+        this.assertLoaded(result, id7);
+        this.live.set(id7, result);
         return result;
       });
-      this.loads.set(id6, load);
+      this.loads.set(id7, load);
       try {
         return await load;
       } finally {
-        this.loads.delete(id6);
+        this.loads.delete(id7);
       }
     }
     if (method === "session/new") {
@@ -96196,9 +96406,9 @@ var ClaudeAcpClient = class extends CursorAcpClient {
     if (this.live.size + this.loads.size + this.pendingNew >= 30) throw new CursorAcpError("ACP_PROCESS_LIMIT", `Too many ${this.label} sessions are active.`);
   }
   assertLoaded(result, sessionId) {
-    const id6 = result?.sessionId;
+    const id7 = result?.sessionId;
     if (this.shuttingDown) throw new CursorAcpError("ACP_CLOSED", `${this.label} ACP is closed.`);
-    if (id6 !== void 0 && id6 !== sessionId) throw new CursorAcpError("ACP_INVALID_SESSION", `${this.label} returned an invalid history session.`);
+    if (id7 !== void 0 && id7 !== sessionId) throw new CursorAcpError("ACP_INVALID_SESSION", `${this.label} returned an invalid history session.`);
   }
   /** One temporary process, separate from all live sessions (including active prompts). */
   async history(sessionId, cwd2) {
@@ -96292,14 +96502,14 @@ function parseAgyModels(output2) {
     const wireId = match[1];
     const suffix = wireId.match(/-(low|medium|high|xhigh|max|thinking)$/)?.[1];
     const effort = suffix ?? (/\(Thinking\)$/i.test(match[2]) ? "thinking" : void 0);
-    const id6 = suffix ? wireId.slice(0, -(suffix.length + 1)) : wireId;
-    const model = models2.get(id6) ?? { id: id6, name: match[2].replace(/\s+\((Low|Medium|High|Xhigh|Max|Thinking)\)$/i, "") };
+    const id7 = suffix ? wireId.slice(0, -(suffix.length + 1)) : wireId;
+    const model = models2.get(id7) ?? { id: id7, name: match[2].replace(/\s+\((Low|Medium|High|Xhigh|Max|Thinking)\)$/i, "") };
     if (effort) {
       model.reasoning ??= { efforts: [], defaultEffort: effort };
       if (!model.reasoning.efforts.some((item) => item.id === effort)) model.reasoning.efforts.push({ id: effort, name: effort[0].toUpperCase() + effort.slice(1) });
     }
-    models2.set(id6, model);
-    variants.set(`${id6}/${effort ?? ""}`, wireId);
+    models2.set(id7, model);
+    variants.set(`${id7}/${effort ?? ""}`, wireId);
   }
   if (!models2.size) throw new Error("The installed AGY CLI did not return a model catalog.");
   return { groups: [{ id: "antigravity", name: "Antigravity", models: [...models2.values()] }], variants };
@@ -96318,7 +96528,7 @@ function resolveAgyDisplayModel(catalog2, rawLabelOrId) {
   const lower = label.toLowerCase();
   for (const model of catalog2?.groups[0]?.models ?? []) {
     const efforts2 = model.reasoning?.efforts.map((item) => item.id) ?? [];
-    const effort = efforts2.find((id6) => catalog2?.variants.get(model.id + "/" + id6)?.toLowerCase() === lower || (model.name + " (" + id6 + ")").toLowerCase() === lower);
+    const effort = efforts2.find((id7) => catalog2?.variants.get(model.id + "/" + id7)?.toLowerCase() === lower || (model.name + " (" + id7 + ")").toLowerCase() === lower);
     if (effort || model.id.toLowerCase() === lower || model.name.toLowerCase() === lower || catalog2?.variants.get(model.id + "/")?.toLowerCase() === lower) {
       const reasoningEffort = effort ?? model.reasoning?.defaultEffort;
       return { provider: "antigravity", model: model.id, ...reasoningEffort && { reasoningEffort } };
@@ -96622,6 +96832,13 @@ async function hydrateRecords(conversationId, sessionId, records, trailingUnflus
     while (i2 < end && previous.records[i2] === records[i2]) i2++;
     if (i2 === end) checkpoint = previous.checkpoint;
   }
+  const stepCounts = /* @__PURE__ */ new Map();
+  const stepKeys = records.map((record11) => {
+    if (record11.type !== "USER_INPUT" && record11.type !== "PLANNER_RESPONSE") return String(record11.step_index);
+    const count = stepCounts.get(record11.step_index) ?? 0;
+    stepCounts.set(record11.step_index, count + 1);
+    return count === 0 ? String(record11.step_index) : `${record11.step_index}_${count}`;
+  });
   const events = previous?.events.slice(0, checkpoint.seq) ?? [];
   let currentSeq = checkpoint.seq;
   let currentTurn = checkpoint.turn;
@@ -96642,6 +96859,7 @@ async function hydrateRecords(conversationId, sessionId, records, trailingUnflus
   };
   for (let recordIndex = checkpoint.recordIndex; recordIndex < records.length; recordIndex++) {
     const record11 = records[recordIndex];
+    const stepKey = stepKeys[recordIndex];
     if (record11.type === "PLANNER_RESPONSE" || record11.type === "USER_INPUT") {
       checkpoint = { recordIndex, seq: currentSeq, turn: currentTurn, step: currentStep, turnOpen, plannerSeen };
     }
@@ -96664,7 +96882,7 @@ async function hydrateRecords(conversationId, sessionId, records, trailingUnflus
       const images = attachments.filter((image) => image !== void 0);
       const prompt = text || (!images.length && attachments.length ? "[Image attachment unavailable]" : "");
       push2("user/message", {
-        id: `user:${record11.step_index}`,
+        id: `user:${stepKey}`,
         role: "user",
         content: [...prompt ? [{ type: "text", text: prompt }] : [], ...images],
         source: { kind: "user" }
@@ -96695,7 +96913,7 @@ async function hydrateRecords(conversationId, sessionId, records, trailingUnflus
           names.set(name2, index + 1);
           contentBlocks2.push({
             type: "tool-call",
-            id: `${record11.step_index}:${name2}${index ? `:${index}` : ""}`,
+            id: `${stepKey}:${name2}${index ? `:${index}` : ""}`,
             name: name2,
             arguments: typeof call.args === "object" && call.args !== null ? JSON.stringify(call.args) : "{}"
           });
@@ -96704,7 +96922,7 @@ async function hydrateRecords(conversationId, sessionId, records, trailingUnflus
           turn: currentTurn,
           step: currentStep,
           message: {
-            id: `${sessionId}:${record11.step_index}`,
+            id: `${sessionId}:${stepKey}`,
             role: "assistant",
             content: contentBlocks2,
             source: { kind: "model", provider: "antigravity", model: typeof record11.model === "string" ? record11.model : "" }
@@ -96739,7 +96957,7 @@ async function hydrateRecords(conversationId, sessionId, records, trailingUnflus
           const toolName = typeof call.name === "string" && call.name.length > 0 ? call.name : "tool";
           const index = names.get(toolName) ?? 0;
           names.set(toolName, index + 1);
-          const callId = `${record11.step_index}:${toolName}${index ? `:${index}` : ""}`;
+          const callId = `${stepKey}:${toolName}${index ? `:${index}` : ""}`;
           push2("tool/call", {
             turn: currentTurn,
             step: currentStep,
@@ -96972,13 +97190,13 @@ async function settingsModel(brain) {
     return void 0;
   }
 }
-async function effectiveAgySelection(id6, brain = defaultBrain(), catalog2) {
+async function effectiveAgySelection(id7, brain = defaultBrain(), catalog2) {
   if (catalog2) catalogsByBrain.set(resolve7(brain), catalog2);
-  const path = await transcriptPath(brain, id6);
+  const path = await transcriptPath(brain, id7);
   let label;
   if (path) {
     const stat12 = await fs5.stat(path);
-    const cached2 = lineageIndexes.get(await fs5.realpath(brain))?.get(id6);
+    const cached2 = lineageIndexes.get(await fs5.realpath(brain))?.get(id7);
     label = cached2 && cached2.ino === stat12.ino && cached2.size === stat12.size && cached2.mtimeMs === stat12.mtimeMs ? cached2.modelLabel : stat12.size <= MAX_AGENT_ACP_TRANSFER_BYTES ? transcriptModel(await readRange(path, stat12, 0)) : void 0;
   }
   return resolveAgyDisplayModel(catalog2, label ?? await settingsModel(brain)) ?? resolveAgyDisplayModel(catalog2, catalog2?.groups[0]?.models[0]?.id);
@@ -97008,36 +97226,36 @@ async function scanLineage(baseDir, needsSummary) {
     throw new RpcError("HISTORY_UNAVAILABLE", "The native history directory could not be read.");
   }
   const previous = lineageIndexes.get(root2);
-  for (const id6 of ids) {
-    if (id6 === "tempmediaStorage" || !/^[a-zA-Z0-9_-]{1,256}$/.test(id6)) continue;
-    const path = join13(root2, id6, ".system_generated", "logs", "transcript.jsonl");
+  for (const id7 of ids) {
+    if (id7 === "tempmediaStorage" || !/^[a-zA-Z0-9_-]{1,256}$/.test(id7)) continue;
+    const path = join13(root2, id7, ".system_generated", "logs", "transcript.jsonl");
     let file2;
     try {
       if (realpathSync3.native(path) !== path) continue;
       const stat12 = statSync4(path);
       if (!stat12.isFile()) continue;
-      file2 = previous?.get(id6);
+      file2 = previous?.get(id7);
       if (!file2 || file2.ino !== stat12.ino || file2.size !== stat12.size || file2.mtimeMs !== stat12.mtimeMs) {
         file2 = { ino: stat12.ino, size: stat12.size, mtimeMs: stat12.mtimeMs, links: [] };
         if (stat12.size <= MAX_AGENT_ACP_TRANSFER_BYTES) {
           const bytes = stat12.size <= 4096 ? readSmallTranscript(path, stat12.size) : await readRange(path, stat12, 0);
           file2.links = subagentLinks(bytes);
           file2.modelLabel = transcriptModel(bytes);
-          if (needsSummary(id6)) {
+          if (needsSummary(id7)) {
             const end = bytes.indexOf(10);
-            file2.summary = parseSummary(bytes.toString("utf8", 0, end < 0 ? bytes.length : end), id6, stat12.mtimeMs) ?? null;
+            file2.summary = parseSummary(bytes.toString("utf8", 0, end < 0 ? bytes.length : end), id7, stat12.mtimeMs) ?? null;
           }
         }
       }
-      if (needsSummary(id6) && file2.summary === void 0) file2.summary = await readTranscriptSummary(baseDir, id6) ?? null;
+      if (needsSummary(id7) && file2.summary === void 0) file2.summary = await readTranscriptSummary(baseDir, id7) ?? null;
     } catch (error62) {
       if (error62.code === "ENOENT" || error62.code === "ENOTDIR") continue;
-      if (!needsSummary(id6)) continue;
+      if (!needsSummary(id7)) continue;
       if (error62 instanceof RpcError) throw error62;
       throw new RpcError("HISTORY_UNAVAILABLE", "The native transcript summary could not be read.");
     }
-    files2.set(id6, file2);
-    for (const link3 of file2.links) children.set(link3.childId, { parentNativeId: id6, role: link3.role });
+    files2.set(id7, file2);
+    for (const link3 of file2.links) children.set(link3.childId, { parentNativeId: id7, role: link3.role });
   }
   lineageIndexes.delete(root2);
   lineageIndexes.set(root2, files2);
@@ -97099,8 +97317,8 @@ async function coalescedScanLineage(baseDir, needsSummary) {
   const active2 = inFlightLineage.get(key);
   if (active2) {
     const result = await active2;
-    for (const [id6, file2] of result.files) {
-      if (needsSummary(id6) && file2.summary === void 0) file2.summary = await readTranscriptSummary(baseDir, id6) ?? null;
+    for (const [id7, file2] of result.files) {
+      if (needsSummary(id7) && file2.summary === void 0) file2.summary = await readTranscriptSummary(baseDir, id7) ?? null;
     }
     return result;
   }
@@ -97128,7 +97346,7 @@ async function discoverAntigravitySessions(workspacePath, limit = 30, baseDir = 
     const scoped = requestedWorkspace === void 0 ? rows : rows.filter((row) => row.workspaces.has(requestedWorkspace));
     if (!scoped.length) return [];
     const untitled = new Set(rows.filter((row) => !row.title?.trim()).map((row) => row.conversation_id));
-    const { files: files3, children: children2 } = await coalescedScanLineage(baseDir, (id6) => untitled.has(id6));
+    const { files: files3, children: children2 } = await coalescedScanLineage(baseDir, (id7) => untitled.has(id7));
     const summaries2 = [];
     for (const row of scoped) {
       const transcript = files3.get(row.conversation_id)?.summary ?? void 0;
@@ -97155,10 +97373,10 @@ async function discoverAntigravitySessions(workspacePath, limit = 30, baseDir = 
     if (requestedWorkspace !== void 0) throw new RpcError("HISTORY_UNAVAILABLE", "The native workspace history index is unavailable.");
   }
   if (requestedWorkspace !== void 0) throw new RpcError("HISTORY_UNAVAILABLE", "The native workspace history index is unavailable.");
-  const { files: files2, children } = await scanLineage(baseDir, (id6) => id6.includes("-"));
+  const { files: files2, children } = await scanLineage(baseDir, (id7) => id7.includes("-"));
   const results = [];
-  for (const [id6, file2] of files2) {
-    if (id6.includes("-") && file2.summary) results.push({ ...file2.summary });
+  for (const [id7, file2] of files2) {
+    if (id7.includes("-") && file2.summary) results.push({ ...file2.summary });
   }
   results.sort((a, b) => b.updatedAt - a.updatedAt);
   return applyLineage(results.slice(0, limit), children, files2, baseDir);
@@ -97513,8 +97731,8 @@ var AntigravityAcpClient = class _AntigravityAcpClient {
       ...conversationId === void 0 ? {} : { conversationId }
     });
     worker.onIdleClose = () => {
-      const id6 = worker.activeConversationId;
-      if (id6 && this.sessions.get(id6) === worker) this.sessions.delete(id6);
+      const id7 = worker.activeConversationId;
+      if (id7 && this.sessions.get(id7) === worker) this.sessions.delete(id7);
       onSpareIdle?.();
       void worker.close();
     };
@@ -98424,47 +98642,47 @@ var OpencodeAcpClient = class _OpencodeAcpClient {
   async call(method, params, timeoutMs) {
     if (!this.ready) throw new OpencodeAcpError("OPENCODE_UNAVAILABLE", "OpenCode ACP is not ready.");
     const p = isRecord17(params) ? params : {};
-    const id6 = typeof p.sessionId === "string" ? p.sessionId : void 0;
-    if (id6 && this.archivingSessions.has(id6)) throw new OpencodeAcpError("ACP_SESSION_BUSY", "The OpenCode session is being archived.");
-    if (id6 && this.archivedSessions.has(id6) && ["session/load", "session/prompt", "dsh/selectModel"].includes(method)) throw new OpencodeAcpError("ACP_SESSION_ARCHIVED", "This OpenCode session is archived.");
+    const id7 = typeof p.sessionId === "string" ? p.sessionId : void 0;
+    if (id7 && this.archivingSessions.has(id7)) throw new OpencodeAcpError("ACP_SESSION_BUSY", "The OpenCode session is being archived.");
+    if (id7 && this.archivedSessions.has(id7) && ["session/load", "session/prompt", "dsh/selectModel"].includes(method)) throw new OpencodeAcpError("ACP_SESSION_ARCHIVED", "This OpenCode session is archived.");
     const budget = timeoutMs ?? (method === "session/prompt" ? ACP_PROMPT_TIMEOUT_MS2 : ACP_REQUEST_TIMEOUT_MS2);
-    if (method === "session/load" && id6) {
-      if (this.models.has(id6)) return { sessionId: id6 };
-      const pending2 = this.loads.get(id6);
+    if (method === "session/load" && id7) {
+      if (this.models.has(id7)) return { sessionId: id7 };
+      const pending2 = this.loads.get(id7);
       if (pending2) return pending2;
-      const load = Promise.resolve().then(() => this.loadSession(method, params, budget, id6));
-      this.loads.set(id6, load);
+      const load = Promise.resolve().then(() => this.loadSession(method, params, budget, id7));
+      this.loads.set(id7, load);
       try {
         return await load;
       } finally {
-        this.loads.delete(id6);
+        this.loads.delete(id7);
       }
     }
     if (method === "session/new") return this.loadSession(method, params, budget);
     if (method === "dsh/sessionModels" || method === "dsh/selectModel") {
-      const models2 = id6 ? this.models.get(id6) : void 0;
+      const models2 = id7 ? this.models.get(id7) : void 0;
       if (!models2) throw new OpencodeAcpError("ACP_SESSION_NOT_LOADED", "Load the OpenCode session before selecting its model.");
       if (method === "dsh/sessionModels") return models2.catalog();
-      if (this.busy.has(id6)) throw new OpencodeAcpError("PROMPT_IN_PROGRESS", "Stop the OpenCode reply before changing its model.");
-      this.busy.add(id6);
+      if (this.busy.has(id7)) throw new OpencodeAcpError("PROMPT_IN_PROGRESS", "Stop the OpenCode reply before changing its model.");
+      this.busy.add(id7);
       try {
-        const result2 = await models2.select(id6, p.model, p.reasoningEffort, (method2, params2) => this.request(method2, params2, budget));
+        const result2 = await models2.select(id7, p.model, p.reasoningEffort, (method2, params2) => this.request(method2, params2, budget));
         this.publish({ kind: "notification", method: "session/update", params: {
-          sessionId: id6,
+          sessionId: id7,
           update: { sessionUpdate: "model_selection", selected: result2.selected }
         } });
         return result2;
       } finally {
-        this.busy.delete(id6);
+        this.busy.delete(id7);
       }
     }
-    if (method === "session/prompt" && id6) {
-      if (this.busy.has(id6)) throw new OpencodeAcpError("PROMPT_IN_PROGRESS", "The OpenCode session is busy.");
-      this.busy.add(id6);
+    if (method === "session/prompt" && id7) {
+      if (this.busy.has(id7)) throw new OpencodeAcpError("PROMPT_IN_PROGRESS", "The OpenCode session is busy.");
+      this.busy.add(id7);
       try {
         return await this.request(method, params, budget);
       } finally {
-        this.busy.delete(id6);
+        this.busy.delete(id7);
       }
     }
     if (method === "session/cancel") {
@@ -98500,28 +98718,28 @@ var OpencodeAcpClient = class _OpencodeAcpClient {
   async loadSession(method, params, budget, sessionId) {
     const result = await this.request(method, params, budget);
     const returnedId = isRecord17(result) && typeof result.sessionId === "string" ? result.sessionId : void 0;
-    const id6 = sessionId ?? returnedId;
-    if (!this.ready || !id6 || sessionId && returnedId && returnedId !== sessionId) {
+    const id7 = sessionId ?? returnedId;
+    if (!this.ready || !id7 || sessionId && returnedId && returnedId !== sessionId) {
       throw new OpencodeAcpError("ACP_INVALID_SESSION", "OpenCode returned an invalid session.");
     }
     const models2 = new AcpSessionModelState("opencode");
     models2.update(result);
-    this.models.set(id6, models2);
+    this.models.set(id7, models2);
     return result;
   }
   publish(message) {
     for (const handler of this.inboundHandlers) handler(message);
   }
-  resumePromptAfterResponse(id6) {
-    for (const pending2 of this.pending.values()) if (pending2.prompt?.approvals.delete(id6)) pending2.timer.refresh();
+  resumePromptAfterResponse(id7) {
+    for (const pending2 of this.pending.values()) if (pending2.prompt?.approvals.delete(id7)) pending2.timer.refresh();
   }
-  async respond(id6, result) {
-    this.write({ jsonrpc: "2.0", id: id6, result });
-    this.resumePromptAfterResponse(id6);
+  async respond(id7, result) {
+    this.write({ jsonrpc: "2.0", id: id7, result });
+    this.resumePromptAfterResponse(id7);
   }
-  async respondError(id6, code, message) {
-    this.write({ jsonrpc: "2.0", id: id6, error: { code, message } });
-    this.resumePromptAfterResponse(id6);
+  async respondError(id7, code, message) {
+    this.write({ jsonrpc: "2.0", id: id7, error: { code, message } });
+    this.resumePromptAfterResponse(id7);
   }
   onInbound(handler) {
     this.inboundHandlers.add(handler);
@@ -98643,7 +98861,7 @@ var OpencodeAcpClient = class _OpencodeAcpClient {
     }
   }
   request(method, params, timeoutMs) {
-    const id6 = this.nextId++;
+    const id7 = this.nextId++;
     const prompt = method === "session/prompt" && isRecord17(params) && typeof params.sessionId === "string" ? { sessionId: params.sessionId, approvals: /* @__PURE__ */ new Set() } : void 0;
     const result = new Promise((resolve11, reject) => {
       const timer2 = setTimeout(() => {
@@ -98651,17 +98869,17 @@ var OpencodeAcpClient = class _OpencodeAcpClient {
           timer2.refresh();
           return;
         }
-        this.pending.delete(id6);
+        this.pending.delete(id7);
         if (prompt) void this.call("session/cancel", { sessionId: prompt.sessionId }).catch(() => void 0);
         reject(new OpencodeAcpError("OPENCODE_REQUEST_TIMEOUT", "OpenCode ACP request timed out."));
       }, timeoutMs);
       timer2.unref?.();
-      this.pending.set(id6, { resolve: resolve11, reject, timer: timer2, prompt });
+      this.pending.set(id7, { resolve: resolve11, reject, timer: timer2, prompt });
     });
     try {
-      this.write({ jsonrpc: "2.0", id: id6, method, params });
+      this.write({ jsonrpc: "2.0", id: id7, method, params });
     } catch (error62) {
-      const pending2 = this.takePending(id6);
+      const pending2 = this.takePending(id7);
       pending2?.reject(error62 instanceof Error ? error62 : new Error("OpenCode ACP write failed."));
     }
     return result;
@@ -98751,15 +98969,15 @@ var OpencodeAcpClient = class _OpencodeAcpClient {
     this.failureNotified = true;
     for (const handler of this.unavailableHandlers) handler(code);
   }
-  takePending(id6) {
-    const pending2 = this.pending.get(id6);
+  takePending(id7) {
+    const pending2 = this.pending.get(id7);
     if (pending2 === void 0) return void 0;
-    this.pending.delete(id6);
+    this.pending.delete(id7);
     clearTimeout(pending2.timer);
     return pending2;
   }
   failPending(error62) {
-    for (const id6 of [...this.pending.keys()]) this.takePending(id6)?.reject(error62);
+    for (const id7 of [...this.pending.keys()]) this.takePending(id7)?.reject(error62);
   }
 };
 function safeUpstreamError3(value) {
@@ -98776,7 +98994,7 @@ function isRecord17(value) {
 }
 
 // packages/plugin/src/acp/method-policy.ts
-var id5 = external_exports.string().min(1).max(256);
+var id6 = external_exports.string().min(1).max(256);
 var cwd = external_exports.string().min(1).max(4096);
 var mode = external_exports.enum(["agent", "plan", "ask"]);
 var textBlock = external_exports.object({
@@ -98798,22 +99016,22 @@ var acpToolStreamSchema = external_exports.object({
   args: external_exports.record(external_exports.string(), external_exports.unknown())
 }).strict();
 var schemas2 = {
-  "dsh/sessionArchive": external_exports.object({ sessionId: id5.regex(/^[A-Za-z0-9_-]+$/), backend: external_exports.literal("opencode") }).strict(),
+  "dsh/sessionArchive": external_exports.object({ sessionId: id6.regex(/^[A-Za-z0-9_-]+$/), backend: external_exports.literal("opencode") }).strict(),
   "dsh/toolCall": external_exports.object({
-    sessionId: id5,
+    sessionId: id6,
     backend: external_exports.enum(["cursor", "claude", "antigravity", "pi", "opencode", "hermes"]),
     endpoint: external_exports.enum(ACP_TOOL_CALL_ENDPOINTS),
     args: external_exports.record(external_exports.string(), external_exports.unknown())
   }).strict(),
-  "dsh/sessionModels": external_exports.object({ sessionId: id5, backend: external_exports.enum(["cursor", "claude", "antigravity", "pi", "opencode", "hermes"]) }).strict(),
+  "dsh/sessionModels": external_exports.object({ sessionId: id6, backend: external_exports.enum(["cursor", "claude", "antigravity", "pi", "opencode", "hermes"]) }).strict(),
   "dsh/selectModel": external_exports.object({
-    sessionId: id5,
+    sessionId: id6,
     backend: external_exports.enum(["cursor", "claude", "antigravity", "pi", "opencode", "hermes"]),
-    model: id5,
-    reasoningEffort: id5.optional()
+    model: id6,
+    reasoningEffort: id6.optional()
   }).strict(),
   "dsh/selectPermission": external_exports.object({
-    sessionId: id5,
+    sessionId: id6,
     backend: external_exports.enum(["cursor", "claude", "antigravity", "pi", "opencode", "hermes"]).optional(),
     preset: external_exports.enum(["workspace-write", "danger-full-access"])
   }).strict(),
@@ -98832,16 +99050,16 @@ var schemas2 = {
     mode: mode.optional()
   }).strict(),
   "session/load": external_exports.object({
-    sessionId: id5,
+    sessionId: id6,
     backend: external_exports.string().min(1).max(64).optional()
   }).strict(),
   "session/prompt": external_exports.object({
-    sessionId: id5,
+    sessionId: id6,
     backend: external_exports.enum(["cursor", "antigravity", "pi", "claude", "opencode", "hermes"]).optional(),
     prompt: external_exports.array(promptBlock).min(1).max(16).refine((parts) => parts.filter((part) => part.type === "image").length <= 4)
   }).strict(),
   "session/cancel": external_exports.object({
-    sessionId: id5
+    sessionId: id6
   }).strict(),
   "dsh/directoryList": external_exports.object({
     path: external_exports.string().min(1).max(4096)
@@ -98857,7 +99075,7 @@ var schemas2 = {
     prewarm: external_exports.boolean().optional()
   }).strict(),
   "dsh/sessionHistory": external_exports.object({
-    sessionId: id5,
+    sessionId: id6,
     backend: external_exports.string().min(1).max(64).optional()
   }).strict()
 };
@@ -99156,7 +99374,7 @@ var AcpPeerBridge = class {
   }
   async publishInbound(sessionId, frame) {
     if (this.closed) throw new RpcError("ACP_CONNECTION_CLOSED", "The ACP connection is closed.");
-    const streamIds = [...this.streams.entries()].filter(([id6, targetSessionId]) => !this.toolControllers.has(id6) && targetSessionId === sessionId).map(([streamId]) => streamId);
+    const streamIds = [...this.streams.entries()].filter(([id7, targetSessionId]) => !this.toolControllers.has(id7) && targetSessionId === sessionId).map(([streamId]) => streamId);
     if (streamIds.length === 0) {
       this.logger?.warn("Publishing ACP frame without an open stream; using session-scoped delivery", {
         method: frame.method
@@ -99183,11 +99401,11 @@ var AcpPeerBridge = class {
   }
   async failStreams(reason = "failed", sessions) {
     if (this.closed) return;
-    const streamIds = [...this.streams].filter(([, sessionId]) => sessions === void 0 || sessions.has(sessionId)).map(([id6]) => id6);
-    for (const id6 of streamIds) {
-      this.streams.delete(id6);
-      this.toolControllers.get(id6)?.abort();
-      this.toolControllers.delete(id6);
+    const streamIds = [...this.streams].filter(([, sessionId]) => sessions === void 0 || sessions.has(sessionId)).map(([id7]) => id7);
+    for (const id7 of streamIds) {
+      this.streams.delete(id7);
+      this.toolControllers.get(id7)?.abort();
+      this.toolControllers.delete(id7);
     }
     if (sessions === void 0) {
       this.incomingTransfers.clear();
@@ -99215,11 +99433,11 @@ var AcpPeerBridge = class {
   }
   pruneTransfers() {
     const staleBefore = Date.now() - TRANSFER_IDLE_MS2;
-    for (const [id6, transfer] of this.incomingTransfers) {
-      if (transfer.touchedAt < staleBefore) this.incomingTransfers.delete(id6);
+    for (const [id7, transfer] of this.incomingTransfers) {
+      if (transfer.touchedAt < staleBefore) this.incomingTransfers.delete(id7);
     }
-    for (const [id6, transfer] of this.outgoingTransfers) {
-      if (transfer.touchedAt < staleBefore) this.outgoingTransfers.delete(id6);
+    for (const [id7, transfer] of this.outgoingTransfers) {
+      if (transfer.touchedAt < staleBefore) this.outgoingTransfers.delete(id7);
     }
   }
   requireOpen() {
@@ -99348,7 +99566,7 @@ var AcpRemoteGateway = class {
   }
   start() {
     if (this.closed) return Promise.reject(new RpcError("CURSOR_CLOSED", "The ACP Remote domain is closed."));
-    if (!this.config.enabled || !this.enabledBackends().some((id6) => !this.pendingReconfiguration.has(id6))) return Promise.resolve();
+    if (!this.config.enabled || !this.enabledBackends().some((id7) => !this.pendingReconfiguration.has(id7))) return Promise.resolve();
     this.startPromise ??= this.startOnce().finally(() => {
       this.startPromise = void 0;
     });
@@ -99372,14 +99590,14 @@ var AcpRemoteGateway = class {
   }
   availableBackends() {
     const list2 = [];
-    for (const [id6, inst] of this.backendInstances) {
-      if (!this.pendingReconfiguration.has(id6) && this.enabledBackends().includes(id6) && inst.client.isReady()) list2.push(id6);
+    for (const [id7, inst] of this.backendInstances) {
+      if (!this.pendingReconfiguration.has(id7) && this.enabledBackends().includes(id7) && inst.client.isReady()) list2.push(id7);
     }
     return list2;
   }
   defaultBackend() {
     const ready = this.availableBackends();
-    return this.enabledBackends().find((id6) => ready.includes(id6)) ?? this.enabledBackends()[0] ?? "antigravity";
+    return this.enabledBackends().find((id7) => ready.includes(id7)) ?? this.enabledBackends()[0] ?? "antigravity";
   }
   status() {
     return {
@@ -99802,13 +100020,13 @@ var AcpRemoteGateway = class {
         this.cancelledSessions.delete(sessionId);
         return { stopReason: "cancelled" };
       }
-      const pending2 = [...this.approvals].filter(([, approval]) => approval.sessionId === sessionId && approval.backend === this.sessionBackends.get(sessionId));
+      const pending2 = [...this.approvals].filter(([, approval2]) => approval2.sessionId === sessionId && approval2.backend === this.sessionBackends.get(sessionId));
       for (const [handle] of pending2) this.approvals.delete(handle);
       try {
         return sanitizeSessionResult(await this.requireAcp(this.sessionBackends.get(sessionId)).call(call.method, call.params));
       } finally {
         if (!this.promptsInProgress.has(sessionId)) this.cancelledSessions.delete(sessionId);
-        await Promise.all(pending2.map(([, approval]) => approval.client.respondError(approval.upstreamId, -32800, "ACP session cancelled.").catch(() => void 0)));
+        await Promise.all(pending2.map(([, approval2]) => approval2.client.respondError(approval2.upstreamId, -32800, "ACP session cancelled.").catch(() => void 0)));
       }
     }
     const sessionBackend = sessionId !== void 0 ? this.sessionBackends.get(sessionId) : void 0;
@@ -99883,6 +100101,11 @@ var AcpRemoteGateway = class {
         stopReason,
         catchUp: catchUp.length
       });
+      if (this.promptsInProgress.get(sessionId) === task && !this.queuedPrompts.get(sessionId)?.length) {
+        this.promptsInProgress.delete(sessionId);
+        this.invalidateSessionHistory(sessionId);
+        if (stopReason === "cancelled") this.cancelledSessions.delete(sessionId);
+      }
       await this.publishToSession(sessionId, {
         method: "session/update",
         params: {
@@ -100035,10 +100258,10 @@ var AcpRemoteGateway = class {
     for (const [sessionId, owner] of this.sessionOwners) {
       if (owner.connectionId === connectionId) this.sessionOwners.delete(sessionId);
     }
-    for (const [handle, approval] of this.approvals) {
-      if (approval.connectionId === connectionId) {
+    for (const [handle, approval2] of this.approvals) {
+      if (approval2.connectionId === connectionId) {
         this.approvals.delete(handle);
-        void approval.client.respondError(approval.upstreamId, -32800, "Remote peer disconnected.").catch(() => void 0);
+        void approval2.client.respondError(approval2.upstreamId, -32800, "Remote peer disconnected.").catch(() => void 0);
       }
     }
   }
@@ -100127,31 +100350,31 @@ var AcpRemoteGateway = class {
       const next = config2.backends.find((candidate) => candidate.id === item.id);
       return previous.enabled !== config2.enabled || JSON.stringify(item) !== JSON.stringify(next);
     }).map((item) => item.id)]);
-    for (const id6 of changed) this.pendingReconfiguration.add(id6);
+    for (const id7 of changed) this.pendingReconfiguration.add(id7);
     const stopping = await Promise.allSettled([...this.startingClients].filter(([, backend]) => changed.has(backend.id)).map(([client]) => client.close()));
     await this.startPromise?.catch(() => void 0);
-    const sessions = new Set([...this.sessionBackends].filter(([, backend]) => changed.has(backend)).map(([id6]) => id6));
+    const sessions = new Set([...this.sessionBackends].filter(([, backend]) => changed.has(backend)).map(([id7]) => id7));
     if (sessions.size > 0) await Promise.all([...this.peers.values()].map((peer) => peer.failStreams("failed", sessions)));
-    for (const [id6, session2] of this.sessionCwds) if (changed.has(session2.backend)) this.sessionCwds.delete(id6);
+    for (const [id7, session2] of this.sessionCwds) if (changed.has(session2.backend)) this.sessionCwds.delete(id7);
     const terminalError = await this.workspaceState.dispose((sessionId) => changed.has(sessionId.startsWith("acp:") ? "antigravity" : sessionId.startsWith("pi:") ? "pi" : sessionId.startsWith("opencode:") ? "opencode" : sessionId.startsWith("claude:") ? "claude" : sessionId.startsWith("hermes:") ? "hermes" : "cursor")).then(() => void 0, () => new RpcError("TERMINAL_CLEANUP_FAILED", "Some ACP terminal processes could not be stopped. Save the backend settings again to retry."));
-    for (const id6 of sessions) {
-      this.sessionOwners.delete(id6);
-      this.promptsInProgress.delete(id6);
-      this.modelChangesInProgress.delete(id6);
-      this.queuedPrompts.delete(id6);
-      const preparation = this.preparingPrompts.get(id6);
+    for (const id7 of sessions) {
+      this.sessionOwners.delete(id7);
+      this.promptsInProgress.delete(id7);
+      this.modelChangesInProgress.delete(id7);
+      this.queuedPrompts.delete(id7);
+      const preparation = this.preparingPrompts.get(id7);
       if (preparation) preparation.cancelled = true;
-      this.preparingPrompts.delete(id6);
-      this.sessionBackends.delete(id6);
-      this.recentFrames.delete(id6);
-      this.turnCatchUp.delete(id6);
+      this.preparingPrompts.delete(id7);
+      this.sessionBackends.delete(id7);
+      this.recentFrames.delete(id7);
+      this.turnCatchUp.delete(id7);
     }
-    for (const [id6, approval] of this.approvals) if (approval.backend !== void 0 && changed.has(approval.backend)) this.approvals.delete(id6);
-    const processes = await Promise.allSettled([...changed].map(async (id6) => {
-      const instance = this.backendInstances.get(id6);
+    for (const [id7, approval2] of this.approvals) if (approval2.backend !== void 0 && changed.has(approval2.backend)) this.approvals.delete(id7);
+    const processes = await Promise.allSettled([...changed].map(async (id7) => {
+      const instance = this.backendInstances.get(id7);
       if (instance === void 0) return;
       await this.disposeInstance(instance);
-      if (this.backendInstances.get(id6) === instance) this.backendInstances.delete(id6);
+      if (this.backendInstances.get(id7) === instance) this.backendInstances.delete(id7);
     }));
     this.available = this.availableBackends().length > 0;
     const cleanupFailed = terminalError !== void 0 || [...stopping, ...processes].some((result) => result.status === "rejected");
@@ -100159,11 +100382,11 @@ var AcpRemoteGateway = class {
     this.unavailableCode = terminalError?.code ?? (cleanupFailed ? "ACP_RECONFIGURE_FAILED" : void 0);
     if (terminalError) throw terminalError;
     if (cleanupFailed) throw new RpcError("ACP_RECONFIGURE_FAILED", "Some ACP backend processes could not be stopped. Save the backend settings again to retry.");
-    for (const id6 of changed) this.pendingReconfiguration.delete(id6);
+    for (const id7 of changed) this.pendingReconfiguration.delete(id7);
     await this.start();
     if (this.closed) return;
-    for (const id6 of this.enabledBackends()) {
-      if (!this.availableBackends().includes(id6)) this.scheduleBackendRestart(id6);
+    for (const id7 of this.enabledBackends()) {
+      if (!this.availableBackends().includes(id7)) this.scheduleBackendRestart(id7);
     }
   }
   async close() {
@@ -100217,17 +100440,17 @@ var AcpRemoteGateway = class {
    * reconfigure or a later failure) can target the same missing backend; without
    * this both would capture the same previous instance and leak a replacement.
    */
-  launchSerialized(id6) {
-    const candidate = this.config.backends.find((item) => item.id === id6);
-    if (candidate === void 0 || !this.enabledBackends().includes(id6) || this.pendingReconfiguration.has(id6)) return Promise.resolve();
-    if (this.backendInstances.get(id6)?.client.isReady()) return Promise.resolve();
-    const inFlight = this.launching.get(id6);
+  launchSerialized(id7) {
+    const candidate = this.config.backends.find((item) => item.id === id7);
+    if (candidate === void 0 || !this.enabledBackends().includes(id7) || this.pendingReconfiguration.has(id7)) return Promise.resolve();
+    if (this.backendInstances.get(id7)?.client.isReady()) return Promise.resolve();
+    const inFlight = this.launching.get(id7);
     if (inFlight !== void 0) return inFlight;
     let task;
     task = this.launchCandidateBinaries(candidate).finally(() => {
-      if (this.launching.get(id6) === task) this.launching.delete(id6);
+      if (this.launching.get(id7) === task) this.launching.delete(id7);
     });
-    this.launching.set(id6, task);
+    this.launching.set(id7, task);
     return task;
   }
   async launchCandidateBinaries(candidate) {
@@ -100248,7 +100471,7 @@ var AcpRemoteGateway = class {
     return this.config.enabled && backend.enabled && !this.pendingReconfiguration.has(backend.id) && JSON.stringify(this.config.backends.find((item) => item.id === backend.id)) === JSON.stringify(backend);
   }
   async launchBackendCandidate(backend, binary) {
-    const id6 = backend.id;
+    const id7 = backend.id;
     const acp = this.createAcp(binary, this.logger, backend);
     this.startingClients.set(acp, backend);
     try {
@@ -100264,14 +100487,14 @@ var AcpRemoteGateway = class {
       this.startingClients.delete(acp);
     }
     const unsubscribeInbound = acp.onInbound((message) => {
-      this.inboundChain = this.inboundChain.then(() => this.backendInstances.get(id6)?.client === acp ? this.handleInbound(id6, message) : void 0).catch((error62) => {
-        this.logger.warn("ACP inbound fanout failed", { id: id6, code: errorCode3(error62) });
+      this.inboundChain = this.inboundChain.then(() => this.backendInstances.get(id7)?.client === acp ? this.handleInbound(id7, message) : void 0).catch((error62) => {
+        this.logger.warn("ACP inbound fanout failed", { id: id7, code: errorCode3(error62) });
       });
     });
     const unsubscribeUnavailable = acp.onUnavailable((code) => {
-      void this.handleUnavailable(id6, code);
+      void this.handleUnavailable(id7, code);
     });
-    const prev = this.backendInstances.get(id6);
+    const prev = this.backendInstances.get(id7);
     if (prev !== void 0) {
       await this.disposeInstance(prev);
     }
@@ -100282,8 +100505,8 @@ var AcpRemoteGateway = class {
       return;
     }
     this.available = true;
-    this.backendInstances.set(id6, {
-      id: id6,
+    this.backendInstances.set(id7, {
+      id: id7,
       client: acp,
       unsubscribeInbound,
       unsubscribeUnavailable,
@@ -100471,10 +100694,10 @@ var AcpRemoteGateway = class {
     if (next === void 0) return;
     this.approvalExpiryTimer = setTimeout(() => {
       const now = Date.now();
-      for (const [handle, approval] of this.approvals) {
-        if (approval.expiresAt <= now) {
+      for (const [handle, approval2] of this.approvals) {
+        if (approval2.expiresAt <= now) {
           this.approvals.delete(handle);
-          void approval.client.respondError(approval.upstreamId, -32800, "Cursor approval expired.").catch(() => void 0);
+          void approval2.client.respondError(approval2.upstreamId, -32800, "Cursor approval expired.").catch(() => void 0);
         }
       }
       this.scheduleApprovalExpiry();
@@ -101239,10 +101462,10 @@ var PluginControlRuntime = class {
   }
   async removeAcp(payload) {
     if (this.settings === void 0) throw new ClientModeError("SETTINGS_UNAVAILABLE", "DSH user settings are unavailable in this profile.");
-    const id6 = record9(payload).id;
-    if (typeof id6 !== "string" || ["codex", "cursor", "antigravity", "pi", "claude", "opencode", "hermes"].includes(id6)) throw new ClientModeError("INVALID_MESSAGE", "Only custom ACP backends can be removed.");
+    const id7 = record9(payload).id;
+    if (typeof id7 !== "string" || ["codex", "cursor", "antigravity", "pi", "claude", "opencode", "hermes"].includes(id7)) throw new ClientModeError("INVALID_MESSAGE", "Only custom ACP backends can be removed.");
     const current = resolveConfig(this.settings.get());
-    const backends = (current.acp?.backends ?? []).filter((item) => item.id !== id6);
+    const backends = (current.acp?.backends ?? []).filter((item) => item.id !== id7);
     await this.settings.replace(editableConfig({ ...current, acp: { enabled: current.acp?.enabled ?? true, backends } }));
     await this.host?.setAgentBackends?.(resolveConfig(this.settings.get()));
     return { ...await this.settingsView(), applies: "live" };
@@ -101740,14 +101963,14 @@ function sanitizeLogMessage(message) {
   if (collapsed.length <= MAX_LINE_CHARS) return collapsed;
   return `${collapsed.slice(0, MAX_LINE_CHARS)}...`;
 }
-function parsePersistedLine(line, seq) {
+function parsePersistedLine(line, seq2) {
   const match = line.match(/^(\d{4}-\d{2}-\d{2}T\S+)\s+\[(DEBUG|INFO|WARN|ERROR)\]\s+(.*)$/);
   if (match === null) {
-    return { seq, timestamp: "", level: "info", line };
+    return { seq: seq2, timestamp: "", level: "info", line };
   }
   const level = match[2].toLowerCase();
   return {
-    seq,
+    seq: seq2,
     timestamp: match[1],
     level,
     line
@@ -102018,11 +102241,11 @@ function rawKey(text) {
     throw new ServerApiError("PAIRING_IDENTITY_INVALID", "Invalid pairing key.", false);
   return bytes;
 }
-function pairingProof(privateKey, serverKey, id6, path, raw, side = "host") {
+function pairingProof(privateKey, serverKey, id7, path, raw, side = "host") {
   const local = createPrivateKey4({ key: Buffer.concat([Buffer.from("302e020100300506032b656e04220420", "hex"), rawKey(privateKey)]), format: "der", type: "pkcs8" });
   const peer = createPublicKey2({ key: Buffer.concat([Buffer.from("302a300506032b656e032100", "hex"), rawKey(serverKey)]), format: "der", type: "spki" });
   const shared = diffieHellman2({ privateKey: local, publicKey: peer });
-  const key = Buffer.from(hkdfSync("sha256", shared, Buffer.from(id6), Buffer.from("dsh-pairing-v1/" + side), 32));
+  const key = Buffer.from(hkdfSync("sha256", shared, Buffer.from(id7), Buffer.from("dsh-pairing-v1/" + side), 32));
   try {
     return createHmac6("sha256", key).update(`POST
 ${path}
@@ -102084,27 +102307,27 @@ var HostPairing = class {
       return saved ? this.poll(saved) : void 0;
     });
   }
-  confirm(id6, code) {
+  confirm(id7, code) {
     return this.serial(async () => {
-      const saved = await this.requireSession(id6);
+      const saved = await this.requireSession(id7);
       let raw;
       if (saved.submission !== void 0) {
         if (code !== void 0)
           throw new ServerApiError("PAIRING_ATTEMPT_USED", "Recover the original submission without changing the code.", false);
-        raw = this.crypt(saved.submission, id6, false);
+        raw = this.crypt(saved.submission, id7, false);
       } else {
         if (saved.state !== "claimed" || typeof code !== "string" || !/^[0-9]{8}$/.test(code))
           throw new ServerApiError("INVALID_MESSAGE", "Confirm on the phone and enter 8 digits.", false);
         raw = JSON.stringify({ submissionId: uuidV7(), verificationCode: code });
-        saved.submission = this.crypt(raw, id6, true);
+        saved.submission = this.crypt(raw, id7, true);
         await this.save(saved);
       }
       return this.accept(saved, await this.send(saved, "host/confirm", raw));
     });
   }
-  cancel(id6) {
+  cancel(id7) {
     return this.serial(async () => {
-      const s = await this.requireSession(id6);
+      const s = await this.requireSession(id7);
       return this.accept(s, await this.send(s, "host/cancel", "{}"));
     });
   }
@@ -102121,9 +102344,9 @@ var HostPairing = class {
     }
     return s;
   }
-  async requireSession(id6) {
+  async requireSession(id7) {
     const s = await this.load();
-    if (!s || s.session.sessionId !== id6)
+    if (!s || s.session.sessionId !== id7)
       throw new ServerApiError("PAIRING_CLOSED", "This pairing was replaced or expired.", false);
     return s;
   }
@@ -102213,19 +102436,19 @@ var HostPairing = class {
       throw new ServerApiError("PAIRING_CONNECTION_FAILED", "Pairing result is unknown. Recover the original submission.", true);
     }
   }
-  crypt(value, id6, encrypt) {
+  crypt(value, id7, encrypt) {
     const key = createHash7("sha256").update("dsh-pairing-host-submission-v1\0").update(rawKey(this.identity.privateKey)).digest();
     try {
       if (encrypt) {
         const iv = randomBytes14(12);
         const c2 = createCipheriv5("aes-256-gcm", key, iv);
-        c2.setAAD(Buffer.from(id6));
+        c2.setAAD(Buffer.from(id7));
         const data2 = Buffer.concat([c2.update(value, "utf8"), c2.final()]);
         return Buffer.concat([iv, c2.getAuthTag(), data2]).toString("base64url");
       }
       const b = Buffer.from(value, "base64url");
       const c = createDecipheriv4("aes-256-gcm", key, b.subarray(0, 12));
-      c.setAAD(Buffer.from(id6));
+      c.setAAD(Buffer.from(id7));
       c.setAuthTag(b.subarray(12, 28));
       return Buffer.concat([c.update(b.subarray(28)), c.final()]).toString("utf8");
     } finally {
@@ -102302,7 +102525,7 @@ var WorkspaceUploadHost = class {
     this.lifetime.abort();
     clearInterval(this.timer);
     return this.serialize(async () => {
-      await Promise.all([...this.uploads].map(([id6, upload]) => this.discard(id6, upload)));
+      await Promise.all([...this.uploads].map(([id7, upload]) => this.discard(id7, upload)));
       this.completed.clear();
     });
   }
@@ -102439,8 +102662,8 @@ var WorkspaceUploadHost = class {
     const directory = await stat8(upload.root);
     if (!directory.isDirectory() || directory.dev !== upload.dev || directory.ino !== upload.ino) throw failure4("UPLOAD_WORKSPACE_CHANGED");
   }
-  async discard(id6, upload) {
-    this.uploads.delete(id6);
+  async discard(id7, upload) {
+    this.uploads.delete(id7);
     const original = await upload.handle.stat().catch(() => void 0);
     await upload.handle.close().catch(() => void 0);
     try {
@@ -102452,8 +102675,8 @@ var WorkspaceUploadHost = class {
   }
   async expire() {
     const cutoff = this.now() - this.ttlMs;
-    await Promise.all([...this.uploads].filter(([, u]) => u.touched <= cutoff).map(([id6, u]) => this.discard(id6, u)));
-    for (const [id6, entry] of this.completed) if (entry.touched <= cutoff) this.completed.delete(id6);
+    await Promise.all([...this.uploads].filter(([, u]) => u.touched <= cutoff).map(([id7, u]) => this.discard(id7, u)));
+    for (const [id7, entry] of this.completed) if (entry.touched <= cutoff) this.completed.delete(id7);
   }
 };
 function failure4(code) {
@@ -104018,8 +104241,8 @@ var HostServerConnection = class {
         }
         return this.rtcFactory;
       },
-      fetchIceServers: async (id6) => {
-        const servers = await this.api.turnCredentials(id6).catch(() => []);
+      fetchIceServers: async (id7) => {
+        const servers = await this.api.turnCredentials(id7).catch(() => []);
         return tunnel.preferredTransports.includes("turn") ? servers : stunOnlyIceServers(servers);
       },
       onReceiveSequencedCiphertext: (counter, ciphertext, source) => {
@@ -105561,9 +105784,9 @@ var HarnessRemoteBridge = class {
   }
   pruneTransfers() {
     const cutoff = Date.now() - TRANSFER_IDLE_MS;
-    for (const [id6, transfer] of this.incomingTransfers) if (transfer.touchedAt < cutoff) this.incomingTransfers.delete(id6);
-    for (const [id6, transfer] of this.outgoingTransfers) if (transfer.touchedAt < cutoff) {
-      this.outgoingTransfers.delete(id6);
+    for (const [id7, transfer] of this.incomingTransfers) if (transfer.touchedAt < cutoff) this.incomingTransfers.delete(id7);
+    for (const [id7, transfer] of this.outgoingTransfers) if (transfer.touchedAt < cutoff) {
+      this.outgoingTransfers.delete(id7);
       transfer.finish?.(new Error("Harness Remote stream transfer timed out"));
     }
   }

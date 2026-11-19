@@ -799,6 +799,11 @@ export class AcpRemoteGateway {
         stopReason,
         catchUp: catchUp.length,
       })
+      if (this.promptsInProgress.get(sessionId) === task && !this.queuedPrompts.get(sessionId)?.length) {
+        this.promptsInProgress.delete(sessionId)
+        this.invalidateSessionHistory(sessionId)
+        if (stopReason === 'cancelled') this.cancelledSessions.delete(sessionId)
+      }
       await this.publishToSession(sessionId, {
         method: 'session/update',
         params: {

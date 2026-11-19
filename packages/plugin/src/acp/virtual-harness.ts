@@ -350,6 +350,10 @@ export class AcpVirtualHarness implements RemoteTypertGatewayTarget {
         session.hydrated = true
         session.staleHistory = false
         if (entries.length) session.blank = false
+        if (!session.running && !hasInFlightTranscriptTurn(session.events) && session.queuedPrompts?.length) {
+          const follow = await this.live.ensureFollow(session)
+          this.drainQueuedPrompt(session, follow)
+        }
       }
     } else await this.hydrateSession(session)
     if (session.staleHistory && session.events.length === 0) throw new Error('Authoritative native history is unavailable; the retained history has not been replaced.')
@@ -374,7 +378,18 @@ export class AcpVirtualHarness implements RemoteTypertGatewayTarget {
   /** Explicit native identity: never route controls via preferredSessionId(). */
   async sourceCall(nativeId: string, endpoint: string, args: JsonRecord, signal: AbortSignal) {
     const id = `${sessionPrefix(this.backend)}${nativeId}`
-    if (['session/models', 'session/selectModel', 'session/prompt', 'session/cancel'].includes(endpoint)) {
+    if ([
+      'session/models',
+      'session/selectModel',
+      'session/prompt',
+      'session/cancel',
+      'thread/queue/list',
+      'hhpi/queue/list',
+      'thread/queue/update',
+      'thread/queue/delete',
+      'thread/queue/start',
+      'hhpi/queue/steer',
+    ].includes(endpoint)) {
       if (!this.sessions.has(id)) await this.sourceCatalog()
       if (!this.sessions.has(id)) throw new Error('The native session was not found in this backend catalog.')
     } else await this.sourceSnapshot(nativeId)
@@ -489,6 +504,12 @@ export class AcpVirtualHarness implements RemoteTypertGatewayTarget {
         case 'session/page': return business(await this.sessionPage(requestArg(args)))
         case 'session/prompt': return business(await this.prompt(requestArg(args), signal))
         case 'session/cancel': return business(await this.cancel(requestArg(args), signal))
+        case 'thread/queue/list':
+        case 'hhpi/queue/list': return business(this.listQueue(requestArg(args)))
+        case 'thread/queue/update': return business(this.updateQueueItem(requestArg(args)))
+        case 'thread/queue/delete': return business(this.deleteQueueItem(requestArg(args)))
+        case 'thread/queue/start': return business(await this.startQueueItem(requestArg(args), signal))
+        case 'hhpi/queue/steer': return business(await this.steerQueueItem(requestArg(args), signal))
         case 'session/rename': return business(await this.renameSession(requestArg(args)))
         case 'session/updateQueue': return business(failure('queue-item-not-found', `${this.backendLabel()} does not expose a DSH inbox queue.`))
         case 'session/attachment': return business(await this.attachment(requestArg(args)))
@@ -718,20 +739,142 @@ export class AcpVirtualHarness implements RemoteTypertGatewayTarget {
     const requestId = typeof request.requestId === 'string' && request.requestId.length > 0
       ? request.requestId
       : undefined
-    const prompt = { text, images, imageBlocks, requestId }
-    if (!session.running) await this.live.ensureFollow(session)
+    const prompt: AcpPromptSubmission = { id: `queue:${crypto.randomUUID()}`, text, images, imageBlocks, requestId }
+    const externalRunning = !session.running
+      && (this.backend === 'antigravity' || this.backend === 'claude')
+      && hasInFlightTranscriptTurn(session.events)
+    const steer = request.steer === true
+    if (!session.running && !externalRunning) await this.live.ensureFollow(session)
     if (this.closed) return failure('session-closed', 'The virtual Harness was closed.')
     signal.throwIfAborted()
-    if (session.running) {
+    if (steer && session.running) {
+      const follow = await this.live.ensureFollow(session)
+      const queue = (session.queuedPrompts ?? []).filter(item => !requestId || item.requestId !== requestId)
+      session.queuedPrompts = [prompt, ...queue]
+      await this.interruptAndDrainSteer(session, follow, signal)
+      return success({ accepted: true })
+    }
+    if (session.running || externalRunning) {
       const queue = session.queuedPrompts ??= []
+      if (requestId && queue.some(item => item.requestId === requestId)) {
+        return success({ accepted: true, queued: true })
+      }
       if (queue.length >= 32) return failure('rate-limited', 'Too many queued prompts for this session.')
-      queue.push(prompt)
+      if (steer) queue.unshift(prompt)
+      else queue.push(prompt)
       return success({ accepted: true, queued: true })
     }
     const follow = [...this.follows].find(f => f.sessionId === session.sessionId)
     if (!follow) return failure('session-closed', 'The session stream closed before submission.')
     await this.startPrompt(session, prompt, signal, follow)
     return success({ accepted: true })
+  }
+
+  private async interruptAndDrainSteer(session: AcpSessionState, follow: FollowState, signal: AbortSignal): Promise<void> {
+    this.submittingPrompts.delete(session)
+    follow.abortedTurns = (follow.abortedTurns ?? 0) + 1
+    await this.client.cancel(session.acpSessionId, signal)
+    if (session.running && session.queuedPrompts?.length) {
+      this.live.closeFollowAfterRemoteStreamClosed(follow, { kind: 'aborted', reason: { kind: 'user' } })
+      this.drainQueuedPrompt(session, follow)
+    }
+  }
+
+  private resolveQueueSession(request: JsonRecord): AcpSessionState | undefined {
+    const rawId = string(request.sessionId) ?? string(request.threadId) ?? extractSessionId(request)
+    if (!rawId) return undefined
+    return this.ensureSessionRegistered(rawId) ?? this.sessions.get(rawId) ?? this.sessions.get(`${sessionPrefix(this.backend)}${rawId}`)
+  }
+
+  private listQueue(request: JsonRecord): unknown {
+    const session = this.resolveQueueSession(request)
+    if (!session) return failure('session-not-found', 'The Session was not found.')
+    const data = (session.queuedPrompts ?? []).map((item, index) => {
+      const id = item.id ?? item.requestId ?? `queued:${index}`
+      const clientUserMessageId = item.requestId ?? id
+      return {
+        id,
+        clientUserMessageId,
+        input: [
+          ...(item.text ? [{ type: 'text', text: item.text, text_elements: [] }] : []),
+          ...item.images.map(image => ({ type: 'image', url: `data:${image.mimeType};base64,${image.data}` })),
+        ],
+      }
+    })
+    return success({ data, nextCursor: null })
+  }
+
+  private updateQueueItem(request: JsonRecord): unknown {
+    const session = this.resolveQueueSession(request)
+    if (!session) return failure('session-not-found', 'The Session was not found.')
+    const itemId = requiredString(request.queuedSubmissionId, 'queuedSubmissionId')
+    const queue = session.queuedPrompts ?? []
+    const target = queue.find(item => (item.id ?? item.requestId) === itemId || item.requestId === itemId)
+    if (!target) return failure('queue-item-not-found', 'This message has already left the source queue.')
+    const input = array(request.input)
+    const editedText = input.filter(part => record(part).type === 'text' && typeof record(part).text === 'string')
+      .map(part => String(record(part).text))
+      .join('\n')
+    if (!editedText.trim() && target.images.length === 0) {
+      return failure('bad-request', 'Enter text for this queued message.')
+    }
+    target.text = editedText
+    return success({ updated: true })
+  }
+
+  private deleteQueueItem(request: JsonRecord): unknown {
+    const session = this.resolveQueueSession(request)
+    if (!session) return failure('session-not-found', 'The Session was not found.')
+    const itemId = requiredString(request.queuedSubmissionId, 'queuedSubmissionId')
+    const queue = session.queuedPrompts ?? []
+    const index = queue.findIndex(item => (item.id ?? item.requestId) === itemId || item.requestId === itemId)
+    if (index === -1) return success({ deleted: false })
+    queue.splice(index, 1)
+    if (queue.length === 0) delete session.queuedPrompts
+    return success({ deleted: true })
+  }
+
+  private async startQueueItem(request: JsonRecord, signal: AbortSignal): Promise<unknown> {
+    const session = this.resolveQueueSession(request)
+    if (!session) return failure('session-not-found', 'The Session was not found.')
+    const externalRunning = !session.running
+      && (this.backend === 'antigravity' || this.backend === 'claude')
+      && hasInFlightTranscriptTurn(session.events)
+    if (session.running || externalRunning) {
+      return failure('session-busy', 'The source is no longer idle. Its queued messages were kept.')
+    }
+    const itemId = requiredString(request.queuedSubmissionId, 'queuedSubmissionId')
+    const queue = session.queuedPrompts ?? []
+    const index = queue.findIndex(item => (item.id ?? item.requestId) === itemId || item.requestId === itemId)
+    if (index === -1) return failure('queue-item-not-found', 'This message has already left the source queue.')
+    const [target] = queue.splice(index, 1)
+    if (queue.length === 0) delete session.queuedPrompts
+    const follow = await this.live.ensureFollow(session)
+    await this.startPrompt(session, target!, signal, follow)
+    return success({ started: true })
+  }
+
+  private async steerQueueItem(request: JsonRecord, signal: AbortSignal): Promise<unknown> {
+    const session = this.resolveQueueSession(request)
+    if (!session) return failure('session-not-found', 'The Session was not found.')
+    const itemId = requiredString(request.queuedSubmissionId, 'queuedSubmissionId')
+    const queue = session.queuedPrompts ?? []
+    const index = queue.findIndex(item => (item.id ?? item.requestId) === itemId || item.requestId === itemId)
+    if (index === -1) return failure('queue-item-not-found', 'This message has already left the source queue.')
+    const [target] = queue.splice(index, 1)
+    queue.unshift(target!)
+    if (session.running) {
+      const follow = await this.live.ensureFollow(session)
+      await this.interruptAndDrainSteer(session, follow, signal)
+      return success({ steered: true })
+    }
+    const externalRunning = (this.backend === 'antigravity' || this.backend === 'claude')
+      && hasInFlightTranscriptTurn(session.events)
+    if (!externalRunning) {
+      const follow = await this.live.ensureFollow(session)
+      this.drainQueuedPrompt(session, follow)
+    }
+    return success({ steered: true })
   }
 
   private drainQueuedPrompt(session: AcpSessionState, follow: FollowState): boolean {

@@ -55,6 +55,7 @@ export interface AcpDiscoveredSession {
 }
 
 export interface AcpPromptSubmission {
+  id?: string
   text?: string
   images: AcpImage[]
   imageBlocks: JsonRecord[]
@@ -118,6 +119,7 @@ export interface FollowState {
   step?: number
   afterTools?: boolean
   reasoning?: string
+  abortedTurns?: number
   close?: () => Promise<void>
 }
 
