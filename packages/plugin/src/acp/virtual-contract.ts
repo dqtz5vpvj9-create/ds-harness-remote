@@ -62,11 +62,27 @@ export interface AcpPromptSubmission {
   requestId?: string
 }
 
+export type AcpGoalStatus = 'active' | 'paused' | 'blocked' | 'usageLimited' | 'budgetLimited' | 'complete'
+
+export interface AcpGoalState {
+  threadId: string
+  objective: string
+  status: AcpGoalStatus
+  tokenBudget: number | null
+  tokensUsed: number
+  timeUsedSeconds: number
+  startedAt: number
+}
+
 export interface AcpSessionState {
   queuedPrompts?: AcpPromptSubmission[]
   submittedPrompts?: Array<{ rpcId: string; text: string; occurrence: number }>
   promptBaseLength?: number
   failedTail?: { baseLength: number; entries: AcpSessionState['events'] }
+  goal?: AcpGoalState | null
+  metadata?: JsonRecord
+  memoryMode?: string
+  collaborationMode?: { mode: 'default' | 'plan'; settings?: JsonRecord }
   sessionId: string
   acpSessionId: string
   cwd: string

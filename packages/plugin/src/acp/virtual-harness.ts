@@ -43,6 +43,7 @@ import {
 } from './virtual-contract.js'
 import { AcpEventCarrier } from './virtual-event-carrier.js'
 import { AcpLiveProjection } from './virtual-live.js'
+import { dispatchAcpPrimitive, type AcpPrimitivesContext } from './virtual-primitives.js'
 import { AcpSessionTitles } from './virtual-titles.js'
 
 function epochMilliseconds(value: number): number {
@@ -147,6 +148,8 @@ export class AcpVirtualHarness implements RemoteTypertGatewayTarget {
   private commandSeq = 0
   private lastProjectionSeq = 0
   private readonly imageAttachments = new Map<string, { sessionId: string; attachment: unknown; data: string }>()
+  private readonly configStore = new Map<string, unknown>()
+  private readonly terminatedBackgroundTerminals = new Set<string>()
   private closed = false
   private readonly archivedSessionIds = new Set<string>()
   private readonly unsubscribeArchived?: () => void
@@ -377,23 +380,79 @@ export class AcpVirtualHarness implements RemoteTypertGatewayTarget {
 
   /** Explicit native identity: never route controls via preferredSessionId(). */
   async sourceCall(nativeId: string, endpoint: string, args: JsonRecord, signal: AbortSignal) {
-    const id = `${sessionPrefix(this.backend)}${nativeId}`
-    if ([
+    const id = nativeId ? `${sessionPrefix(this.backend)}${nativeId}` : ''
+    const globalEndpoints = new Set([
+      'thread/list',
+      'thread/loaded/list',
+      'thread/start',
+      'thread/search',
+      'model/list',
+      'modelProvider/capabilities/read',
+      'permissionProfile/list',
+      'collaborationMode/list',
+      'config/read',
+      'config/value/write',
+      'skills/list',
+      'plugin/installed',
+      'hooks/list',
+      'memory/status',
+      'mcpServerStatus/list',
+    ])
+    const catalogOnlyEndpoints = new Set([
       'session/models',
       'session/selectModel',
       'session/prompt',
       'session/cancel',
+      'thread/queue/add',
       'thread/queue/list',
       'hhpi/queue/list',
       'thread/queue/update',
       'thread/queue/delete',
+      'thread/queue/reorder',
       'thread/queue/start',
       'hhpi/queue/steer',
-    ].includes(endpoint)) {
+      'thread/goal/get',
+      'thread/goal/set',
+      'thread/goal/clear',
+      'thread/read',
+      'thread/resume',
+      'thread/fork',
+      'session/fork',
+      'thread/name/set',
+      'thread/archive',
+      'thread/unarchive',
+      'thread/delete',
+      'thread/unsubscribe',
+      'thread/metadata/update',
+      'turn/start',
+      'turn/steer',
+      'turn/interrupt',
+      'turn/settings/update',
+      'thread/settings/update',
+      'review/start',
+      'thread/compact/start',
+      'rollout/compress',
+      'thread/revert',
+      'thread/inject_items',
+      'thread/shellCommand',
+      'thread/turns/list',
+      'thread/items/list',
+      'thread/items/read',
+      'thread/timeline/list',
+      'thread/searchOccurrences',
+      'thread/memory/read',
+      'thread/memoryMode/set',
+      'thread/backgroundTerminals/list',
+      'thread/backgroundTerminals/terminate',
+      'thread/backgroundTerminals/clean',
+    ])
+    if (globalEndpoints.has(endpoint)) {
+      if (this.sessions.size === 0) await this.sourceCatalog()
+    } else if (catalogOnlyEndpoints.has(endpoint)) {
       if (!this.sessions.has(id)) await this.sourceCatalog()
       if (!this.sessions.has(id)) throw new Error('The native session was not found in this backend catalog.')
     } else await this.sourceSnapshot(nativeId)
-    const result = await this.dispatch(endpoint, { args: { ...args, sessionId: id } }, signal)
+    const result = await this.dispatch(endpoint, { args: { ...args, ...(id ? { sessionId: id } : {}) } }, signal)
     if (!result.ok) throw Object.assign(new Error(result.error.message), { code: result.error.code })
     return result.value
   }
@@ -498,7 +557,6 @@ export class AcpVirtualHarness implements RemoteTypertGatewayTarget {
         case 'session/projections': return business(await this.sessionProjections(requestArg(args)))
         case 'session/search': return business(success({ items: [], hasMore: false }))
         case 'session/create': return business(await this.createSession(requestArg(args), signal))
-        case 'session/fork': return business(failure('bad-request', `${this.backendLabel()} Remote does not support session fork yet.`))
         case 'session/history': return business(await this.sessionHistory(requestArg(args)))
         case 'session/events':
         case 'session/page': return business(await this.sessionPage(requestArg(args)))
@@ -543,14 +601,16 @@ export class AcpVirtualHarness implements RemoteTypertGatewayTarget {
         case 'host/describe': return business(success(this.describeHost()))
         case 'host/listDirectory':
         case 'directoryPicker/list': return business(await this.listDirectory(requestArg(args), signal))
-        case 'skills/list': return business(success({ items: [] }))
         case 'job/kill': return this.hostCarrier === undefined ? business(success({ outcome: 'already-finished' })) : await this.hostCarrier.dispatch(endpoint, payload, signal)
         case 'commands/list': return business(this.commandList(requestArg(args)))
         case 'commands/execute': return business(await this.executeCommand(requestArg(args)))
-        default:
+        default: {
+          const primitiveResult = await dispatchAcpPrimitive(this.primitivesContext(), endpoint, requestArg(args), signal)
+          if (primitiveResult !== undefined) return business(primitiveResult)
           return this.hostCarrier === undefined
             ? fail('method-not-found', `${this.backendLabel()} virtual Harness does not implement ${endpoint}.`)
             : await this.hostCarrier.dispatch(endpoint, payload, signal)
+        }
       }
     } catch (error) {
       return failFrom(error)
@@ -781,8 +841,10 @@ export class AcpVirtualHarness implements RemoteTypertGatewayTarget {
   }
 
   private resolveQueueSession(request: JsonRecord): AcpSessionState | undefined {
-    const rawId = string(request.sessionId) ?? string(request.threadId) ?? extractSessionId(request)
-    if (!rawId) return undefined
+    let rawId = string(request.sessionId) ?? string(request.threadId)
+    if (!rawId) {
+      try { rawId = extractSessionId(request) } catch { return undefined }
+    }
     return this.ensureSessionRegistered(rawId) ?? this.sessions.get(rawId) ?? this.sessions.get(`${sessionPrefix(this.backend)}${rawId}`)
   }
 
@@ -930,7 +992,6 @@ export class AcpVirtualHarness implements RemoteTypertGatewayTarget {
       await this.client.prompt(session.acpSessionId, text ?? '', signal, images, this.backend)
     } catch (error) {
       if (!this.closed && session.running && this.submittingPrompts.get(session) === prompt) {
-        delete session.queuedPrompts
         session.running = false
         session.updatedAt = Date.now()
         this.live.closeFollowAfterRemoteStreamClosed(follow, { kind: 'error', error: {
@@ -949,10 +1010,8 @@ export class AcpVirtualHarness implements RemoteTypertGatewayTarget {
     const sessionId = extractSessionId(request)
     const session = this.ensureSessionRegistered(sessionId) ?? this.sessions.get(sessionId)
     if (session === undefined) return failure('session-not-found', 'The Session was not found.')
-    delete session.queuedPrompts
     this.submittingPrompts.delete(session)
     await this.client.cancel(session.acpSessionId, signal)
-    delete session.queuedPrompts
     session.running = false
     for (const follow of this.follows) {
       if (follow.sessionId === sessionId) {
@@ -1514,6 +1573,37 @@ export class AcpVirtualHarness implements RemoteTypertGatewayTarget {
   private nextProjectionSeq(): number {
     this.lastProjectionSeq += 1
     return this.lastProjectionSeq
+  }
+
+  private primitivesContext(): AcpPrimitivesContext {
+    const owner = this
+    return {
+      backend: this.backend,
+      sessions: this.sessions,
+      archivedSessionIds: this.archivedSessionIds,
+      configStore: this.configStore,
+      terminatedBackgroundTerminals: this.terminatedBackgroundTerminals,
+      resolveQueueSession: req => owner.resolveQueueSession(req),
+      ensureSessionRegistered: id => owner.ensureSessionRegistered(id),
+      registerSession: (...args) => owner.registerSession(...args),
+      attachSessionToWorkspace: (cwd, id) => owner.attachSessionToWorkspace(cwd, id),
+      hydrateSession: session => owner.hydrateSession(session),
+      syncSessionCache: session => owner.syncSessionCache(session),
+      publishWorkspaceBaseline: () => owner.publishWorkspaceBaseline(),
+      publishProjection: (id, key, val, seq) => owner.events.publishProjection(id, key, val, seq),
+      emitRemoteEvent: (ev, args) => owner.events.emitRemoteEvent(ev, args),
+      nextProjectionSeq: () => owner.nextProjectionSeq(),
+      hostSessionModels: id => owner.hostSessionModels(id),
+      selectModel: req => owner.selectModel(req),
+      permissionSelection: id => owner.permissionSelection(id),
+      setPermissionSelection: (id, preset) => owner.setPermissionSelection(id, preset),
+      createSession: (req, sig) => owner.createSession(req, sig),
+      prompt: (req, sig) => owner.prompt(req, sig),
+      cancel: (req, sig) => owner.cancel(req, sig),
+      renameSession: req => owner.renameSession(req),
+      applyArchived: id => owner.applyArchived(id),
+      cacheImageAttachments: (id, content) => owner.cacheImageAttachments(id, content),
+    }
   }
 }
 

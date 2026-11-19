@@ -275,7 +275,10 @@ export class AcpRemoteGateway {
     }
     let modelChange: Promise<unknown> | undefined
     try {
-      const modelBlocked = call.method === 'dsh/selectModel' && sessionId !== undefined && this.promptsInProgress.has(sessionId)
+      const modelBlocked = call.method === 'dsh/selectModel' && sessionId !== undefined
+        && backend !== 'antigravity'
+        && !(backend === 'claude' && this.backendInstances.get('claude')?.client instanceof ClaudeCliAcpClient)
+        && this.promptsInProgress.has(sessionId)
       const dispatch = () => this.callInternal(connectionId, call, assertCurrent, modelBlocked)
       if (call.method === 'dsh/selectModel' && sessionId !== undefined && !modelBlocked) {
         const previous = this.modelChangesInProgress.get(sessionId)
@@ -636,7 +639,10 @@ export class AcpRemoteGateway {
       const backend = call.params.backend
       const cwd = await this.catalogSessionCwd(backend, sessionId!)
       assertCurrent()
-      await this.requireAcp(backend).call('session/load', { sessionId, cwd, mcpServers: [] })
+      const client = this.requireAcp(backend)
+      if (!(backend === 'claude' && client instanceof ClaudeCliAcpClient && this.promptsInProgress.has(sessionId!))) {
+        await client.call('session/load', { sessionId, cwd, mcpServers: [] })
+      }
       assertCurrent()
     }
 

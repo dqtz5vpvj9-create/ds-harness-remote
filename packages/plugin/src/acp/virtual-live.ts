@@ -145,7 +145,6 @@ export class AcpLiveProjection {
         frame => this.acceptAcpFrame(follow, frame),
         closed => {
           if (!this.context.follows.has(follow)) return
-          delete session.queuedPrompts
           session.running = false
           this.context.emitRemoteEvent('api-session/status', [session.sessionId, false])
           this.closeFollowAfterRemoteStreamClosed(follow, piStreamOutcome(closed.reason, acpBackendLabel(this.context.backend)))
@@ -324,10 +323,9 @@ export class AcpLiveProjection {
       this.closeFollowAfterRemoteStreamClosed(follow, piPromptOutcome(kind, update, acpBackendLabel(this.context.backend)))
       if (session !== undefined) {
         const completed = kind === 'prompt_completed'
-        const continued = completed && (update.stopReason !== 'cancelled' || Boolean(session.queuedPrompts?.length))
-          && this.context.drainQueuedPrompt(session, follow)
+        const cancelledByUser = update.stopReason === 'cancelled' && !Boolean(session.queuedPrompts?.length)
+        const continued = !cancelledByUser && this.context.drainQueuedPrompt(session, follow)
         if (!continued) {
-          delete session.queuedPrompts
           session.running = false
           session.updatedAt = Date.now()
           this.context.syncSessionCache?.(session)

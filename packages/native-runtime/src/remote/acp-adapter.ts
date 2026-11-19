@@ -124,6 +124,93 @@ async function watchLocalTranscript(engine: DirectAcpConfig['engine'], nativeId:
     } catch { return; } // Missing local logs and unsupported filesystems use polling.
 }
 
+const ACP_NATIVE_METHODS: Readonly<Record<string, 'read' | 'write'>> = {
+    // 1. Thread Lifecycle & Session Management (12)
+    'thread/list': 'read',
+    'thread/loaded/list': 'read',
+    'thread/read': 'read',
+    'thread/start': 'write',
+    'thread/resume': 'write',
+    'thread/fork': 'write',
+    'thread/name/set': 'write',
+    'thread/archive': 'write',
+    'thread/unarchive': 'write',
+    'thread/delete': 'write',
+    'thread/unsubscribe': 'write',
+    'thread/metadata/update': 'write',
+    // 2. Turn Execution & History Surgery (10)
+    'turn/start': 'write',
+    'turn/steer': 'write',
+    'turn/interrupt': 'write',
+    'turn/settings/update': 'write',
+    'review/start': 'write',
+    'thread/compact/start': 'write',
+    'rollout/compress': 'write',
+    'thread/revert': 'write',
+    'thread/inject_items': 'write',
+    'thread/shellCommand': 'write',
+    // 3. Input Queue (8)
+    'thread/queue/add': 'write',
+    'thread/queue/list': 'read',
+    'hhpi/queue/list': 'read',
+    'thread/queue/update': 'write',
+    'thread/queue/delete': 'write',
+    'thread/queue/reorder': 'write',
+    'thread/queue/start': 'write',
+    'hhpi/queue/steer': 'write',
+    // 4. Autonomous Goals (3)
+    'thread/goal/get': 'read',
+    'thread/goal/set': 'write',
+    'thread/goal/clear': 'write',
+    // 5. Models, Permissions & Runtime Configuration (9)
+    'session/models': 'read',
+    'session/selectModel': 'write',
+    'model/list': 'read',
+    'modelProvider/capabilities/read': 'read',
+    'permissionProfile/list': 'read',
+    'collaborationMode/list': 'read',
+    'thread/settings/update': 'write',
+    'config/read': 'read',
+    'config/value/write': 'write',
+    // 6. Fine-Grained History, Turns, Items & Search (6)
+    'thread/turns/list': 'read',
+    'thread/items/list': 'read',
+    'thread/items/read': 'read',
+    'thread/timeline/list': 'read',
+    'thread/search': 'read',
+    'thread/searchOccurrences': 'read',
+    // 7. Skills, Plugins, Hooks & Memory (6)
+    'skills/list': 'read',
+    'plugin/installed': 'read',
+    'hooks/list': 'read',
+    'thread/memory/read': 'read',
+    'thread/memoryMode/set': 'write',
+    'memory/status': 'read',
+    // 8. Background Terminals & MCP Status (4)
+    'mcpServerStatus/list': 'read',
+    'thread/backgroundTerminals/list': 'read',
+    'thread/backgroundTerminals/terminate': 'write',
+    'thread/backgroundTerminals/clean': 'write',
+};
+
+const ACP_GLOBAL_METHODS = new Set([
+    'thread/list',
+    'thread/loaded/list',
+    'thread/start',
+    'thread/search',
+    'model/list',
+    'modelProvider/capabilities/read',
+    'permissionProfile/list',
+    'collaborationMode/list',
+    'config/read',
+    'config/value/write',
+    'skills/list',
+    'plugin/installed',
+    'hooks/list',
+    'memory/status',
+    'mcpServerStatus/list',
+]);
+
 export class DirectAcpAdapter implements SourceAdapter {
     readonly id: string;
     readonly machineId: string;
@@ -151,16 +238,7 @@ export class DirectAcpAdapter implements SourceAdapter {
         this.controls = new ReceiptLedger(join(directory, 'controls'), undefined, true);
         this.nativeAccess = {
             capabilities: async () => ({ protocolVersion: 'remote-acp-v1', runtime: this.engine === 'claude' ? 'Claude' : 'Antigravity',
-                methods: {
-                    'session/models': 'read',
-                    'session/selectModel': 'write',
-                    'thread/queue/list': 'read',
-                    'hhpi/queue/list': 'read',
-                    'thread/queue/update': 'write',
-                    'thread/queue/delete': 'write',
-                    'thread/queue/start': 'write',
-                    'hhpi/queue/steer': 'write',
-                }, unavailable: {} }),
+                methods: { ...ACP_NATIVE_METHODS }, unavailable: {} }),
             call: (request, lookup, signal) => this.control(request, lookup ?? false, signal),
             reply: async () => { throw new SourceError('UNSUPPORTED', 'This backend does not expose approval replies.'); },
             readEvents: () => { throw new SourceError('UNSUPPORTED', 'Use the source history subscription for this backend.'); },
@@ -515,25 +593,59 @@ export class DirectAcpAdapter implements SourceAdapter {
     }
     private async control(request: CodexCall, lookup: boolean, signal?: AbortSignal): Promise<CodexCallResult> {
         if (request.sourceId !== this.id) throw new SourceError('INVALID_REQUEST', 'The control belongs to another source.');
-        const readMethods = ['session/models', 'thread/queue/list', 'hhpi/queue/list'];
-        const writeMethods = ['session/selectModel', 'thread/queue/update', 'thread/queue/delete', 'thread/queue/start', 'hhpi/queue/steer'];
-        if (!readMethods.includes(request.method) && !writeMethods.includes(request.method))
-            throw new SourceError('UNSUPPORTED', 'This native method is not supported by the selected backend.');
-        const params = request.params ?? {}, nativeId = typeof params.sessionId === 'string' ? params.sessionId : params.threadId;
-        if (typeof nativeId !== 'string') throw new SourceError('INVALID_REQUEST', 'An explicit native session identity is required.');
-        const id = sourceSessionId({ machineId: this.machineId, sourceId: this.id, engine: this.engine, nativeId });
+        const mode = Object.hasOwn(ACP_NATIVE_METHODS, request.method) ? ACP_NATIVE_METHODS[request.method] : undefined;
+        if (!mode) throw new SourceError('UNSUPPORTED', 'This native method is not supported by the selected backend.');
+        const params = request.params ?? {}, rawNativeId = typeof params.sessionId === 'string' ? params.sessionId : params.threadId;
+        const isGlobal = ACP_GLOBAL_METHODS.has(request.method);
+        if (typeof rawNativeId !== 'string' && !isGlobal) throw new SourceError('INVALID_REQUEST', 'An explicit native session identity is required.');
+        const nativeId = typeof rawNativeId === 'string' ? rawNativeId : '';
+        const id = nativeId ? sourceSessionId({ machineId: this.machineId, sourceId: this.id, engine: this.engine, nativeId }) : '';
         const execute = async (): Promise<CodexCallResult> => {
-            if (!this.catalogById.has(nativeId)) await this.resolve(id, signal).catch(portError);
-            const result = await callPort(() => this.port().call(nativeId, request.method, { ...params, sessionId: nativeId }, this.lifetime.signal));
-            if (request.method === 'session/selectModel') this.catalogById.delete(nativeId);
-            if (request.method === 'thread/queue/start' || request.method === 'hhpi/queue/steer') void this.refresh(id).catch(() => undefined);
+            if (nativeId && !this.catalogById.has(nativeId)) await this.resolve(id, signal).catch(portError);
+            const result = await callPort(() => this.port().call(nativeId, request.method, {
+                ...params,
+                ...(nativeId ? { sessionId: nativeId } : {}),
+            }, this.lifetime.signal));
+            if (nativeId && [
+                'session/selectModel',
+                'thread/settings/update',
+                'turn/settings/update',
+                'thread/name/set',
+                'thread/archive',
+                'thread/unarchive',
+                'thread/delete',
+                'thread/metadata/update',
+                'thread/compact/start',
+                'rollout/compress',
+                'thread/revert',
+                'thread/inject_items',
+            ].includes(request.method)) {
+                this.catalogById.delete(nativeId);
+            }
+            if (nativeId && [
+                'session/selectModel',
+                'thread/settings/update',
+                'turn/settings/update',
+                'thread/name/set',
+                'thread/queue/start',
+                'hhpi/queue/steer',
+                'turn/start',
+                'turn/steer',
+                'turn/interrupt',
+                'review/start',
+                'thread/shellCommand',
+                'thread/revert',
+                'thread/inject_items',
+            ].includes(request.method)) {
+                void this.refresh(id).catch(() => undefined);
+            }
             return {
                 status: 'accepted',
                 message: 'The native source confirmed this operation.',
                 result,
             };
         };
-        if (readMethods.includes(request.method)) return execute();
+        if (mode === 'read') return execute();
         if (!request.operationId) throw new SourceError('INVALID_REQUEST', 'Native control write requires a stable operation identity.');
         const identity = [this.id, request.operationId], payload = [request.method, params];
         if (lookup) return await this.controls.stored(identity, payload, validOutcome) ?? { status: 'rejected', message: 'This operation has not been dispatched.' };

@@ -98,15 +98,15 @@ export class ClaudeCliAcpClient implements CursorAcpLike {
       await this.stop(session)
       return { cancelled: true }
     }
-    if (session.active) throw new CursorAcpError('PROMPT_IN_PROGRESS', 'A Claude prompt is active.')
     if (method === 'dsh/selectModel' || method === 'session/selectModel') {
       if (typeof p.model !== 'string' || !models.includes(p.model) || (p.reasoningEffort !== undefined && !efforts.includes(String(p.reasoningEffort)))) {
         throw new CursorAcpError('INVALID_MESSAGE', 'Unsupported Claude model or effort.')
       }
       session.selection = { provider: 'claude', model: p.model, ...(p.reasoningEffort ? { reasoningEffort: String(p.reasoningEffort) } : {}) }
-      await this.stop(session)
+      if (!session.active) await this.stop(session)
       return { selected: session.selection }
     }
+    if (session.active) throw new CursorAcpError('PROMPT_IN_PROGRESS', 'A Claude prompt is active.')
     if (method !== 'session/prompt') throw new CursorAcpError('METHOD_NOT_SUPPORTED', 'Unsupported Claude CLI method.')
     if (!Array.isArray(p.prompt) || !p.prompt.length || !p.prompt.every(v => v?.type === 'text' && typeof v.text === 'string')) throw new CursorAcpError('INVALID_MESSAGE', 'Claude requires a text prompt.')
     const active = new AbortController()

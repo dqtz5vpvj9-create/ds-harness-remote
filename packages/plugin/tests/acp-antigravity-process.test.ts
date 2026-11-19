@@ -367,7 +367,7 @@ describe('AntigravityAcpClient', () => {
       }
       await vi.waitFor(() => expect(worker.stdin.readableLength).toBeGreaterThan(0))
       expect(JSON.parse(String(worker.stdin.read())).message.content).toBe('one')
-      await expect(host.call('dsh/selectModel', { sessionId: 'saved', model: 'model' })).rejects.toMatchObject({ code: 'PROMPT_IN_PROGRESS' })
+      await expect(host.call('dsh/selectModel', { sessionId: 'saved', model: 'model' })).resolves.toMatchObject({ selected: { model: 'model' } })
       const result = '{"event":"result","result":{"status":"SUCCESS"}}\n'
       worker.stdout.write(result)
       await first

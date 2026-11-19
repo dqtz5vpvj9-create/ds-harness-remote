@@ -142,7 +142,12 @@ test('ACP source preserves history, source identity and write receipts across re
         unavailable = false;
         assert.deepEqual((await adapter.read({ sessionId })).entries, page.entries);
         await assert.rejects(adapter.resolve(sessionId.replace(':windows:', ':other:')), /another native source/);
-        await assert.rejects(adapter.nativeAccess.call({ sourceId: 'agy', method: 'turn/start', params: {} }), /not supported/);
+        const caps = await adapter.nativeAccess.capabilities();
+        assert.equal(Object.keys(caps.methods).length, 58);
+        assert.equal(caps.methods['thread/goal/set'], 'write');
+        assert.equal(caps.methods['thread/queue/reorder'], 'write');
+        assert.equal(caps.methods['skills/list'], 'read');
+        await assert.rejects(adapter.nativeAccess.call({ sourceId: 'agy', method: 'unsupported/method', params: {} }), /not supported/);
     } finally { await adapter.dispose(); await rm(directory, { recursive: true, force: true }); }
 });
 

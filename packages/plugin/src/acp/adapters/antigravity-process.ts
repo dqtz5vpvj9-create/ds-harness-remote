@@ -118,6 +118,7 @@ export class AntigravityAcpClient implements CursorAcpLike {
   private readonly queuedPrompts: AgyPrompt[] = []
   private unsolicitedTurnActive = false
   private currentPromptPending?: AgyPrompt
+  private currentPromptHasResponse = false
 
   constructor(
     private readonly binary: string = 'agy',
@@ -307,44 +308,47 @@ export class AntigravityAcpClient implements CursorAcpLike {
     }
     if (method === 'dsh/selectModel') {
       const p = params as { sessionId: string; model: string; reasoningEffort?: string; cwd?: string }
-      return this.withSessionLock(p.sessionId, async () => {
-        const current = this.sessions.get(p.sessionId) ?? (p.sessionId === this.activeConversationId ? this : undefined)
-        if (!current && !p.cwd && !this.sessionCwds.has(p.sessionId)) throw new AntigravityAcpError('SESSION_MISMATCH', 'Load the conversation before selecting its model.')
-        if (current?.currentPromptPending || current?.unsolicitedTurnActive) throw new AntigravityAcpError('PROMPT_IN_PROGRESS', 'Stop the reply before changing its model.')
-        const chosen = agySelectionArgs(await this.readModels(), p.model, p.reasoningEffort)
-        const previous = this.selections.get(p.sessionId)
-        if (current?.isReady() && previous?.model === chosen.selection.model
-          && previous.reasoningEffort === chosen.selection.reasoningEffort) return { selected: previous }
-        // Resume the same conversation with real CLI flags. Keep the old process usable on startup failure.
-        const cwd = current?.cwd ?? p.cwd ?? this.sessionCwds.get(p.sessionId)!
-        let replacement: AntigravityAcpClient
-        try {
-          replacement = await this.prepareSession(p.sessionId, cwd, chosen.args)
-        } catch (error) {
-          if (!(error instanceof AntigravityAcpError && error.code === 'SESSION_MISMATCH')
-            || !await isUninitializedAntigravityTranscript(p.sessionId, this.brainDir)) throw error
-          // AGY may mint a different id until the original worker writes its first turn.
-          // Keep that worker and resume with the selected flags once its transcript exists.
-          this.sessionCwds.set(p.sessionId, cwd)
-          this.selections.set(p.sessionId, chosen.selection)
-          this.deferredSelections.add(p.sessionId)
-          return { selected: chosen.selection }
-        }
-        this.deferredSelections.delete(p.sessionId)
-        if (current?.currentPromptPending || current?.unsolicitedTurnActive) { await replacement.close(); throw new AntigravityAcpError('PROMPT_IN_PROGRESS', 'A reply started during model selection.') }
-        this.sessions.set(p.sessionId, replacement)
-        this.sessionCwds.set(p.sessionId, replacement.cwd)
-        this.selections.set(p.sessionId, chosen.selection)
-        replacement.selections.set(p.sessionId, chosen.selection)
-        if (current && current !== this) await current.close()
-        else if (current === this) {
-          // The coordinator stays ready and routes this id to the replacement worker.
-          this.activeConversationId = undefined
-          await this.stopProcess()
-        }
+      const current = this.sessions.get(p.sessionId) ?? (p.sessionId === this.activeConversationId ? this : undefined)
+      const cwd = current?.cwd ?? p.cwd ?? this.sessionCwds.get(p.sessionId) ?? this.cwd
+      const chosen = agySelectionArgs(await this.readModels(), p.model, p.reasoningEffort)
+      const previous = this.selections.get(p.sessionId)
+      this.sessionCwds.set(p.sessionId, cwd)
+      this.selections.set(p.sessionId, chosen.selection)
+      if (current) current.selections.set(p.sessionId, chosen.selection)
+      const unchanged = previous?.model === chosen.selection.model
+        && previous.reasoningEffort === chosen.selection.reasoningEffort
+      if (current?.currentPromptPending || current?.unsolicitedTurnActive || this.sessionLocks.has(p.sessionId)) {
+        if (!unchanged) this.deferredSelections.add(p.sessionId)
         this.emitNotification('session/update', { sessionId: p.sessionId, update: { sessionUpdate: 'model_selection', selected: chosen.selection } })
         return { selected: chosen.selection }
-      })
+      }
+      if (!unchanged || !current) {
+        await this.withSessionLock(p.sessionId, async () => {
+          const active = this.sessions.get(p.sessionId) ?? (p.sessionId === this.activeConversationId ? this : undefined)
+          if (active?.currentPromptPending || active?.unsolicitedTurnActive) {
+            this.deferredSelections.add(p.sessionId)
+            return
+          }
+          if (active && await isUninitializedAntigravityTranscript(p.sessionId, this.brainDir)) {
+            this.deferredSelections.add(p.sessionId)
+            return
+          }
+          this.sessions.delete(p.sessionId)
+          if (active === this) {
+            this.activeConversationId = undefined
+            await this.stopProcess()
+          } else {
+            await active?.close()
+          }
+          const worker = await this.prepareSession(p.sessionId, cwd, chosen.args)
+          worker.selections.set(p.sessionId, chosen.selection)
+          worker.resetIdleTimer()
+          this.deferredSelections.delete(p.sessionId)
+          this.sessions.set(p.sessionId, worker)
+        })
+      }
+      this.emitNotification('session/update', { sessionId: p.sessionId, update: { sessionUpdate: 'model_selection', selected: chosen.selection } })
+      return { selected: chosen.selection }
     }
 
     const sessionId = typeof (params as Record<string, unknown>)?.sessionId === 'string'
@@ -669,6 +673,7 @@ export class AntigravityAcpClient implements CursorAcpLike {
 
   private async dispatchPrompt(prompt: AgyPrompt): Promise<void> {
     this.currentPromptPending = prompt
+    this.currentPromptHasResponse = false
     clearTimeout(this.idleTimer)
     try {
       const { sessionId, images, timeoutMs } = prompt
@@ -766,6 +771,7 @@ export class AntigravityAcpClient implements CursorAcpLike {
       const stepType = step.step_type
 
       if (stepType === 'agent_response' && typeof step.text_delta === 'string') {
+        if (step.text_delta.trim().length > 0) this.currentPromptHasResponse = true
         this.emitNotification('session/update', {
           sessionId,
           update: {
@@ -842,8 +848,11 @@ export class AntigravityAcpClient implements CursorAcpLike {
           }
           if (this.currentPromptPending !== current) return
           this.syncedTranscriptMtimeMs = mtime
-          const retire = result.status === 'ERROR' && !this.queuedPrompts.length && /UNAUTHENTICATED|\b401\b/i.test(String(result.error ?? ''))
-          if (result.status === 'ERROR') {
+          const hasResponse = (typeof result.response === 'string' && result.response.trim().length > 0) || this.currentPromptHasResponse
+          const authError = /UNAUTHENTICATED|\b401\b/i.test(String(result.error ?? ''))
+          const fatalError = result.status === 'ERROR' && (authError || !hasResponse)
+          const retire = fatalError && !this.queuedPrompts.length && authError
+          if (fatalError) {
             current.reject(new AntigravityAcpError('ANTIGRAVITY_TURN_FAILED', String(result.error ?? 'Execution error')))
           } else {
             current.resolve({ stopReason: 'end_turn', response: result.response })
