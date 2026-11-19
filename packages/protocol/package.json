@@ -11,6 +11,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./hhpi-v1": {
+      "types": "./dist/hhpi-v1.d.ts",
+      "import": "./dist/hhpi-v1.js"
     }
   },
   "scripts": {
