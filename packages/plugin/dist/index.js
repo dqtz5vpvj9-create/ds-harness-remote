@@ -97925,11 +97925,11 @@ var AntigravityAcpClient = class _AntigravityAcpClient {
       this.currentPromptPending?.timer?.refresh();
     });
     watcher.on("thinking", ({ stepIndex, thinking }) => {
+      if (!this.currentPromptPending && !this.unsolicitedTurnActive) return;
       if (this.dispatchedThinkingSteps.has(stepIndex)) return;
-      this.dispatchedThinkingSteps.add(stepIndex);
       const trimmed = thinking?.trim();
       if (!trimmed) return;
-      if (!this.currentPromptPending) this.unsolicitedTurnActive = true;
+      this.dispatchedThinkingSteps.add(stepIndex);
       const sessionId = this.currentPromptPending?.sessionId ?? this.activeConversationId ?? "default";
       this.emitNotification("session/update", {
         sessionId,

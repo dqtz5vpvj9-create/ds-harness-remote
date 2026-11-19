@@ -398,6 +398,50 @@ describe('AntigravityAcpClient', () => {
     await client.close()
   })
 
+  it('ignores an idle external thought and completes a stdout-initiated wakeup turn', async () => {
+    const fs = await import('node:fs/promises')
+    const { join } = await import('node:path')
+    const { tmpdir } = await import('node:os')
+    const root = await fs.mkdtemp(join(tmpdir(), 'agy-idle-watcher-'))
+    const sessionId = 'dual-surface'
+    const logs = join(root, sessionId, '.system_generated/logs')
+    const fake = fakeProcess()
+    const stdout = (frame: object) => fake.stdout.write(JSON.stringify(frame) + '\n')
+    const client = new AntigravityAcpClient('agy', logger(), () => {
+      queueMicrotask(() => stdout({ event: 'init', conversation_id: sessionId, init: { cwd: root } }))
+      return fake.child
+    }, { cwd: root, brainDir: root, sessionWorker: true })
+    const inbound = vi.fn()
+    client.onInbound(inbound)
+    const updates = () => inbound.mock.calls.map(([frame]) => frame.params.update)
+    const appendThought = async (thinking: string) => {
+      await fs.appendFile(join(logs, 'transcript.jsonl'), JSON.stringify({ step_index: 7, type: 'PLANNER_RESPONSE', thinking }) + '\n')
+      await client['watcher']!.flush()
+    }
+    try {
+      await fs.mkdir(logs, { recursive: true })
+      await client.start()
+      inbound.mockClear()
+      await appendThought('external CLI thought')
+      expect(updates()).toEqual([])
+      expect(client['unsolicitedTurnActive']).toBe(false)
+
+      stdout({ event: 'step_update', step_update: { conversation_id: sessionId, step_index: 6, step_type: 'agent_response', text_delta: 'awake' } })
+      expect(client['unsolicitedTurnActive']).toBe(true)
+      await appendThought('worker thought at the same index')
+      stdout({ event: 'result', result: { conversation_id: sessionId, status: 'SUCCESS' } })
+      await vi.waitFor(() => expect(updates()).toEqual([
+        { sessionUpdate: 'agent_message_chunk', text: 'awake' },
+        { sessionUpdate: 'agent_thought_chunk', text: 'worker thought at the same index\n\n' },
+        { sessionUpdate: 'prompt_completed', stopReason: 'end_turn' },
+      ]))
+      expect(client['unsolicitedTurnActive']).toBe(false)
+    } finally {
+      await client.close()
+      await fs.rm(root, { recursive: true, force: true })
+    }
+  })
+
   it('captures thinking from transcript.jsonl via watcher even if stream-json omits thought', async () => {
     const os = await import('node:os')
     const path = await import('node:path')
