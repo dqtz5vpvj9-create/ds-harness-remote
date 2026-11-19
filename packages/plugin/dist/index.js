@@ -70859,6 +70859,9 @@ function waitForTitle(delay2, signal) {
 }
 
 // packages/plugin/src/acp/virtual-harness.ts
+function epochMilliseconds(value) {
+  return Number.isFinite(value) ? Math.trunc(value) : 0;
+}
 function normalizedPrompt(text) {
   return text.replace(/\r\n?/g, "\n").trim();
 }
@@ -71106,7 +71109,7 @@ var AcpVirtualHarness = class _AcpVirtualHarness {
       pendingRequests,
       ...session2.parentNativeId && { parentNativeId: session2.parentNativeId },
       ...session2.agentRole && { agentRole: session2.agentRole },
-      updatedAt: session2.updatedAt,
+      updatedAt: epochMilliseconds(session2.updatedAt),
       running: session2.running,
       selection: selected?.model === "host-settings" ? void 0 : selected,
       ...selected?.model === "host-settings" ? this.modelDefaults.get(session2.sessionId) : void 0
@@ -71825,8 +71828,8 @@ var AcpVirtualHarness = class _AcpVirtualHarness {
       agentRole: lineage2?.agentRole,
       blank,
       running: false,
-      createdAt,
-      updatedAt,
+      createdAt: epochMilliseconds(createdAt),
+      updatedAt: epochMilliseconds(updatedAt),
       events: []
     };
     this.sessions.set(session2.sessionId, session2);
@@ -71863,8 +71866,9 @@ var AcpVirtualHarness = class _AcpVirtualHarness {
           existing.parentNativeId = item.parentNativeId;
           existing.agentRole = item.agentRole;
           if (Number.isFinite(item.updatedAt)) {
-            if (item.updatedAt > existing.updatedAt && !existing.running) existing.staleHistory = true;
-            existing.updatedAt = Math.max(existing.updatedAt, item.updatedAt);
+            const updatedAt = Math.trunc(item.updatedAt);
+            if (updatedAt > existing.updatedAt && !existing.running) existing.staleHistory = true;
+            existing.updatedAt = Math.max(existing.updatedAt, updatedAt);
           }
           if (!previousTitles.has(sessionId) || existing.title === previousTitles.get(sessionId)) {
             const title = this.titles.nativeTitle(item.title);

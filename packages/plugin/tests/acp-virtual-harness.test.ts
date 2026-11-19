@@ -30,6 +30,21 @@ function fakeAcp() {
 }
 
 describe('AcpVirtualHarness', () => {
+  it('returns integer session timestamps on discovery and rediscovery', async () => {
+    const item = { conversationId: 'saved', title: 'Saved', createdAt: 1795069216700.8, updatedAt: 1795069216735.137 }
+    const client = { ...fakeAcp(), listWorkspaces: async () => [{ path: '/repo' }], listSessions: async () => [item],
+      loadSessionHistory: async () => [] }
+    const target = new AcpVirtualHarness(client, { deviceId: 'host', name: 'Host' }, 'antigravity')
+    try {
+      expect(await target.sourceCatalog()).toMatchObject([{ nativeId: 'saved', updatedAt: 1795069216735 }])
+      const history = await target.dispatch('session/history', { args: { sessionId: 'acp:saved' } }, new AbortController().signal)
+      expect(history).toMatchObject({ ok: true, value: { header: { createdAt: 1795069216700 } } })
+      item.updatedAt = 1795069216736.9
+      await target.sourceCatalog()
+      expect((await target.sourceSnapshot('saved')).updatedAt).toBe(1795069216736)
+    } finally { await target.close() }
+  })
+
   it('recovers delayed ACP titles without stale catalog reads replacing newer metadata', async () => {
     await runScenarios(['delayed catalog', 'live rename', 'workspace refresh', 'manual rename', 'closed projection', 'retry exhausted', 'read timeout'].map(name => ({ name, run: async () => {
       vi.useFakeTimers()

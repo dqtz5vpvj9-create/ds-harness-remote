@@ -45,6 +45,10 @@ import { AcpEventCarrier } from './virtual-event-carrier.js'
 import { AcpLiveProjection } from './virtual-live.js'
 import { AcpSessionTitles } from './virtual-titles.js'
 
+function epochMilliseconds(value: number): number {
+  return Number.isFinite(value) ? Math.trunc(value) : 0
+}
+
 function normalizedPrompt(text: string): string {
   return text.replace(/\r\n?/g, '\n').trim()
 }
@@ -289,7 +293,7 @@ export class AcpVirtualHarness implements RemoteTypertGatewayTarget {
     return { nativeId: session.acpSessionId, cwd: session.cwd, title, pendingRequests,
       ...(session.parentNativeId && { parentNativeId: session.parentNativeId }),
       ...(session.agentRole && { agentRole: session.agentRole }),
-      updatedAt: session.updatedAt, running: session.running, selection: selected?.model === 'host-settings' ? undefined : selected,
+      updatedAt: epochMilliseconds(session.updatedAt), running: session.running, selection: selected?.model === 'host-settings' ? undefined : selected,
       ...(selected?.model === 'host-settings' ? this.modelDefaults.get(session.sessionId) : undefined) }
   }
 
@@ -1044,8 +1048,8 @@ export class AcpVirtualHarness implements RemoteTypertGatewayTarget {
       agentRole: lineage?.agentRole,
       blank,
       running: false,
-      createdAt,
-      updatedAt,
+      createdAt: epochMilliseconds(createdAt),
+      updatedAt: epochMilliseconds(updatedAt),
       events: [],
     }
     this.sessions.set(session.sessionId, session)
@@ -1081,8 +1085,9 @@ export class AcpVirtualHarness implements RemoteTypertGatewayTarget {
           existing.agentRole = item.agentRole
           // Refresh activity from the Host without moving a live turn backwards.
           if (Number.isFinite(item.updatedAt)) {
-            if (item.updatedAt > existing.updatedAt && !existing.running) existing.staleHistory = true
-            existing.updatedAt = Math.max(existing.updatedAt, item.updatedAt)
+            const updatedAt = Math.trunc(item.updatedAt)
+            if (updatedAt > existing.updatedAt && !existing.running) existing.staleHistory = true
+            existing.updatedAt = Math.max(existing.updatedAt, updatedAt)
           }
           if (!previousTitles.has(sessionId) || existing.title === previousTitles.get(sessionId)) {
             const title = this.titles.nativeTitle(item.title)
