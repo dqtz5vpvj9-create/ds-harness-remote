@@ -106,6 +106,7 @@ export class AntigravityAcpClient implements CursorAcpLike {
     resolve: (result: unknown) => void
     reject: (error: Error) => void
     timer: ReturnType<typeof setTimeout>
+    refreshTimeout: () => void
   }
 
   constructor(
@@ -572,17 +573,32 @@ export class AntigravityAcpClient implements CursorAcpLike {
     const selected = this.selections.get(sessionId)
     if (selected) this.emitNotification('session/update', { sessionId, update: { sessionUpdate: 'model_selection', selected } })
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        if (this.currentPromptPending) {
-          this.currentPromptPending = undefined
-          this.resetIdleTimer()
-          reject(new AntigravityAcpError('ANTIGRAVITY_REQUEST_TIMEOUT', 'Antigravity turn timed out.'))
-        }
-      }, timeoutMs)
-      timer.unref?.()
+      const startTimer = () => {
+        const timer = setTimeout(() => {
+          if (this.currentPromptPending) {
+            this.currentPromptPending = undefined
+            this.resetIdleTimer()
+            reject(new AntigravityAcpError('ANTIGRAVITY_REQUEST_TIMEOUT', 'Antigravity turn timed out.'))
+          }
+        }, timeoutMs)
+        timer.unref?.()
+        return timer
+      }
+      const timer = startTimer()
 
       clearTimeout(this.idleTimer)
-      this.currentPromptPending = { sessionId, resolve, reject, timer }
+      const pending = {
+        sessionId,
+        resolve,
+        reject,
+        timer,
+        refreshTimeout: () => {
+          if (this.currentPromptPending !== pending) return
+          clearTimeout(pending.timer)
+          pending.timer = startTimer()
+        },
+      }
+      this.currentPromptPending = pending
 
       const payload = {
         event: 'user',
@@ -603,6 +619,7 @@ export class AntigravityAcpClient implements CursorAcpLike {
     this.dispatchedThinkingSteps.clear()
 
     watcher.on('thinking', ({ stepIndex, thinking }) => {
+      this.currentPromptPending?.refreshTimeout()
       if (this.dispatchedThinkingSteps.has(stepIndex)) return
       this.dispatchedThinkingSteps.add(stepIndex)
       const trimmed = thinking?.trim()
@@ -646,6 +663,7 @@ export class AntigravityAcpClient implements CursorAcpLike {
   private handleAgyEvent(event: Record<string, unknown>): void {
     const eventName = event.event
     const current = this.currentPromptPending
+    current?.refreshTimeout()
     const sessionId = current?.sessionId ?? this.activeConversationId ?? 'default'
 
     if (eventName === 'step_update' && typeof event.step_update === 'object' && event.step_update !== null) {

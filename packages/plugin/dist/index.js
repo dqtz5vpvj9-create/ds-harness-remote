@@ -97632,16 +97632,31 @@ var AntigravityAcpClient = class _AntigravityAcpClient {
     const selected = this.selections.get(sessionId);
     if (selected) this.emitNotification("session/update", { sessionId, update: { sessionUpdate: "model_selection", selected } });
     return new Promise((resolve11, reject) => {
-      const timer2 = setTimeout(() => {
-        if (this.currentPromptPending) {
-          this.currentPromptPending = void 0;
-          this.resetIdleTimer();
-          reject(new AntigravityAcpError("ANTIGRAVITY_REQUEST_TIMEOUT", "Antigravity turn timed out."));
-        }
-      }, timeoutMs);
-      timer2.unref?.();
+      const startTimer = () => {
+        const timer3 = setTimeout(() => {
+          if (this.currentPromptPending) {
+            this.currentPromptPending = void 0;
+            this.resetIdleTimer();
+            reject(new AntigravityAcpError("ANTIGRAVITY_REQUEST_TIMEOUT", "Antigravity turn timed out."));
+          }
+        }, timeoutMs);
+        timer3.unref?.();
+        return timer3;
+      };
+      const timer2 = startTimer();
       clearTimeout(this.idleTimer);
-      this.currentPromptPending = { sessionId, resolve: resolve11, reject, timer: timer2 };
+      const pending2 = {
+        sessionId,
+        resolve: resolve11,
+        reject,
+        timer: timer2,
+        refreshTimeout: () => {
+          if (this.currentPromptPending !== pending2) return;
+          clearTimeout(pending2.timer);
+          pending2.timer = startTimer();
+        }
+      };
+      this.currentPromptPending = pending2;
       const payload = {
         event: "user",
         message: { content: promptText }
@@ -97660,6 +97675,7 @@ var AntigravityAcpClient = class _AntigravityAcpClient {
     this.watcher = watcher;
     this.dispatchedThinkingSteps.clear();
     watcher.on("thinking", ({ stepIndex, thinking }) => {
+      this.currentPromptPending?.refreshTimeout();
       if (this.dispatchedThinkingSteps.has(stepIndex)) return;
       this.dispatchedThinkingSteps.add(stepIndex);
       const trimmed = thinking?.trim();
@@ -97700,6 +97716,7 @@ var AntigravityAcpClient = class _AntigravityAcpClient {
   handleAgyEvent(event) {
     const eventName = event.event;
     const current = this.currentPromptPending;
+    current?.refreshTimeout();
     const sessionId = current?.sessionId ?? this.activeConversationId ?? "default";
     if (eventName === "step_update" && typeof event.step_update === "object" && event.step_update !== null) {
       const step = event.step_update;
