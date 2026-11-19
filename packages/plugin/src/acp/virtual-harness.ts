@@ -45,6 +45,63 @@ import { AcpEventCarrier } from './virtual-event-carrier.js'
 import { AcpLiveProjection } from './virtual-live.js'
 import { AcpSessionTitles } from './virtual-titles.js'
 
+function normalizedPrompt(text: string): string {
+  return text.replace(/\r\n?/g, '\n').trim()
+}
+
+function humanPromptText(event: NativeEvent): string | undefined {
+  if (event.type !== 'user/message') return undefined
+  const data = record(event.data)
+  if (data.role !== 'user' || record(data.source).kind !== 'user') return undefined
+  return normalizedPrompt(extractPromptText(array(data.content)) ?? '')
+}
+
+/** Correlate each text occurrence separately. An older identical prompt may have no client id. */
+function restorePromptHistory(session: AcpSessionState, rows: AcpSessionState['events']): AcpSessionState['events'] {
+  const ids = new Map<string, Map<number, string>>()
+  const remember = (text: string, occurrence: number, rpcId: string) => {
+    const matches = ids.get(text) ?? new Map<number, string>()
+    matches.set(occurrence, rpcId)
+    ids.set(text, matches)
+  }
+  const counts = new Map<string, number>()
+  const nextOccurrence = (text: string) => {
+    const occurrence = counts.get(text) ?? 0
+    counts.set(text, occurrence + 1)
+    return occurrence
+  }
+  for (const { event } of session.events) {
+    const text = humanPromptText(event)
+    if (text === undefined) continue
+    const occurrence = nextOccurrence(text)
+    const rpcId = string(record(record(event.data).source).rpcId)
+    if (rpcId) remember(text, occurrence, rpcId)
+  }
+  for (const { rpcId, text, occurrence } of session.submittedPrompts ?? []) remember(normalizedPrompt(text), occurrence, rpcId)
+
+  const used = new Set<string>()
+  for (const { event } of rows) {
+    if (event.type !== 'user/message') continue
+    const id = string(record(record(event.data).source).rpcId)
+    if (id) used.add(id)
+  }
+  counts.clear()
+  const entries = rows.map(row => {
+    const text = humanPromptText(row.event)
+    if (text === undefined) return row
+    const rpcId = ids.get(text)?.get(nextOccurrence(text))
+    const data = record(row.event.data), source = record(data.source)
+    if (source.rpcId || !rpcId || used.has(rpcId)) return row
+    used.add(rpcId)
+    return { ...row, event: { ...row.event, data: { ...data, source: { ...source, rpcId } } } }
+  })
+  const tail = session.failedTail
+  if (tail && entries.length <= tail.baseLength) {
+    for (const row of tail.entries) entries.push({ ...row, event: { ...row.event, seq: entries.length } })
+  } else if (tail) delete session.failedTail
+  return entries
+}
+
 /**
  * Browser-safe, in-memory Harness projection for the independent Agent ACP domain. Projects
  * cwd workspaces and ACP sessions onto the native DSH Workspace / Session /
@@ -265,7 +322,7 @@ export class AcpVirtualHarness implements RemoteTypertGatewayTarget {
         : await this.client.loadSessionHistory(id, this.backend)
       if (!Array.isArray(rows)) throw new Error('The backend returned invalid session history.')
       if (!session.running && session.events === baseline && baseline.length === count) {
-        const entries = rows as AcpSessionState['events']
+        const entries = restorePromptHistory(session, rows as AcpSessionState['events'])
         for (let i = 0; i < entries.length; i++) {
           const event = entries[i]!.event
           if (event === session.events[i]?.event) continue
@@ -668,6 +725,24 @@ export class AcpVirtualHarness implements RemoteTypertGatewayTarget {
     const { sessionId } = session
     const { text, images, imageBlocks, requestId } = prompt
     const continuing = session.running
+    session.promptBaseLength = session.events.length
+    if (requestId) {
+      const failedIds = new Set(session.failedTail?.entries.filter(row => row.event.type === 'user/message')
+        .map(row => record(record(row.event.data).source).rpcId))
+      const submitted = (session.submittedPrompts ?? []).filter(item => item.rpcId !== requestId && !failedIds.has(item.rpcId))
+      const normalized = normalizedPrompt(text ?? '')
+      // A failed turn still displayed over an unchanged disk prefix occupies no native slot.
+      const prefixLength = session.events.length - (session.failedTail?.entries.length ?? 0)
+      let occurrence = 0
+      for (let i = 0; i < prefixLength; i++) if (humanPromptText(session.events[i]!.event) === normalized) occurrence++
+      // Disk can still be behind an earlier successful submission of the same text.
+      for (const prior of submitted) {
+        if (normalizedPrompt(prior.text) === normalized) occurrence = Math.max(occurrence, prior.occurrence + 1)
+      }
+      submitted.push({ rpcId: requestId, text: text ?? '', occurrence })
+      session.submittedPrompts = submitted.slice(-128)
+    }
+    delete session.failedTail
     session.running = true
     this.submittingPrompts.set(session, prompt)
     try {
@@ -794,7 +869,7 @@ export class AcpVirtualHarness implements RemoteTypertGatewayTarget {
     if (events.length > 0) {
       session.hydrated = true
       session.staleHistory = false
-      session.events = events as unknown as Array<{ type: 'event'; event: NativeEvent }>
+      session.events = restorePromptHistory(session, events as AcpSessionState['events'])
       const firstUser = session.events.find(entry => entry.event.type === 'user/message')
       this.titles.applyPrompt(session, extractPromptText(array(record(firstUser?.event.data).content)))
       session.blank = false

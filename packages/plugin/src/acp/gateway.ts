@@ -133,6 +133,7 @@ export class AcpRemoteGateway {
   private readonly recentFrames = new Map<string, BufferedAcpFrame[]>()
   /** Per-prompt live updates; attached to prompt_completed when streaming was lossy. */
   private readonly promptsInProgress = new Map<string, PromptTask>()
+  private readonly modelChangesInProgress = new Map<string, Promise<unknown>>()
   private readonly queuedPrompts = new Map<string, unknown[]>()
   private readonly cancelledSessions = new Set<string>()
   /** Identity fences asynchronous Pi preparation from a later retry of the same session. */
@@ -272,8 +273,16 @@ export class AcpRemoteGateway {
       if (this.archivingSessions.has(sessionId!)) throw new RpcError('ACP_SESSION_BUSY', 'The OpenCode session is being archived.')
       this.opencodeOperations.set(sessionId!, (this.opencodeOperations.get(sessionId!) ?? 0) + 1)
     }
+    let modelChange: Promise<unknown> | undefined
     try {
-      const result = await this.callInternal(connectionId, call, assertCurrent)
+      const modelBlocked = call.method === 'dsh/selectModel' && sessionId !== undefined && this.promptsInProgress.has(sessionId)
+      const dispatch = () => this.callInternal(connectionId, call, assertCurrent, modelBlocked)
+      if (call.method === 'dsh/selectModel' && sessionId !== undefined && !modelBlocked) {
+        const previous = this.modelChangesInProgress.get(sessionId)
+        modelChange = previous ? previous.then(dispatch, dispatch) : dispatch()
+        this.modelChangesInProgress.set(sessionId, modelChange)
+      }
+      const result = await (modelChange ?? dispatch())
       assertCurrent()
       return result
     } catch (error) {
@@ -282,6 +291,7 @@ export class AcpRemoteGateway {
       }
       throw error
     } finally {
+      if (modelChange && this.modelChangesInProgress.get(sessionId!) === modelChange) this.modelChangesInProgress.delete(sessionId!)
       if (reserve) {
         const remaining = (this.opencodeOperations.get(sessionId!) ?? 1) - 1
         if (remaining) this.opencodeOperations.set(sessionId!, remaining)
@@ -304,7 +314,7 @@ export class AcpRemoteGateway {
     }
   }
 
-  private async callInternal(connectionId: string, call: ReturnType<typeof parseAcpCall>, assertCurrent: () => void): Promise<unknown> {
+  private async callInternal(connectionId: string, call: ReturnType<typeof parseAcpCall>, assertCurrent: () => void, modelBlocked: boolean): Promise<unknown> {
     assertCurrent()
     this.logger.info('ACP call received', {
       method: call.method,
@@ -620,6 +630,7 @@ export class AcpRemoteGateway {
       this.requireSessionOwner(connectionId, sessionId)
     }
 
+    if (modelBlocked) throw new RpcError('PROMPT_IN_PROGRESS', 'Stop the ACP reply before changing its model.')
     if ((call.method === 'dsh/sessionModels' || call.method === 'dsh/selectModel') && isCatalogBackend(call.params.backend)) {
       this.requireSessionOwner(connectionId, sessionId!)
       const backend = call.params.backend
@@ -630,7 +641,6 @@ export class AcpRemoteGateway {
     }
 
     if (call.method === 'dsh/selectModel') {
-      if (this.promptsInProgress.has(sessionId!)) throw new RpcError('PROMPT_IN_PROGRESS', 'Stop the ACP reply before changing its model.')
       const session = this.sessionCwds.get(sessionId!)
       if (!session || session.backend !== call.params.backend) {
         throw new RpcError('ACP_WORKSPACE_UNAVAILABLE', 'The ACP session has no trusted workspace.')
@@ -721,13 +731,20 @@ export class AcpRemoteGateway {
 
   private async startPromptTask(sessionId: string, params: unknown, task: PromptTask, assertCurrent: () => void, queued = false) {
     const preparationBackend = task.backend
-    if (isCatalogBackend(preparationBackend) || (preparationBackend === 'antigravity' && !this.sessionCwds.has(sessionId))) {
+    const modelChange = this.modelChangesInProgress.get(sessionId)
+    const needsLoad = isCatalogBackend(preparationBackend)
+    if (modelChange || needsLoad || (preparationBackend === 'antigravity' && !this.sessionCwds.has(sessionId))) {
       const preparation = { cancelled: false }
       this.preparingPrompts.set(sessionId, preparation)
       try {
-        if (preparationBackend === 'antigravity') {
+        if (modelChange) {
+          await modelChange.catch(() => undefined)
+          if (preparation.cancelled) return { accepted: false, stopReason: 'cancelled' }
+          assertCurrent()
+        }
+        if (preparationBackend === 'antigravity' && !this.sessionCwds.has(sessionId)) {
           await this.restoreAntigravityCwd(sessionId, assertCurrent)
-        } else {
+        } else if (needsLoad) {
           const cwd = await this.catalogSessionCwd(preparationBackend, sessionId)
           if (preparation.cancelled) return { accepted: false, stopReason: 'cancelled' }
           assertCurrent()
@@ -1061,6 +1078,7 @@ export class AcpRemoteGateway {
     for (const id of sessions) {
       this.sessionOwners.delete(id)
       this.promptsInProgress.delete(id)
+      this.modelChangesInProgress.delete(id)
       this.queuedPrompts.delete(id)
       const preparation = this.preparingPrompts.get(id)
       if (preparation) preparation.cancelled = true
@@ -1097,6 +1115,7 @@ export class AcpRemoteGateway {
   async close(): Promise<void> {
     if (this.closed) return
     this.closed = true
+    this.modelChangesInProgress.clear()
     this.queuedPrompts.clear()
     this.clearBackendRestarts()
     if (this.approvalExpiryTimer !== undefined) clearTimeout(this.approvalExpiryTimer)

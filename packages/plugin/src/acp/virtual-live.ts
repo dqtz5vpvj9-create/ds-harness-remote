@@ -515,7 +515,14 @@ export class AcpLiveProjection {
     follow.piToolOutputs.clear()
     follow.piToolCalls.clear()
     follow.activeToolCalls.clear()
-    if (session !== undefined) this.context.syncSessionCache?.(session)
+    if (session !== undefined) {
+      const baseLength = session.promptBaseLength
+      if (outcome.kind === 'error' && baseLength !== undefined && session.events.length > baseLength) {
+        session.failedTail = { baseLength, entries: structuredClone(session.events.slice(baseLength)) }
+      }
+      delete session.promptBaseLength
+      this.context.syncSessionCache?.(session)
+    }
   }
 
   private broadcast(follow: FollowState, value: unknown): void {

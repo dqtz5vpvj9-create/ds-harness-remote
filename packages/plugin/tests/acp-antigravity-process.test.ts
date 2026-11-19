@@ -3,6 +3,7 @@ import { PassThrough } from 'node:stream'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { describe, expect, it, vi } from 'vitest'
 import { AntigravityAcpClient } from '../src/acp/adapters/antigravity-process.js'
+import { parseAgyModels } from '../src/acp/adapters/antigravity/models.js'
 import { createAntigravityAcpAdapter } from '../src/acp/adapters/antigravity.js'
 import { cursorBinaryCandidates } from '../src/acp/gateway.js'
 import type { SafeLogger } from '../src/logging.js'
@@ -275,6 +276,50 @@ describe('AntigravityAcpClient', () => {
       ])
       expect(writes).toEqual(['one', 'two', 'three'])
     } finally { await client.close() }
+  })
+
+  it.each(['deliver', 'cancel'])('handles concurrent prompts during model worker startup (%s)', async action => {
+    const children: ReturnType<typeof fakeProcess>[] = []
+    let selectedWorker: ReturnType<typeof fakeProcess> | undefined
+    const init = (proc: ReturnType<typeof fakeProcess>, id: string) =>
+      proc.stdout.write(JSON.stringify({ event: 'init', conversation_id: id }) + '\n')
+    const host = new AntigravityAcpClient('agy', logger(), (_binary, args) => {
+      const child = fakeProcess()
+      children.push(child)
+      if (args.includes('--model')) selectedWorker = child
+      else queueMicrotask(() => init(child, args.includes('--conversation') ? 'saved' : 'fresh'))
+      return child.child
+    }, { readModels: async () => parseAgyModels('model-high\tModel (High)') })
+    try {
+      await host.start()
+      const selection = host.call('dsh/selectModel', { sessionId: 'saved', cwd: process.cwd(), model: 'model', reasoningEffort: 'high' })
+      await vi.waitFor(() => expect(selectedWorker).toBeDefined())
+      const worker = selectedWorker!
+      const send = (text: string) => host.call('session/prompt', { sessionId: 'saved', prompt: [{ type: 'text', text }] })
+      const first = send('one')
+      const second = send('two')
+      expect(worker.stdin.readableLength).toBe(0)
+      if (action === 'cancel') {
+        await expect(host.call('session/cancel', { sessionId: 'saved' })).resolves.toEqual({ cancelled: true })
+      }
+      init(worker, 'saved')
+      await expect(selection).resolves.toMatchObject({ selected: { model: 'model' } })
+      if (action === 'cancel') {
+        expect(await Promise.all([first, second])).toEqual([{ stopReason: 'cancelled' }, { stopReason: 'cancelled' }])
+        expect(children.every(child => child.stdin.readableLength === 0)).toBe(true)
+        return
+      }
+      await vi.waitFor(() => expect(worker.stdin.readableLength).toBeGreaterThan(0))
+      expect(JSON.parse(String(worker.stdin.read())).message.content).toBe('one')
+      await expect(host.call('dsh/selectModel', { sessionId: 'saved', model: 'model' })).rejects.toMatchObject({ code: 'PROMPT_IN_PROGRESS' })
+      const result = '{"event":"result","result":{"status":"SUCCESS"}}\n'
+      worker.stdout.write(result)
+      await first
+      expect(JSON.parse(String(worker.stdin.read())).message.content).toBe('two')
+      worker.stdout.write(result)
+      await second
+      expect(children.filter(child => child !== worker).every(child => child.stdin.readableLength === 0)).toBe(true)
+    } finally { await host.close() }
   })
 
   it('cancels pending prompt cleanly', async () => {

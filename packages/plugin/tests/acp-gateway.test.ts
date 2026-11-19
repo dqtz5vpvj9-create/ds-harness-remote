@@ -95,6 +95,34 @@ describe('AcpRemoteGateway', () => {
     )
   })
 
+  it.each(['apply', 'reject', 'cancel'])('orders a prompt behind the full Claude model change on %s', async scenario => {
+    const cwd = await realpath(process.cwd())
+    const acp = readyAcp()
+    let release!: () => void
+    const blocked = new Promise<void>(resolve => { release = resolve })
+    const calls: string[] = []
+    acp.call = vi.fn(async method => {
+      calls.push(method)
+      if (method === 'session/list') { await blocked; return { sessions: [{ sessionId: 'saved', cwd }] } }
+      if (method === 'dsh/selectModel' && scenario === 'reject') throw new Error('upstream model unavailable')
+      return {}
+    })
+    const gateway = new AcpRemoteGateway({ enabled: true, backends: [{ id: 'claude', enabled: true, command: 'fixture', args: [] }] }, silentLogger(), () => acp)
+    const params = { backend: 'claude', sessionId: 'saved' }
+    await gateway.start()
+    try {
+      const selection = gateway.call('owner', { method: 'dsh/selectModel', params: { ...params, model: 'next' } }).then(() => true, () => false)
+      const prompt = gateway.call('owner', { method: 'session/prompt', params: { ...params, prompt: [{ type: 'text', text: 'hello' }] } })
+      expect(calls).toEqual(['session/list'])
+      if (scenario === 'cancel') await gateway.call('owner', { method: 'session/cancel', params: { sessionId: 'saved' } })
+      release()
+      expect(await selection).toBe(scenario !== 'reject')
+      expect(await prompt).toMatchObject({ accepted: scenario !== 'cancel' })
+      expect(calls.filter(method => method !== 'session/list')).toEqual(scenario === 'cancel'
+        ? ['session/load', 'dsh/selectModel'] : ['session/load', 'dsh/selectModel', 'session/load', 'session/prompt'])
+    } finally { release(); await gateway.close() }
+  })
+
   it('serializes follow-ups by session and discards waiting prompts on cancel', async () => {
     const cwd = await realpath(process.cwd())
     const acp = readyAcp()

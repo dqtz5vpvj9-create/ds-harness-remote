@@ -167,3 +167,51 @@ it.each(['drain', 'cancel', 'failed', 'dispatch rejection', 'close'] as const)(
     if (scenario === 'drain' || scenario === 'dispatch rejection') expect(await statuses).toEqual([true, false])
   },
 )
+
+it.each(['success', 'prompt_failed', 'rejected dispatch'] as const)(
+  'retains source prompt identities across repeated disk reads after %s', async scenario => {
+    let receive!: (frame: AgentAcpFrameData) => void
+    const diskUser = (seq: number, text: string) => Object.freeze({ type: 'event' as const, event: Object.freeze({
+      seq, type: 'user/message', time: 99, data: Object.freeze({ role: 'user', content: [{ type: 'text', text }], source: Object.freeze({ kind: 'user' }) }),
+    }) })
+    const rows = [diskUser(0, 'same')]
+    const facade = new AcpVirtualHarness({
+      loadSessionHistory: async () => rows.slice(), createSession: async () => ({ sessionId: 's' }),
+      listWorkspaces: async () => [{ path: '/repo' }],
+      listSessions: async () => [{ conversationId: 's', title: 'Test', createdAt: 1, updatedAt: 2 }],
+      prompt: async () => { if (scenario === 'rejected dispatch') throw new Error('dispatch failed'); return {} },
+      cancel: async () => ({}), respond: async () => ({}), listDirectory: async () => ({}),
+      openStream: async (_id, handler) => { receive = handler; return { close: async () => {} } },
+    }, { deviceId: 'host', name: 'Host' }, 'antigravity')
+    const snapshot = () => facade.sourceSnapshot('s')
+    const ids = (entries: Awaited<ReturnType<typeof snapshot>>['entries']) => entries.filter(row => row.event.type === 'user/message')
+      .map(row => (row.event.data as { source: { rpcId?: string } }).source.rpcId)
+    const send = (requestId: string) => facade.sourceCall('s', 'session/prompt',
+      { requestId, content: [{ type: 'text', text: ' same ' }] }, new AbortController().signal)
+    const end = (sessionUpdate: string) => receive({ streamId: 'test', frame: { method: 'session/update',
+      params: { sessionId: 's', update: { sessionUpdate, message: 'failed upstream' } } } })
+    try {
+      await snapshot()
+      if (scenario === 'rejected dispatch') await expect(send('first')).rejects.toThrow('dispatch failed')
+      else { await send('first'); end(scenario === 'success' ? 'prompt_completed' : 'prompt_failed') }
+      if (scenario === 'success') {
+        expect(ids((await snapshot()).entries)).toEqual([undefined])
+        await send('second')
+        end('prompt_completed')
+        rows.push(diskUser(1, 'same'), diskUser(2, 'same'))
+        for (let i = 0; i < 2; i++) expect(ids((await snapshot()).entries)).toEqual([undefined, 'first', 'second'])
+        expect(rows[1]!.event.data.source).toEqual({ kind: 'user' })
+      } else {
+        for (let i = 0; i < 2; i++) {
+          const result = await snapshot()
+          expect(result.running).toBe(false)
+          expect(ids(result.entries)).toEqual([undefined, 'first'])
+          expect(result.entries.at(-1)?.event).toMatchObject({ type: 'turn/end', data: { reason: { kind: 'error' } } })
+          expect(result.entries.map(row => row.event.seq)).toEqual(result.entries.map((_, index) => index))
+        }
+        rows.push(diskUser(1, 'same'))
+        expect((await snapshot()).entries.map(row => row.event.type)).toEqual(['user/message', 'user/message'])
+        expect(ids((await snapshot()).entries)).toEqual([undefined, 'first'])
+      }
+    } finally { await facade.close() }
+  })

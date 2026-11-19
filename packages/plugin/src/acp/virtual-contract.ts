@@ -63,6 +63,9 @@ export interface AcpPromptSubmission {
 
 export interface AcpSessionState {
   queuedPrompts?: AcpPromptSubmission[]
+  submittedPrompts?: Array<{ rpcId: string; text: string; occurrence: number }>
+  promptBaseLength?: number
+  failedTail?: { baseLength: number; entries: AcpSessionState['events'] }
   sessionId: string
   acpSessionId: string
   cwd: string

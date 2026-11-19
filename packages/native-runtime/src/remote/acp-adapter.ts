@@ -360,14 +360,17 @@ export class DirectAcpAdapter implements SourceAdapter {
         let failure: unknown;
         try {
             const index = await this.refresh(request.sessionId, combined, store => store);
+            let waitingWhileIdle = false;
             work = (async () => {
                 let transientFailures = 0;
                 try {
                     while (!combined.aborted) {
                         // A notification during refresh stays latched for the next wait.
                         const tick = AbortSignal.any([combined, wake.signal]);
-                        try { await delay(transientFailures > 0 ? 120 : watcher ? 15_000 : 750, undefined, { signal: tick }); }
+                        waitingWhileIdle = index.session.status !== 'running';
+                        try { await delay(transientFailures > 0 ? 120 : !waitingWhileIdle ? 400 : watcher ? 15_000 : 750, undefined, { signal: tick }); }
                         catch (error) { if (!tick.aborted) throw error; }
+                        waitingWhileIdle = false;
                         if (combined.aborted) break;
                         wake = new AbortController();
                         try {
@@ -381,7 +384,11 @@ export class DirectAcpAdapter implements SourceAdapter {
                     }
                 } catch (error) { if (!combined.aborted) { failure = error; polling.abort(error); } }
             })();
-            yield* index.changes(request, combined);
+            for await (const frame of index.changes(request, combined)) {
+                // An admitted prompt can update the index before the native log is flushed.
+                if (waitingWhileIdle && frame.session.status === 'running') wake.abort();
+                yield frame;
+            }
         } catch (error) { throw failure ?? error; }
         finally {
             polling.abort();
@@ -433,9 +440,22 @@ export class DirectAcpAdapter implements SourceAdapter {
             // refresh cannot turn the confirmed send into a rejected draft.
             void this.refresh(request.sessionId).catch(() => undefined);
             return { operationId: request.operationId, sessionId: request.sessionId, status: 'accepted', message: 'The native source accepted this operation.' };
-        });
+        }, request.kind === 'send' ? () => this.reconcileSend(request) : undefined);
     }
-    receipt(request: SourceOperation) { this.identity(request.sessionId); return this.operations.stored(request); }
+    private async reconcileSend(request: SourceOperation): Promise<SourceReceipt | undefined> {
+        const observe = (index: SourceEventIndex) => {
+            const seq = index.userMessageSequence(request.operationId);
+            if (seq !== undefined) return { epoch: index.epoch, seq };
+        };
+        const index = this.indexes.get(this.identity(request.sessionId));
+        const observed = (index && observe(index)) ?? await this.refresh(request.sessionId, this.lifetime.signal, observe);
+        if (observed) return { operationId: request.operationId, sessionId: request.sessionId, status: 'accepted',
+            message: 'The native source accepted this operation.', observed };
+    }
+    receipt(request: SourceOperation) {
+        this.identity(request.sessionId);
+        return request.kind === 'send' ? this.operations.lookup(request, () => this.reconcileSend(request)) : this.operations.stored(request);
+    }
     async upload(request: SourceUploadRequest, signal?: AbortSignal): Promise<FileUploadValue> {
         await this.resolve(request.sessionId, signal);
         if (!/^[0-9a-f-]{36}$/i.test(request.operationId) || request.data.length > Math.ceil(8 * 1024 * 1024 / 3) * 4)

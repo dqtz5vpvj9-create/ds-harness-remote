@@ -70745,7 +70745,14 @@ var AcpLiveProjection = class {
     follow.piToolOutputs.clear();
     follow.piToolCalls.clear();
     follow.activeToolCalls.clear();
-    if (session2 !== void 0) this.context.syncSessionCache?.(session2);
+    if (session2 !== void 0) {
+      const baseLength = session2.promptBaseLength;
+      if (outcome.kind === "error" && baseLength !== void 0 && session2.events.length > baseLength) {
+        session2.failedTail = { baseLength, entries: structuredClone(session2.events.slice(baseLength)) };
+      }
+      delete session2.promptBaseLength;
+      this.context.syncSessionCache?.(session2);
+    }
   }
   broadcast(follow, value) {
     for (const subscriber of follow.subscribers) subscriber.push(value);
@@ -70852,6 +70859,58 @@ function waitForTitle(delay2, signal) {
 }
 
 // packages/plugin/src/acp/virtual-harness.ts
+function normalizedPrompt(text) {
+  return text.replace(/\r\n?/g, "\n").trim();
+}
+function humanPromptText(event) {
+  if (event.type !== "user/message") return void 0;
+  const data2 = record2(event.data);
+  if (data2.role !== "user" || record2(data2.source).kind !== "user") return void 0;
+  return normalizedPrompt(extractPromptText(array2(data2.content)) ?? "");
+}
+function restorePromptHistory(session2, rows) {
+  const ids = /* @__PURE__ */ new Map();
+  const remember = (text, occurrence, rpcId2) => {
+    const matches = ids.get(text) ?? /* @__PURE__ */ new Map();
+    matches.set(occurrence, rpcId2);
+    ids.set(text, matches);
+  };
+  const counts = /* @__PURE__ */ new Map();
+  const nextOccurrence = (text) => {
+    const occurrence = counts.get(text) ?? 0;
+    counts.set(text, occurrence + 1);
+    return occurrence;
+  };
+  for (const { event } of session2.events) {
+    const text = humanPromptText(event);
+    if (text === void 0) continue;
+    const occurrence = nextOccurrence(text);
+    const rpcId2 = string4(record2(record2(event.data).source).rpcId);
+    if (rpcId2) remember(text, occurrence, rpcId2);
+  }
+  for (const { rpcId: rpcId2, text, occurrence } of session2.submittedPrompts ?? []) remember(normalizedPrompt(text), occurrence, rpcId2);
+  const used = /* @__PURE__ */ new Set();
+  for (const { event } of rows) {
+    if (event.type !== "user/message") continue;
+    const id6 = string4(record2(record2(event.data).source).rpcId);
+    if (id6) used.add(id6);
+  }
+  counts.clear();
+  const entries = rows.map((row) => {
+    const text = humanPromptText(row.event);
+    if (text === void 0) return row;
+    const rpcId2 = ids.get(text)?.get(nextOccurrence(text));
+    const data2 = record2(row.event.data), source = record2(data2.source);
+    if (source.rpcId || !rpcId2 || used.has(rpcId2)) return row;
+    used.add(rpcId2);
+    return { ...row, event: { ...row.event, data: { ...data2, source: { ...source, rpcId: rpcId2 } } } };
+  });
+  const tail = session2.failedTail;
+  if (tail && entries.length <= tail.baseLength) {
+    for (const row of tail.entries) entries.push({ ...row, event: { ...row.event, seq: entries.length } });
+  } else if (tail) delete session2.failedTail;
+  return entries;
+}
 var AcpVirtualHarness = class _AcpVirtualHarness {
   constructor(client, host, backend = "cursor", hostCarrier, historyCache = new AcpSessionHistoryCache()) {
     this.client = client;
@@ -71076,7 +71135,7 @@ var AcpVirtualHarness = class _AcpVirtualHarness {
       const rows = this.client instanceof AgentAcpClient ? record2(await this.client.call("dsh/sessionHistory", { sessionId: id6, backend: this.backend })).events : await this.client.loadSessionHistory(id6, this.backend);
       if (!Array.isArray(rows)) throw new Error("The backend returned invalid session history.");
       if (!session2.running && session2.events === baseline && baseline.length === count) {
-        const entries2 = rows;
+        const entries2 = restorePromptHistory(session2, rows);
         for (let i = 0; i < entries2.length; i++) {
           const event = entries2[i].event;
           if (event === session2.events[i]?.event) continue;
@@ -71481,6 +71540,21 @@ var AcpVirtualHarness = class _AcpVirtualHarness {
     const { sessionId } = session2;
     const { text, images, imageBlocks, requestId } = prompt;
     const continuing = session2.running;
+    session2.promptBaseLength = session2.events.length;
+    if (requestId) {
+      const failedIds = new Set(session2.failedTail?.entries.filter((row) => row.event.type === "user/message").map((row) => record2(record2(row.event.data).source).rpcId));
+      const submitted = (session2.submittedPrompts ?? []).filter((item) => item.rpcId !== requestId && !failedIds.has(item.rpcId));
+      const normalized = normalizedPrompt(text ?? "");
+      const prefixLength = session2.events.length - (session2.failedTail?.entries.length ?? 0);
+      let occurrence = 0;
+      for (let i = 0; i < prefixLength; i++) if (humanPromptText(session2.events[i].event) === normalized) occurrence++;
+      for (const prior of submitted) {
+        if (normalizedPrompt(prior.text) === normalized) occurrence = Math.max(occurrence, prior.occurrence + 1);
+      }
+      submitted.push({ rpcId: requestId, text: text ?? "", occurrence });
+      session2.submittedPrompts = submitted.slice(-128);
+    }
+    delete session2.failedTail;
     session2.running = true;
     this.submittingPrompts.set(session2, prompt);
     try {
@@ -71602,7 +71676,7 @@ var AcpVirtualHarness = class _AcpVirtualHarness {
     if (events.length > 0) {
       session2.hydrated = true;
       session2.staleHistory = false;
-      session2.events = events;
+      session2.events = restorePromptHistory(session2, events);
       const firstUser = session2.events.find((entry) => entry.event.type === "user/message");
       this.titles.applyPrompt(session2, extractPromptText(array2(record2(firstUser?.event.data).content)));
       session2.blank = false;
@@ -97327,7 +97401,8 @@ var AntigravityAcpClient = class _AntigravityAcpClient {
   dispatchedThinkingSteps = /* @__PURE__ */ new Set();
   selections = /* @__PURE__ */ new Map();
   deferredSelections = /* @__PURE__ */ new Set();
-  selecting = /* @__PURE__ */ new Set();
+  sessionLocks = /* @__PURE__ */ new Map();
+  pendingPromptRoutes = /* @__PURE__ */ new Map();
   queuedPrompts = [];
   unsolicitedTurnActive = false;
   currentPromptPending;
@@ -97414,6 +97489,19 @@ var AntigravityAcpClient = class _AntigravityAcpClient {
     if (previous !== void 0) void previous.then((worker) => worker.close()).catch(() => void 0);
     this.warmNextSession(cwd2);
   }
+  withSessionLock(sessionId, run) {
+    const previous = this.sessionLocks.get(sessionId) ?? Promise.resolve();
+    const work = previous.then(() => {
+      if (this.closed) throw new AntigravityAcpError("ANTIGRAVITY_CLOSED", "The Antigravity domain is closed.");
+      return run();
+    });
+    const release = () => {
+      if (this.sessionLocks.get(sessionId) === tail) this.sessionLocks.delete(sessionId);
+    };
+    const tail = work.then(release, release);
+    this.sessionLocks.set(sessionId, tail);
+    return work;
+  }
   async call(method, params, timeoutMs) {
     if (!this.ready) {
       if (this.startPromise) {
@@ -97474,12 +97562,10 @@ var AntigravityAcpClient = class _AntigravityAcpClient {
     }
     if (method === "dsh/selectModel") {
       const p = params;
-      if (this.selecting.has(p.sessionId)) throw new AntigravityAcpError("PROMPT_IN_PROGRESS", "A model change is already in progress.");
-      const current = this.sessions.get(p.sessionId) ?? (p.sessionId === this.activeConversationId ? this : void 0);
-      if (!current && !p.cwd && !this.sessionCwds.has(p.sessionId)) throw new AntigravityAcpError("SESSION_MISMATCH", "Load the conversation before selecting its model.");
-      if (current?.currentPromptPending || current?.unsolicitedTurnActive) throw new AntigravityAcpError("PROMPT_IN_PROGRESS", "Stop the reply before changing its model.");
-      this.selecting.add(p.sessionId);
-      try {
+      return this.withSessionLock(p.sessionId, async () => {
+        const current = this.sessions.get(p.sessionId) ?? (p.sessionId === this.activeConversationId ? this : void 0);
+        if (!current && !p.cwd && !this.sessionCwds.has(p.sessionId)) throw new AntigravityAcpError("SESSION_MISMATCH", "Load the conversation before selecting its model.");
+        if (current?.currentPromptPending || current?.unsolicitedTurnActive) throw new AntigravityAcpError("PROMPT_IN_PROGRESS", "Stop the reply before changing its model.");
         const chosen = agySelectionArgs(await this.readModels(), p.model, p.reasoningEffort);
         const previous = this.selections.get(p.sessionId);
         if (current?.isReady() && previous?.model === chosen.selection.model && previous.reasoningEffort === chosen.selection.reasoningEffort) return { selected: previous };
@@ -97510,54 +97596,72 @@ var AntigravityAcpClient = class _AntigravityAcpClient {
         }
         this.emitNotification("session/update", { sessionId: p.sessionId, update: { sessionUpdate: "model_selection", selected: chosen.selection } });
         return { selected: chosen.selection };
-      } finally {
-        this.selecting.delete(p.sessionId);
-      }
+      });
     }
     const sessionId = typeof params?.sessionId === "string" ? params.sessionId : void 0;
     if (!this.sessionWorker && method === "session/cancel" && sessionId !== void 0) {
+      for (const route of this.pendingPromptRoutes.get(sessionId) ?? []) route.cancelled = true;
       const worker = this.sessions.get(sessionId) ?? (sessionId === this.activeConversationId && this.process ? this : void 0);
       if (!worker) return { cancelled: true };
       if (worker !== this) return worker.call(method, params, timeoutMs);
       await this.cancelTurn();
       return { cancelled: true };
     }
-    if (sessionId !== void 0 && this.selecting.has(sessionId)) throw new AntigravityAcpError("PROMPT_IN_PROGRESS", "A model change is in progress.");
     if (!this.sessionWorker && sessionId !== void 0) {
-      const worker = this.sessions.get(sessionId) ?? (sessionId === this.activeConversationId && this.process ? this : void 0);
-      if ((worker?.currentPromptPending || worker?.unsolicitedTurnActive) && worker !== this) return worker.call(method, params, timeoutMs);
-      if (!worker?.currentPromptPending && !worker?.unsolicitedTurnActive) {
-        this.selecting.add(sessionId);
-        if (worker) clearTimeout(worker.idleTimer);
-        try {
-          const checkDisk = method === "session/prompt" && worker && worker.syncedTranscriptMtimeMs > 0;
-          const stale = checkDisk && await worker.readTranscriptMtimeMs(sessionId) > worker.syncedTranscriptMtimeMs + 50;
-          const applySelection = method === "session/prompt" && this.deferredSelections.has(sessionId) && !await isUninitializedAntigravityTranscript(sessionId, this.brainDir);
-          if (!worker?.isReady() || stale || applySelection) {
-            const requestedCwd = params.cwd;
-            const cwd2 = worker?.cwd ?? this.sessionCwds.get(sessionId) ?? (typeof requestedCwd === "string" ? requestedCwd : this.cwd);
-            this.sessions.delete(sessionId);
-            if (worker === this) {
-              this.activeConversationId = void 0;
-              await this.stopProcess();
-            } else await worker?.close();
-            const selected = this.selections.get(sessionId);
-            const args = selected && selected.model !== "host-settings" ? agySelectionArgs(await this.readModels(), selected.model, selected.reasoningEffort).args : void 0;
-            const replacement = await this.prepareSession(sessionId, cwd2, args);
-            if (selected) replacement.selections.set(sessionId, selected);
-            this.deferredSelections.delete(sessionId);
-            this.sessions.set(sessionId, replacement);
-            this.sessionCwds.set(sessionId, cwd2);
-            return replacement.call(method, params, timeoutMs);
-          }
-          if (worker !== this) return worker.call(method, params, timeoutMs);
-        } finally {
-          this.selecting.delete(sessionId);
-          worker?.resetIdleTimer();
-        }
+      const current = this.sessions.get(sessionId) ?? (sessionId === this.activeConversationId ? this : void 0);
+      if (!this.sessionLocks.has(sessionId) && (current?.currentPromptPending || current?.unsolicitedTurnActive)) {
+        return current.callWorker(method, params, timeoutMs);
+      }
+      const ticket = { cancelled: false };
+      const waiting = this.pendingPromptRoutes.get(sessionId) ?? /* @__PURE__ */ new Set();
+      if (method === "session/prompt") {
+        waiting.add(ticket);
+        this.pendingPromptRoutes.set(sessionId, waiting);
+      }
+      try {
+        const worker = await this.withSessionLock(sessionId, () => ticket.cancelled ? Promise.resolve(this) : this.resolveWorker(sessionId, method, params));
+        if (ticket.cancelled) return { stopReason: "cancelled" };
+        return worker.callWorker(method, params, timeoutMs);
+      } finally {
+        waiting.delete(ticket);
+        if (!waiting.size && this.pendingPromptRoutes.get(sessionId) === waiting) this.pendingPromptRoutes.delete(sessionId);
       }
     }
+    return this.callWorker(method, params, timeoutMs);
+  }
+  async resolveWorker(sessionId, method, params) {
+    const worker = this.sessions.get(sessionId) ?? (sessionId === this.activeConversationId && this.process ? this : void 0);
+    if (worker?.currentPromptPending || worker?.unsolicitedTurnActive) return worker;
+    if (worker) clearTimeout(worker.idleTimer);
+    try {
+      const checkDisk = method === "session/prompt" && worker && worker.syncedTranscriptMtimeMs > 0;
+      const stale = checkDisk && await worker.readTranscriptMtimeMs(sessionId) > worker.syncedTranscriptMtimeMs + 50;
+      const applySelection = method === "session/prompt" && this.deferredSelections.has(sessionId) && !await isUninitializedAntigravityTranscript(sessionId, this.brainDir);
+      if (!worker?.isReady() || stale || applySelection) {
+        const requestedCwd = params.cwd;
+        const cwd2 = worker?.cwd ?? this.sessionCwds.get(sessionId) ?? (typeof requestedCwd === "string" ? requestedCwd : this.cwd);
+        this.sessions.delete(sessionId);
+        if (worker === this) {
+          this.activeConversationId = void 0;
+          await this.stopProcess();
+        } else await worker?.close();
+        const selected = this.selections.get(sessionId);
+        const args = selected && selected.model !== "host-settings" ? agySelectionArgs(await this.readModels(), selected.model, selected.reasoningEffort).args : void 0;
+        const replacement = await this.prepareSession(sessionId, cwd2, args);
+        if (selected) replacement.selections.set(sessionId, selected);
+        this.deferredSelections.delete(sessionId);
+        this.sessions.set(sessionId, replacement);
+        this.sessionCwds.set(sessionId, cwd2);
+        return replacement;
+      }
+      return worker;
+    } finally {
+      worker?.resetIdleTimer();
+    }
+  }
+  async callWorker(method, params, timeoutMs) {
     if (method === "session/load") {
+      const { sessionId } = params;
       if (sessionId !== this.activeConversationId) throw new AntigravityAcpError("SESSION_MISMATCH", "The process is bound to another conversation.");
       return { sessionId };
     }
@@ -99132,6 +99236,7 @@ var AcpRemoteGateway = class {
   recentFrames = /* @__PURE__ */ new Map();
   /** Per-prompt live updates; attached to prompt_completed when streaming was lossy. */
   promptsInProgress = /* @__PURE__ */ new Map();
+  modelChangesInProgress = /* @__PURE__ */ new Map();
   queuedPrompts = /* @__PURE__ */ new Map();
   cancelledSessions = /* @__PURE__ */ new Set();
   /** Identity fences asynchronous Pi preparation from a later retry of the same session. */
@@ -99231,8 +99336,16 @@ var AcpRemoteGateway = class {
       if (this.archivingSessions.has(sessionId)) throw new RpcError("ACP_SESSION_BUSY", "The OpenCode session is being archived.");
       this.opencodeOperations.set(sessionId, (this.opencodeOperations.get(sessionId) ?? 0) + 1);
     }
+    let modelChange;
     try {
-      const result = await this.callInternal(connectionId, call, assertCurrent);
+      const modelBlocked = call.method === "dsh/selectModel" && sessionId !== void 0 && this.promptsInProgress.has(sessionId);
+      const dispatch = () => this.callInternal(connectionId, call, assertCurrent, modelBlocked);
+      if (call.method === "dsh/selectModel" && sessionId !== void 0 && !modelBlocked) {
+        const previous = this.modelChangesInProgress.get(sessionId);
+        modelChange = previous ? previous.then(dispatch, dispatch) : dispatch();
+        this.modelChangesInProgress.set(sessionId, modelChange);
+      }
+      const result = await (modelChange ?? dispatch());
       assertCurrent();
       return result;
     } catch (error62) {
@@ -99241,6 +99354,7 @@ var AcpRemoteGateway = class {
       }
       throw error62;
     } finally {
+      if (modelChange && this.modelChangesInProgress.get(sessionId) === modelChange) this.modelChangesInProgress.delete(sessionId);
       if (reserve) {
         const remaining = (this.opencodeOperations.get(sessionId) ?? 1) - 1;
         if (remaining) this.opencodeOperations.set(sessionId, remaining);
@@ -99260,7 +99374,7 @@ var AcpRemoteGateway = class {
       }
     };
   }
-  async callInternal(connectionId, call, assertCurrent) {
+  async callInternal(connectionId, call, assertCurrent, modelBlocked) {
     assertCurrent();
     this.logger.info("ACP call received", {
       method: call.method,
@@ -99536,6 +99650,7 @@ var AcpRemoteGateway = class {
     if (isSessionMutation(call.method) && sessionId !== void 0) {
       this.requireSessionOwner(connectionId, sessionId);
     }
+    if (modelBlocked) throw new RpcError("PROMPT_IN_PROGRESS", "Stop the ACP reply before changing its model.");
     if ((call.method === "dsh/sessionModels" || call.method === "dsh/selectModel") && isCatalogBackend(call.params.backend)) {
       this.requireSessionOwner(connectionId, sessionId);
       const backend = call.params.backend;
@@ -99545,7 +99660,6 @@ var AcpRemoteGateway = class {
       assertCurrent();
     }
     if (call.method === "dsh/selectModel") {
-      if (this.promptsInProgress.has(sessionId)) throw new RpcError("PROMPT_IN_PROGRESS", "Stop the ACP reply before changing its model.");
       const session2 = this.sessionCwds.get(sessionId);
       if (!session2 || session2.backend !== call.params.backend) {
         throw new RpcError("ACP_WORKSPACE_UNAVAILABLE", "The ACP session has no trusted workspace.");
@@ -99621,13 +99735,20 @@ var AcpRemoteGateway = class {
   }
   async startPromptTask(sessionId, params, task, assertCurrent, queued = false) {
     const preparationBackend = task.backend;
-    if (isCatalogBackend(preparationBackend) || preparationBackend === "antigravity" && !this.sessionCwds.has(sessionId)) {
+    const modelChange = this.modelChangesInProgress.get(sessionId);
+    const needsLoad = isCatalogBackend(preparationBackend);
+    if (modelChange || needsLoad || preparationBackend === "antigravity" && !this.sessionCwds.has(sessionId)) {
       const preparation = { cancelled: false };
       this.preparingPrompts.set(sessionId, preparation);
       try {
-        if (preparationBackend === "antigravity") {
+        if (modelChange) {
+          await modelChange.catch(() => void 0);
+          if (preparation.cancelled) return { accepted: false, stopReason: "cancelled" };
+          assertCurrent();
+        }
+        if (preparationBackend === "antigravity" && !this.sessionCwds.has(sessionId)) {
           await this.restoreAntigravityCwd(sessionId, assertCurrent);
-        } else {
+        } else if (needsLoad) {
           const cwd2 = await this.catalogSessionCwd(preparationBackend, sessionId);
           if (preparation.cancelled) return { accepted: false, stopReason: "cancelled" };
           assertCurrent();
@@ -99928,6 +100049,7 @@ var AcpRemoteGateway = class {
     for (const id6 of sessions) {
       this.sessionOwners.delete(id6);
       this.promptsInProgress.delete(id6);
+      this.modelChangesInProgress.delete(id6);
       this.queuedPrompts.delete(id6);
       const preparation = this.preparingPrompts.get(id6);
       if (preparation) preparation.cancelled = true;
@@ -99959,6 +100081,7 @@ var AcpRemoteGateway = class {
   async close() {
     if (this.closed) return;
     this.closed = true;
+    this.modelChangesInProgress.clear();
     this.queuedPrompts.clear();
     this.clearBackendRestarts();
     if (this.approvalExpiryTimer !== void 0) clearTimeout(this.approvalExpiryTimer);

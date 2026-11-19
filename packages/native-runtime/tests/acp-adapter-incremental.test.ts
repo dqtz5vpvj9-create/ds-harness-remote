@@ -76,7 +76,7 @@ test('retains lineage with and without a model selection and detects an interior
     assert.ok(mutated.entries.some(row => row.event.type === 'turn/start' && row.event.data.turn === 9002));
 });
 
-for (const local of ['watched', 'missing', 'symlink', 'internal symlink'] as const) {
+for (const local of ['watched', 'running', 'missing', 'symlink', 'internal symlink'] as const) {
     test(`changes receives appends with ${local} logs and stops on abort`, { timeout: 5000 }, async t => {
         const { adapter, value, directory, sessionId, reads } = await fixture(t, 'child');
         const original = process.env.HOME, originalWindows = process.env.USERPROFILE;
@@ -88,7 +88,7 @@ for (const local of ['watched', 'missing', 'symlink', 'internal symlink'] as con
         const parent = join(directory, '.gemini/antigravity-cli/brain/child/.system_generated');
         const logs = join(parent, 'logs');
         await mkdir(parent, { recursive: true });
-        if (local === 'watched') await mkdir(logs);
+        if (local === 'watched' || local === 'running') await mkdir(logs);
         if (local === 'internal symlink') {
             const actual = join(parent, 'stored-logs');
             await mkdir(actual);
@@ -102,19 +102,31 @@ for (const local of ['watched', 'missing', 'symlink', 'internal symlink'] as con
         try {
             while (reads() < 2) await delay(2);
             await delay(10);
+            if (local === 'running') {
+                value.running = true;
+                await adapter.read({ sessionId });
+                assert.equal((await next).value?.session.status, 'running');
+            }
+            const change = local === 'running' ? stream.next() : next;
             value.entries!.push(entry(1));
             const start = performance.now();
-            if (local !== 'missing') {
+            if (local !== 'missing' && local !== 'running') {
                 for (let i = 0; i < 3; ++i) await appendFile(join(logs, 'transcript.jsonl'), '\n');
             }
-            const frame = await next;
+            const frame = await change;
             const elapsed = performance.now() - start;
             assert.equal(frame.value?.upserts.length, 1);
             if (local === 'watched' || local === 'internal symlink') {
                 assert.ok(elapsed < 600, `expected an fs.watch refresh before the fallback timer, got ${elapsed} ms`);
                 t.diagnostic(`watch to change frame ${elapsed.toFixed(1)} ms`);
+            } else if (local === 'running') {
+                assert.ok(elapsed < 1800, 'in-memory changes must arrive without a transcript write');
+                value.entries!.push(entry(2));
+                const pollStart = performance.now();
+                assert.equal((await stream.next()).value?.upserts.length, 1);
+                assert.ok(performance.now() - pollStart < 1800, 'poll again while the native log stays idle');
             } else assert.ok(elapsed >= 600);
-            assert.equal(reads(), 3);
+            if (local !== 'running') assert.equal(reads(), 3);
         } finally {
             abort.abort();
             await stream.return(undefined);
@@ -306,4 +318,34 @@ test('evicts idle SQLite indexes in access order while a change subscriber retai
         assert.equal(reopened.entries.length, 1);
         assert.equal(indexes.size, 24);
     } finally { abort.abort(); await next; await stream.return(undefined); }
+});
+
+test('the receipt and repeated send reconcile only the original echoed operation without dispatching again', async t => {
+    const directory = await mkdtemp(join(tmpdir(), 'acp-ack-'));
+    const config = { machineId: 'host', id: 'agy', engine: 'antigravity' as const };
+    const sessionId = sourceSessionId({ ...config, sourceId: config.id, nativeId: 's' });
+    const snapshot: AcpSourceSnapshot = { nativeId: 's', cwd: directory, title: 'Test', updatedAt: 1, running: false, entries: [] };
+    const calls: string[] = [];
+    const make = () => new DirectAcpAdapter(config, directory, () => ({
+        list: async () => [snapshot], read: async () => snapshot, create: async () => snapshot, close: async () => {},
+        call: async (_id, method) => { calls.push(method); throw new Error('Lost acknowledgement'); },
+    }), true);
+    let adapter = make();
+    t.after(async () => { await adapter.dispose(); await rm(directory, { recursive: true, force: true }); });
+    const send = (operationId: string) => ({ sessionId, operationId, kind: 'send' as const, text: 'same' });
+    const echo = (rpcId: string, seq: number) => ({ type: 'event', event: { type: 'user/message', seq, time: 1, surfaceOp: 'append',
+        data: { id: 'msg-' + seq, role: 'user', content: [{ type: 'text', text: 'same' }], source: { kind: 'user', rpcId } } } } as const);
+    for (const id of ['first', 'second']) assert.equal((await adapter.operate(send(id))).status, 'indeterminate');
+    assert.equal(await adapter.receipt(send('unsubmitted')), null);
+    snapshot.entries = [echo('unrelated', 0)];
+    assert.equal((await adapter.receipt(send('first')))?.status, 'indeterminate');
+    snapshot.entries.push(echo('first', 1), echo('second', 2));
+    const receipt = await adapter.receipt(send('first'));
+    assert.equal(receipt?.status, 'accepted');
+    assert.equal(receipt.observed?.seq, 2);
+    assert.deepEqual((await adapter.operate(send('second'))).observed, { epoch: receipt.observed.epoch, seq: 3 });
+    await adapter.dispose(); adapter = make();
+    snapshot.entries = [];
+    assert.deepEqual(await adapter.receipt(send('first')), receipt);
+    assert.deepEqual(calls, ['session/prompt', 'session/prompt']);
 });
