@@ -7,7 +7,7 @@ import { Buffer } from 'node:buffer'
 import { accessSync, constants, existsSync, statSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import type { SafeLogger } from '../../logging.js'
 import type {
   CursorAcpInbound,
@@ -99,6 +99,7 @@ export class AntigravityAcpClient implements CursorAcpLike {
   private initialConversationClaimed = false
   private readonly sessions = new Map<string, AntigravityAcpClient>()
   private syncedTranscriptMtimeMs = 0
+  private startedAtMs = 0
   private idleTimer?: ReturnType<typeof setTimeout>
   private readonly idleTimeoutMs: number
   private onIdleClose?: () => void
@@ -149,6 +150,16 @@ export class AntigravityAcpClient implements CursorAcpLike {
   }
 
   isReady(): boolean { return this.ready }
+
+  private async readOAuthTokenMtimeMs(): Promise<number> {
+    const configDir = this.brainDir ? dirname(this.brainDir) : join(homedir(), '.gemini/antigravity-cli')
+    try {
+      return (await stat(join(configDir, 'antigravity-oauth-token'))).mtimeMs
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 0
+      throw error
+    }
+  }
 
   private async readTranscriptMtimeMs(conversationId = this.activeConversationId): Promise<number> {
     if (!conversationId) return 0
@@ -270,7 +281,11 @@ export class AntigravityAcpClient implements CursorAcpLike {
       const pending = cached !== undefined && this.spareCwd === cwd ? cached : this.prepareSession(undefined, cwd)
       if (cached !== undefined && this.spareCwd !== cwd) void cached.then(worker => worker.close()).catch(() => undefined)
       this.spare = undefined
-      const worker = await pending
+      let worker = await pending
+      if (pending === cached && await worker.readOAuthTokenMtimeMs() > worker.startedAtMs) {
+        await worker.close()
+        worker = await this.prepareSession(undefined, cwd)
+      }
       const sessionId = worker.activeConversationId!
       if (sessionId === this.activeConversationId || this.sessions.has(sessionId)) {
         await worker.close()
@@ -374,9 +389,21 @@ export class AntigravityAcpClient implements CursorAcpLike {
     try {
       const checkDisk = method === 'session/prompt' && worker && worker.syncedTranscriptMtimeMs > 0
       const stale = checkDisk && await worker.readTranscriptMtimeMs(sessionId) > worker.syncedTranscriptMtimeMs + 50
+      const tokenMtime = method === 'session/prompt' ? await this.readOAuthTokenMtimeMs() : 0
+      const authRefreshed = worker && worker.startedAtMs > 0 && tokenMtime > worker.startedAtMs + 50
+      const spare = this.spare
+      if (tokenMtime && spare) {
+        void spare.then(candidate => {
+          if (this.spare === spare && tokenMtime > candidate.startedAtMs) {
+            this.spare = undefined
+            return candidate.close()
+          }
+        }).catch(() => undefined)
+      }
       const applySelection = method === 'session/prompt' && this.deferredSelections.has(sessionId)
         && !await isUninitializedAntigravityTranscript(sessionId, this.brainDir)
-      if (!worker?.isReady() || stale || applySelection) {
+      if (worker?.currentPromptPending || worker?.unsolicitedTurnActive) return worker
+      if (!worker?.isReady() || stale || authRefreshed || applySelection) {
         const requestedCwd = (params as { cwd?: unknown }).cwd
         const cwd = worker?.cwd ?? this.sessionCwds.get(sessionId) ?? (typeof requestedCwd === 'string' ? requestedCwd : this.cwd)
         this.sessions.delete(sessionId)
@@ -529,6 +556,7 @@ export class AntigravityAcpClient implements CursorAcpLike {
     if (this.skipPermissions) {
       args.push('--dangerously-skip-permissions')
     }
+    this.startedAtMs = Date.now()
     const child = this.spawnAcp(bin, args, this.cwd)
     this.process = child
     this.stdoutBuffer = Buffer.alloc(0)
@@ -814,12 +842,18 @@ export class AntigravityAcpClient implements CursorAcpLike {
           }
           if (this.currentPromptPending !== current) return
           this.syncedTranscriptMtimeMs = mtime
+          const retire = result.status === 'ERROR' && !this.queuedPrompts.length && /UNAUTHENTICATED|\b401\b/i.test(String(result.error ?? ''))
           if (result.status === 'ERROR') {
             current.reject(new AntigravityAcpError('ANTIGRAVITY_TURN_FAILED', String(result.error ?? 'Execution error')))
           } else {
             current.resolve({ stopReason: 'end_turn', response: result.response })
           }
           this.advancePromptQueue()
+          if (retire) {
+            if (this.sessionWorker) this.ready = false
+            else this.activeConversationId = undefined // Keep the coordinator available for other sessions.
+            void this.stopProcess()
+          }
         }
         void finish()
       } else {

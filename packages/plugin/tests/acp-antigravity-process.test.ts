@@ -214,6 +214,62 @@ describe('AntigravityAcpClient', () => {
     expect(processes[1]!.child.kill).toHaveBeenCalled()
   })
 
+  it.each(['token refresh', '401'] as const)('resumes the same conversation on a fresh worker after %s', async reason => {
+    const { mkdtemp, rm, utimes, writeFile } = await import('node:fs/promises')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+    const root = await mkdtemp(join(tmpdir(), 'agy-auth-'))
+    const token = join(root, 'antigravity-oauth-token')
+    const children: ReturnType<typeof fakeProcess>[] = []
+    const writes: Array<[number, string]> = []
+    const client = new AntigravityAcpClient('agy', logger(), (_bin, args) => {
+      const child = fakeProcess()
+      const index = children.push(child) - 1
+      const id = args.includes('--conversation') ? args[args.indexOf('--conversation') + 1] : `new-${index}`
+      child.stdin.on('data', chunk => {
+        const text = JSON.parse(String(chunk)).message.content
+        writes.push([index, text])
+        const result = text === 'expired' ? { status: 'ERROR', error: 'UNAUTHENTICATED (code 401)' } : { status: 'SUCCESS', response: id }
+        child.stdout.write(JSON.stringify({ event: 'result', result }) + '\n')
+      })
+      queueMicrotask(() => child.stdout.write(JSON.stringify({ event: 'init', conversation_id: id }) + '\n'))
+      return child.child
+    }, { brainDir: join(root, 'brain') })
+    try {
+      const now = Date.now()
+      await writeFile(token, '')
+      await utimes(token, new Date(now - 10_000), new Date(now - 10_000))
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(now - 5_000)
+      let sessionId: string
+      try {
+        await client.start()
+        await client.call('session/new', {})
+        const created = await client.call('session/new', {}) as { sessionId: string }
+        sessionId = created.sessionId
+        await client['spare']
+      } finally { clock.mockRestore() }
+
+      const send = (text: string) => client.call('session/prompt', { sessionId, prompt: [{ type: 'text', text }] })
+      await expect(send('before')).resolves.toMatchObject({ response: sessionId })
+      if (reason === 'token refresh') {
+        await utimes(token, new Date(now), new Date(now))
+      } else {
+        await expect(send('expired')).rejects.toThrow('UNAUTHENTICATED')
+        expect(children[1]!.child.kill).toHaveBeenCalledWith('SIGTERM')
+      }
+      await expect(send('after')).resolves.toMatchObject({ response: sessionId })
+      await expect(send('again')).resolves.toMatchObject({ response: sessionId })
+      expect(writes).toEqual(reason === 'token refresh'
+        ? [[1, 'before'], [3, 'after'], [3, 'again']]
+        : [[1, 'before'], [1, 'expired'], [3, 'after'], [3, 'again']])
+      expect(children[1]!.child.kill).toHaveBeenCalledWith('SIGTERM')
+      if (reason === 'token refresh') expect(children[2]!.child.kill).toHaveBeenCalledWith('SIGTERM')
+    } finally {
+      await client.close()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   it('prewarms the selected directory once and preserves claimed sessions', async () => {
     const processes: ReturnType<typeof fakeProcess>[] = []
     const directories: string[] = []

@@ -96423,7 +96423,7 @@ import { Buffer as Buffer6 } from "node:buffer";
 import { accessSync as accessSync3, constants as constants9, existsSync as existsSync4, statSync as statSync6 } from "node:fs";
 import { stat as stat5 } from "node:fs/promises";
 import { homedir as homedir8 } from "node:os";
-import { join as join15 } from "node:path";
+import { dirname as dirname8, join as join15 } from "node:path";
 
 // packages/plugin/src/acp/adapters/antigravity/transcript-loader.ts
 import { promises as fs5, constants as constants8, closeSync, openSync, readSync, realpathSync as realpathSync3, statSync as statSync4 } from "node:fs";
@@ -97392,6 +97392,7 @@ var AntigravityAcpClient = class _AntigravityAcpClient {
   initialConversationClaimed = false;
   sessions = /* @__PURE__ */ new Map();
   syncedTranscriptMtimeMs = 0;
+  startedAtMs = 0;
   idleTimer;
   idleTimeoutMs;
   onIdleClose;
@@ -97420,6 +97421,15 @@ var AntigravityAcpClient = class _AntigravityAcpClient {
   }
   isReady() {
     return this.ready;
+  }
+  async readOAuthTokenMtimeMs() {
+    const configDir = this.brainDir ? dirname8(this.brainDir) : join15(homedir8(), ".gemini/antigravity-cli");
+    try {
+      return (await stat5(join15(configDir, "antigravity-oauth-token"))).mtimeMs;
+    } catch (error62) {
+      if (error62.code === "ENOENT") return 0;
+      throw error62;
+    }
   }
   async readTranscriptMtimeMs(conversationId = this.activeConversationId) {
     if (!conversationId) return 0;
@@ -97541,7 +97551,11 @@ var AntigravityAcpClient = class _AntigravityAcpClient {
       const pending2 = cached2 !== void 0 && this.spareCwd === cwd2 ? cached2 : this.prepareSession(void 0, cwd2);
       if (cached2 !== void 0 && this.spareCwd !== cwd2) void cached2.then((worker2) => worker2.close()).catch(() => void 0);
       this.spare = void 0;
-      const worker = await pending2;
+      let worker = await pending2;
+      if (pending2 === cached2 && await worker.readOAuthTokenMtimeMs() > worker.startedAtMs) {
+        await worker.close();
+        worker = await this.prepareSession(void 0, cwd2);
+      }
       const sessionId2 = worker.activeConversationId;
       if (sessionId2 === this.activeConversationId || this.sessions.has(sessionId2)) {
         await worker.close();
@@ -97640,8 +97654,20 @@ var AntigravityAcpClient = class _AntigravityAcpClient {
     try {
       const checkDisk = method === "session/prompt" && worker && worker.syncedTranscriptMtimeMs > 0;
       const stale = checkDisk && await worker.readTranscriptMtimeMs(sessionId) > worker.syncedTranscriptMtimeMs + 50;
+      const tokenMtime = method === "session/prompt" ? await this.readOAuthTokenMtimeMs() : 0;
+      const authRefreshed = worker && worker.startedAtMs > 0 && tokenMtime > worker.startedAtMs + 50;
+      const spare = this.spare;
+      if (tokenMtime && spare) {
+        void spare.then((candidate) => {
+          if (this.spare === spare && tokenMtime > candidate.startedAtMs) {
+            this.spare = void 0;
+            return candidate.close();
+          }
+        }).catch(() => void 0);
+      }
       const applySelection = method === "session/prompt" && this.deferredSelections.has(sessionId) && !await isUninitializedAntigravityTranscript(sessionId, this.brainDir);
-      if (!worker?.isReady() || stale || applySelection) {
+      if (worker?.currentPromptPending || worker?.unsolicitedTurnActive) return worker;
+      if (!worker?.isReady() || stale || authRefreshed || applySelection) {
         const requestedCwd = params.cwd;
         const cwd2 = worker?.cwd ?? this.sessionCwds.get(sessionId) ?? (typeof requestedCwd === "string" ? requestedCwd : this.cwd);
         this.sessions.delete(sessionId);
@@ -97780,6 +97806,7 @@ var AntigravityAcpClient = class _AntigravityAcpClient {
     if (this.skipPermissions) {
       args.push("--dangerously-skip-permissions");
     }
+    this.startedAtMs = Date.now();
     const child = this.spawnAcp(bin, args, this.cwd);
     this.process = child;
     this.stdoutBuffer = Buffer6.alloc(0);
@@ -98042,12 +98069,18 @@ var AntigravityAcpClient = class _AntigravityAcpClient {
           }
           if (this.currentPromptPending !== current) return;
           this.syncedTranscriptMtimeMs = mtime;
+          const retire = result.status === "ERROR" && !this.queuedPrompts.length && /UNAUTHENTICATED|\b401\b/i.test(String(result.error ?? ""));
           if (result.status === "ERROR") {
             current.reject(new AntigravityAcpError("ANTIGRAVITY_TURN_FAILED", String(result.error ?? "Execution error")));
           } else {
             current.resolve({ stopReason: "end_turn", response: result.response });
           }
           this.advancePromptQueue();
+          if (retire) {
+            if (this.sessionWorker) this.ready = false;
+            else this.activeConversationId = void 0;
+            void this.stopProcess();
+          }
         };
         void finish();
       } else {
@@ -101418,12 +101451,12 @@ function fail5(error62) {
 }
 
 // packages/plugin/src/index.ts
-import { basename as basename10, dirname as dirname11 } from "node:path";
+import { basename as basename10, dirname as dirname12 } from "node:path";
 
 // packages/plugin/src/host-log-store.ts
 import { mkdir as mkdir4, open as open5, readFile as readFile5, rename as rename3, rm as rm4, stat as stat7, writeFile as writeFile3 } from "node:fs/promises";
 import { homedir as homedir10 } from "node:os";
-import { dirname as dirname8, join as join17 } from "node:path";
+import { dirname as dirname9, join as join17 } from "node:path";
 var DEFAULT_MAX_ENTRIES = 1e3;
 var DEFAULT_MAX_FILE_BYTES = 2 * 1024 * 1024;
 var DEFAULT_MAX_BACKUPS = 2;
@@ -101584,7 +101617,7 @@ var HostLogStore = class {
   async appendToDisk(payload) {
     const target3 = this.filePath;
     if (!this.dirEnsured) {
-      await mkdir4(dirname8(target3), { recursive: true, mode: 448 });
+      await mkdir4(dirname9(target3), { recursive: true, mode: 448 });
       this.dirEnsured = true;
     }
     if (!this.sizeVerified) {
@@ -101622,7 +101655,7 @@ var HostLogStore = class {
   async clearDisk() {
     const target3 = this.filePath;
     if (!this.dirEnsured) {
-      await mkdir4(dirname8(target3), { recursive: true, mode: 448 });
+      await mkdir4(dirname9(target3), { recursive: true, mode: 448 });
       this.dirEnsured = true;
     }
     await writeFile3(target3, "", { encoding: "utf8", mode: 384 });
@@ -104767,12 +104800,12 @@ function closeCode(code) {
 import { randomUUID as randomUUID18 } from "node:crypto";
 import { homedir as homedir12 } from "node:os";
 import { lstat as lstat5, realpath as realpath7, stat as stat10 } from "node:fs/promises";
-import { dirname as dirname10, isAbsolute as isAbsolute12, join as join20, parse as parse4, relative as relative5, resolve as resolve10, sep as sep4 } from "node:path";
+import { dirname as dirname11, isAbsolute as isAbsolute12, join as join20, parse as parse4, relative as relative5, resolve as resolve10, sep as sep4 } from "node:path";
 
 // packages/plugin/src/remote-directory-browser.ts
 import { mkdir as mkdir5, readdir as readdir6, stat as stat9 } from "node:fs/promises";
 import { homedir as homedir11, platform as platform3 } from "node:os";
-import { basename as basename9, dirname as dirname9, isAbsolute as isAbsolute11, parse as parse3, resolve as resolve9 } from "node:path";
+import { basename as basename9, dirname as dirname10, isAbsolute as isAbsolute11, parse as parse3, resolve as resolve9 } from "node:path";
 var MAX_ENTRIES = 500;
 async function ensureHostWorkspaceDirectory(path) {
   if (typeof path !== "string" || path.trim() === "" || path.includes("\0") || !isAbsolute11(path) || resolve9(path) === parse3(path).root) {
@@ -104811,7 +104844,7 @@ function crumbs(path) {
   let current = path;
   while (current !== root2) {
     segments.unshift(basename9(current));
-    current = dirname9(current);
+    current = dirname10(current);
   }
   for (const segment of segments) {
     current = resolve9(current, segment);
@@ -105517,7 +105550,7 @@ var HarnessRemoteBridge = class {
       }
       const safeBaseRel = await this.verifyWorkspacePathContainment(sessionWorkspace.root, rawBaseFile, endpoint, sessionWorkspace.cwd);
       const baseCandidate = resolve10(sessionWorkspace.root, safeBaseRel);
-      const baseDir = dirname10(baseCandidate);
+      const baseDir = dirname11(baseCandidate);
       const targetCandidate = resolve10(baseDir, path);
       safeRel = await this.verifyWorkspacePathContainment(sessionWorkspace.root, targetCandidate, endpoint, sessionWorkspace.cwd);
     } else {
@@ -108450,7 +108483,7 @@ function resolveLogProfileName(ctx) {
   const baseDir = ctx.root?.baseDir;
   if (typeof baseDir === "string" && baseDir.trim().length > 0) {
     const trimmed = baseDir.trim();
-    if (basename10(dirname11(trimmed)) === "profiles") {
+    if (basename10(dirname12(trimmed)) === "profiles") {
       const segment = basename10(trimmed);
       if (segment.length > 0) return segment;
     }
