@@ -134,7 +134,7 @@ it('spawns only for prompts, streams each block once, reuses idle workers and re
     await client.call('session/models', { sessionId })
     await client.call('session/selectModel', { sessionId, model: 'opus', reasoningEffort: 'max' })
     expect(children).toHaveLength(0)
-    const prompt = () => client.call('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'hello' }] })
+    const prompt = (timeoutMs?: number) => client.call('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'hello' }] }, timeoutMs)
     const first = prompt()
     await vi.waitFor(() => expect(children[0]?.stdin.readableLength).toBeGreaterThan(0))
     const worker = children[0]!
@@ -166,5 +166,6 @@ it('spawns only for prompts, streams each block once, reuses idle workers and re
     children[2]!.stdout.write(line(result))
     await last
     await vi.waitFor(() => expect(children[2]!.child.kill).toHaveBeenCalled())
+    await expect(prompt(10)).rejects.toMatchObject({ code: 'ACP_TIMEOUT' })
   } finally { await client.close() }
 })

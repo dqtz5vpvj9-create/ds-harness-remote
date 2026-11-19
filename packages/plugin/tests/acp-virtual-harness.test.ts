@@ -820,6 +820,20 @@ describe('AcpVirtualHarness', () => {
             frame: { type: 'chunk', chunk: { type: 'text-delta', text: 'Hello, World!' } },
           })
 
+          for (const status of ['completed', 'failed'] as const) {
+            const callId = `tool-${status}`
+            for (const update of [
+              { sessionUpdate: 'tool_call', callId, status: 'in_progress' },
+              { sessionUpdate: 'tool_call_update', callId, status, output: 'command output' },
+            ]) inboundHandler!({ frame: { method: 'session/update', params: { sessionId, update } } })
+            expect((await iterator.next()).value).toMatchObject({ event: { type: 'tool/call', data: { callId, status: 'running' } } })
+            expect((await iterator.next()).value).toMatchObject({ event: { type: 'tool/call', data: { callId, status: status === 'failed' ? 'failed' : 'finished' } } })
+            expect((await iterator.next()).value).toMatchObject({ event: { type: 'tool/result', data: { message: {
+              id: `${callId}:result`, source: { kind: 'tool', callId },
+              content: [{ type: 'tool-result', toolCallId: callId, content: [{ type: 'text', text: 'command output' }], ...(status === 'failed' ? { isError: true } : {}) }],
+            } } } })
+          }
+
           // Now emit prompt_completed
           inboundHandler!({
             frame: {

@@ -67,7 +67,7 @@ export class ClaudeCliAcpClient implements CursorAcpLike {
     return loadClaudeTranscriptEvents(id, 'claude:' + id, this.options.projectsDir, cwd)
   }
 
-  async call(method: string, params: unknown, timeoutMs = 10 * 60_000): Promise<unknown> {
+  async call(method: string, params: unknown, timeoutMs?: number): Promise<unknown> {
     if (!this.isReady()) await this.start()
     const p = record(params), id = String(p.sessionId ?? '')
     if (method === 'session/list') {
@@ -127,7 +127,9 @@ export class ClaudeCliAcpClient implements CursorAcpLike {
       clearTimeout(worker.idle)
       const result = new Promise<{ stopReason: string }>((resolve, reject) => {
         worker.turn = { resolve, reject, streamed: new Map(), tools: new Set(), partialTools: new Map() }
-        timer = setTimeout(() => { reject(new CursorAcpError('ACP_TIMEOUT', 'Claude prompt timed out.')); void this.stop(session) }, timeoutMs)
+        if (timeoutMs !== undefined && Number.isFinite(timeoutMs)) {
+          timer = setTimeout(() => { reject(new CursorAcpError('ACP_TIMEOUT', 'Claude prompt timed out.')); void this.stop(session) }, timeoutMs)
+        }
         worker.child.stdin.write(JSON.stringify({ type: 'user', session_id: id, parent_tool_use_id: null, message: { role: 'user', content: p.prompt } }) + '\n')
       })
       const completed = await result

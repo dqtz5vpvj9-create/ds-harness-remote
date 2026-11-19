@@ -51,9 +51,23 @@ test('ACP polling skips unchanged writes, appends only the suffix and retains to
         const prior = await adapter.read({ sessionId });
         snapshot.entries = structuredClone(events);
         snapshot.entries[2]!.event.time += 1;
-        const revised = await adapter.read({ sessionId });
-        assert.notEqual(revised.epoch, prior.epoch);
+        const revised = await adapter.read({ sessionId, epoch: prior.epoch });
+        assert.equal(revised.epoch, prior.epoch);
         assert.equal(revised.entries[2]!.event.time, snapshot.entries[2]!.event.time);
+        snapshot.entries.pop();
+        const subscription = new AbortController();
+        const changes = adapter.changes({ sessionId, epoch: prior.epoch, version: prior.version }, subscription.signal);
+        try {
+            const rewrite = (await changes.next()).value!;
+            assert.equal(rewrite.reset, false);
+            assert.deepEqual(rewrite.upserts.map(row => row.event.seq), [3]);
+            assert.deepEqual(rewrite.removed, []);
+            const trimmed = (await changes.next()).value!;
+            assert.equal(trimmed.reset, false);
+            assert.deepEqual(trimmed.upserts, []);
+            assert.deepEqual(trimmed.removed, [events.length]);
+        } finally { subscription.abort(); await changes.return(undefined); }
+        snapshot.entries = events;
         snapshot.title = 'Renamed';
         assert.equal((await adapter.resolve(sessionId)).title, 'Renamed');
         const beforeModels = reads;

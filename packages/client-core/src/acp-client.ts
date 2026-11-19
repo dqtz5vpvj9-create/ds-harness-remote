@@ -22,7 +22,7 @@ export type AcpAgentBackend = 'cursor' | 'antigravity' | 'pi' | 'opencode' | 'cl
  * `session/prompt` blocks until the upstream turn finishes. Keep this well above
  * the default RemoteClientCore timeout (Android uses ~35s for ApiProxy).
  */
-export const ACP_PROMPT_RPC_TIMEOUT_MS = 10 * 60_000
+export const ACP_PROMPT_RPC_TIMEOUT_MS = 60 * 60_000
 
 export interface AcpRemoteSession {
   sessionId: string

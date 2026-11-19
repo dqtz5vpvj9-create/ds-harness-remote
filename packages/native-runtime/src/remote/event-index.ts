@@ -241,6 +241,15 @@ export class SourceEventIndex {
         return seq;
     }
 
+    /** Remove trailing events beyond the current transcript length without rotating the source epoch. */
+    trimFrom(seq: number): void {
+        this.assertEditing();
+        const rows = this.db.prepare('SELECT seq FROM events WHERE seq>=? ORDER BY seq').all(seq);
+        if (!rows.length) return;
+        for (const row of rows) { const id = Number(row.seq); this.removed.add(id); this.upserts.delete(id); }
+        this.db.prepare('DELETE FROM events WHERE seq>=?').run(seq);
+    }
+
     /** An authoritative history rewrite revokes cursors and in-flight older reads. */
     removeFrom(seq: number): void {
         this.assertEditing();

@@ -324,6 +324,9 @@ describe('AntigravityAcpClient', () => {
     const testDir = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-watcher-client-'))
     const brainDir = path.join(testDir, 'conv_watcher_1', '.system_generated/logs')
     await fs.mkdir(brainDir, { recursive: true })
+    await fs.writeFile(path.join(brainDir, 'transcript.jsonl'), JSON.stringify({
+      step_index: 0, type: 'PLANNER_RESPONSE', thinking: 'Previous turn', truncated_fields: ['thinking'],
+    }) + '\n')
     const fake = fakeProcess()
 
     const client = new AntigravityAcpClient('agy-custom', logger(), (_bin, _args) => {
@@ -391,6 +394,9 @@ describe('AntigravityAcpClient', () => {
         },
       },
     })
+
+    const thoughts = inbound.mock.calls.filter(([frame]) => frame.params?.update?.sessionUpdate === 'agent_thought_chunk')
+    expect(thoughts).toHaveLength(1)
 
     await client.close()
     await fs.rm(testDir, { recursive: true, force: true }).catch(() => undefined)

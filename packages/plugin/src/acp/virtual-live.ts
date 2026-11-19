@@ -251,7 +251,7 @@ export class AcpLiveProjection {
         return
       }
       if (kind === 'tool_call_update' && !terminal) return
-      if (kind === 'tool_call' && follow.activeToolCalls.has(callId)) return
+      if (!terminal && kind === 'tool_call' && follow.activeToolCalls.has(callId)) return
       this.pushEvent(follow, 'tool/call', {
         turn: follow.turn,
         step: 1,
@@ -266,8 +266,27 @@ export class AcpLiveProjection {
         toolName,
         status: status === 'completed' ? 'finished' : status === 'failed' ? 'failed' : 'running',
       })
-      if (terminal) follow.activeToolCalls.delete(callId)
-      else follow.activeToolCalls.add(callId)
+      if (terminal) {
+        const value = update.output ?? update.rawOutput ?? update.content
+        const output = piToolResult({
+          status, content: Array.isArray(value) ? value : undefined,
+          rawOutput: Array.isArray(value) ? { content: value } : value,
+        })
+        if (!output.content.length && value != null && !(Array.isArray(value) && value.length === 0)) {
+          output.content.push({ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value) })
+        }
+        this.pushEvent(follow, 'tool/result', {
+          turn: follow.turn, step: 1, message: {
+            id: `${callId}:result`, role: 'user', content: [{
+              type: 'tool-result', toolCallId: callId, content: output.content,
+              ...(output.isError ? { isError: true } : {}),
+            }], source: { kind: 'tool', callId },
+          },
+        })
+        follow.activeToolCalls.delete(callId)
+      } else {
+        follow.activeToolCalls.add(callId)
+      }
       if (session !== undefined) session.updatedAt = Date.now()
       return
     }

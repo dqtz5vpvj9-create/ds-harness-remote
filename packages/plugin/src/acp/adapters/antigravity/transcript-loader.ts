@@ -321,7 +321,7 @@ async function hydrateRecords(conversationId: string, sessionId: string, records
           const nativeReturn = toolIndex < returns.length ? returns[toolIndex] : undefined
           toolIndex += 1
           const missingSettledReturn = settledBatch && returns.length > 0 && nativeReturn === undefined && call.result === undefined
-          const pendingLiveReturn = !settledBatch && returns.length > 0 && nativeReturn === undefined && call.result === undefined
+          const pendingLiveReturn = !settledBatch && nativeReturn === undefined && call.result === undefined
           const output = call.result ?? nativeReturn?.content ?? (missingSettledReturn ? 'Tool execution was interrupted before returning output.' : undefined)
           const header = typeof output === 'string' ? output.replace(/^(?:(?:Created|Completed) At: [^\n]*\n)+/, '') : ''
           const exitCode = /^Command exited with code (-?\d+)\./.exec(header)?.[1]

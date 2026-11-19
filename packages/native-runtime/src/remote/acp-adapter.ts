@@ -261,7 +261,7 @@ export class DirectAcpAdapter implements SourceAdapter {
             || JSON.stringify(session.pendingRequests) !== JSON.stringify(previous.pendingRequests) || session.capabilities.approve !== previous.capabilities.approve;
         const unchanged = graphCurrent && resetAt === old.length && entries.length === old.length && !metadataChanged && legacySnapshot === undefined;
         // The existing projection owns DSH event conversion. Persist its accepted
-        // snapshot atomically, and explicitly reset cursors on a native rewrite.
+        // snapshot atomically, preserving paging cursors across transcript revisions.
         let fingerprints = old;
         if (resetAt < old.length || resetAt < entries.length) {
             fingerprints = old.slice(0, resetAt);
@@ -276,7 +276,7 @@ export class DirectAcpAdapter implements SourceAdapter {
             if (legacySnapshot !== undefined) store.forget('acp/snapshot');
             // Approval and title changes can publish metadata without serializing the history again.
             if (graphCurrent && resetAt === old.length && resetAt === entries.length) return;
-            if (resetAt < old.length) store.removeFrom(resetAt + 1);
+            if (entries.length < old.length) store.trimFrom(entries.length + 1);
             const canResumeDeps = accepted?.deps !== undefined && resetAt > 0 && resetAt === accepted.deps.length;
             const calls = canResumeDeps ? new Map(accepted!.deps!.calls) : new Map<string, string>();
             let turnStart = canResumeDeps ? accepted!.deps!.turnStart : undefined;

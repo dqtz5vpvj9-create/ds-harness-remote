@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { setTimeout as delay } from 'node:timers/promises'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { AntigravityAcpClient, antigravitySpawnEnv } from '../src/acp/adapters/antigravity-process.js'
 import { parseAgyModels } from '../src/acp/adapters/antigravity/models.js'
 
@@ -60,6 +60,33 @@ async function fixture(idleTimeoutMs?: number) {
   cleanup.push(() => client.close())
   return { brainDir, client, latest: (id: string) => children.filter(child => child.id === id).at(-1)! }
 }
+
+it('allows a silent prompt to finish and enforces an explicit inactivity timeout', async () => {
+  const { client, latest } = await fixture()
+  const sessionId = 'initial'
+  await client.call('session/load', { sessionId })
+  const worker = latest(sessionId)
+  const params = { sessionId, prompt: [{ type: 'text', text: 'continue' }] }
+  vi.useFakeTimers()
+  try {
+    const started = once(worker.stdin, 'data')
+    const unlimited = client.call('session/prompt', params)
+    await started
+    vi.advanceTimersByTime(2 * 60 * 60_000)
+    worker.stdout.write('{"event":"result","result":{"status":"SUCCESS"}}\n')
+    await expect(unlimited).resolves.toMatchObject({ stopReason: 'end_turn' })
+
+    const next = once(worker.stdin, 'data')
+    const timed = expect(client.call('session/prompt', params, 100)).rejects.toMatchObject({ code: 'ANTIGRAVITY_REQUEST_TIMEOUT' })
+    await next
+    vi.advanceTimersByTime(80)
+    worker.stdout.write('{"event":"step_update","step_update":{"step_type":"thought","text_delta":"working"}}\n')
+    vi.advanceTimersByTime(80)
+    await expect(client.call('session/prompt', params)).rejects.toMatchObject({ code: 'PROMPT_IN_PROGRESS' })
+    vi.advanceTimersByTime(20)
+    await timed
+  } finally { vi.useRealTimers() }
+})
 
 it.each(['initial', 'loaded'])('reloads %s after an external transcript update', async sessionId => {
   const { brainDir, client, latest } = await fixture()

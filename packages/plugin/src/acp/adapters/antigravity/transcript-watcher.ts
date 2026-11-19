@@ -1,11 +1,11 @@
-import { promises as fs } from 'node:fs'
+import { promises as fs, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { EventEmitter } from 'node:events'
 import { homedir } from 'node:os'
 import type { AntigravityEvents, StepLogRecord } from './types.js'
 
 export class TranscriptWatcher extends EventEmitter {
-  private offset = 0
+  private offset: number | undefined = 0
   private lineRemainder = ''
   private pollTimer?: NodeJS.Timeout
   private closed = false
@@ -15,11 +15,17 @@ export class TranscriptWatcher extends EventEmitter {
   constructor(
     readonly conversationId: string,
     readonly baseDir: string = join(homedir(), '.gemini/antigravity-cli/brain'),
+    options: { startFromEnd?: boolean } = {},
   ) {
     super()
     const brainDir = join(this.baseDir, conversationId, '.system_generated/logs')
     this.transcriptPath = join(brainDir, 'transcript.jsonl')
     this.transcriptFullPath = join(brainDir, 'transcript_full.jsonl')
+    if (options.startFromEnd) {
+      // Capture the boundary before the worker can accept its first prompt.
+      try { this.offset = statSync(this.transcriptPath, { throwIfNoEntry: false })?.size ?? 0 }
+      catch { this.offset = undefined }
+    }
   }
 
   override on<U extends keyof AntigravityEvents>(event: U, listener: AntigravityEvents[U]): this {
@@ -72,6 +78,8 @@ export class TranscriptWatcher extends EventEmitter {
       return
     }
 
+    // A temporarily inaccessible transcript starts at its first observable end.
+    this.offset ??= stat.size
     if (stat.size <= this.offset) return
 
     const handle = await fs.open(this.transcriptPath, 'r')

@@ -70496,7 +70496,7 @@ var AcpLiveProjection = class {
         return;
       }
       if (kind === "tool_call_update" && !terminal) return;
-      if (kind === "tool_call" && follow.activeToolCalls.has(callId)) return;
+      if (!terminal && kind === "tool_call" && follow.activeToolCalls.has(callId)) return;
       this.pushEvent(follow, "tool/call", {
         turn: follow.turn,
         step: 1,
@@ -70507,8 +70507,35 @@ var AcpLiveProjection = class {
         toolName,
         status: status2 === "completed" ? "finished" : status2 === "failed" ? "failed" : "running"
       });
-      if (terminal) follow.activeToolCalls.delete(callId);
-      else follow.activeToolCalls.add(callId);
+      if (terminal) {
+        const value = update.output ?? update.rawOutput ?? update.content;
+        const output2 = piToolResult({
+          status: status2,
+          content: Array.isArray(value) ? value : void 0,
+          rawOutput: Array.isArray(value) ? { content: value } : value
+        });
+        if (!output2.content.length && value != null && !(Array.isArray(value) && value.length === 0)) {
+          output2.content.push({ type: "text", text: typeof value === "string" ? value : JSON.stringify(value) });
+        }
+        this.pushEvent(follow, "tool/result", {
+          turn: follow.turn,
+          step: 1,
+          message: {
+            id: `${callId}:result`,
+            role: "user",
+            content: [{
+              type: "tool-result",
+              toolCallId: callId,
+              content: output2.content,
+              ...output2.isError ? { isError: true } : {}
+            }],
+            source: { kind: "tool", callId }
+          }
+        });
+        follow.activeToolCalls.delete(callId);
+      } else {
+        follow.activeToolCalls.add(callId);
+      }
       if (session2 !== void 0) session2.updatedAt = Date.now();
       return;
     }
@@ -95592,7 +95619,7 @@ var ClaudeCliAcpClient = class {
     if (session2?.fresh && session2.cwd === cwd2 && !await locateClaudeTranscript(id6, this.options.projectsDir, cwd2)) return [];
     return loadClaudeTranscriptEvents(id6, "claude:" + id6, this.options.projectsDir, cwd2);
   }
-  async call(method, params, timeoutMs = 10 * 6e4) {
+  async call(method, params, timeoutMs) {
     if (!this.isReady()) await this.start();
     const p = record2(params), id6 = String(p.sessionId ?? "");
     if (method === "session/list") {
@@ -95655,10 +95682,12 @@ var ClaudeCliAcpClient = class {
       clearTimeout(worker.idle);
       const result = new Promise((resolve11, reject) => {
         worker.turn = { resolve: resolve11, reject, streamed: /* @__PURE__ */ new Map(), tools: /* @__PURE__ */ new Set(), partialTools: /* @__PURE__ */ new Map() };
-        timer2 = setTimeout(() => {
-          reject(new CursorAcpError("ACP_TIMEOUT", "Claude prompt timed out."));
-          void this.stop(session2);
-        }, timeoutMs);
+        if (timeoutMs !== void 0 && Number.isFinite(timeoutMs)) {
+          timer2 = setTimeout(() => {
+            reject(new CursorAcpError("ACP_TIMEOUT", "Claude prompt timed out."));
+            void this.stop(session2);
+          }, timeoutMs);
+        }
         worker.child.stdin.write(JSON.stringify({ type: "user", session_id: id6, parent_tool_use_id: null, message: { role: "user", content: p.prompt } }) + "\n");
       });
       const completed = await result;
@@ -96527,7 +96556,7 @@ async function hydrateRecords(conversationId, sessionId, records, trailingUnflus
           const nativeReturn = toolIndex < returns.length ? returns[toolIndex] : void 0;
           toolIndex += 1;
           const missingSettledReturn = settledBatch && returns.length > 0 && nativeReturn === void 0 && call.result === void 0;
-          const pendingLiveReturn = !settledBatch && returns.length > 0 && nativeReturn === void 0 && call.result === void 0;
+          const pendingLiveReturn = !settledBatch && nativeReturn === void 0 && call.result === void 0;
           const output2 = call.result ?? nativeReturn?.content ?? (missingSettledReturn ? "Tool execution was interrupted before returning output." : void 0);
           const header = typeof output2 === "string" ? output2.replace(/^(?:(?:Created|Completed) At: [^\n]*\n)+/, "") : "";
           const exitCode = /^Command exited with code (-?\d+)\./.exec(header)?.[1];
@@ -96987,18 +97016,25 @@ async function isUninitializedAntigravityTranscript(conversationId, baseDir = jo
 }
 
 // packages/plugin/src/acp/adapters/antigravity/transcript-watcher.ts
-import { promises as fs6 } from "node:fs";
+import { promises as fs6, statSync as statSync5 } from "node:fs";
 import { join as join14 } from "node:path";
 import { EventEmitter as EventEmitter2 } from "node:events";
 import { homedir as homedir7 } from "node:os";
 var TranscriptWatcher = class extends EventEmitter2 {
-  constructor(conversationId, baseDir = join14(homedir7(), ".gemini/antigravity-cli/brain")) {
+  constructor(conversationId, baseDir = join14(homedir7(), ".gemini/antigravity-cli/brain"), options = {}) {
     super();
     this.conversationId = conversationId;
     this.baseDir = baseDir;
     const brainDir = join14(this.baseDir, conversationId, ".system_generated/logs");
     this.transcriptPath = join14(brainDir, "transcript.jsonl");
     this.transcriptFullPath = join14(brainDir, "transcript_full.jsonl");
+    if (options.startFromEnd) {
+      try {
+        this.offset = statSync5(this.transcriptPath, { throwIfNoEntry: false })?.size ?? 0;
+      } catch {
+        this.offset = void 0;
+      }
+    }
   }
   offset = 0;
   lineRemainder = "";
@@ -97049,6 +97085,7 @@ var TranscriptWatcher = class extends EventEmitter2 {
     } catch {
       return;
     }
+    this.offset ??= stat12.size;
     if (stat12.size <= this.offset) return;
     const handle = await fs6.open(this.transcriptPath, "r");
     try {
@@ -97131,7 +97168,6 @@ var TranscriptWatcher = class extends EventEmitter2 {
 };
 
 // packages/plugin/src/acp/adapters/antigravity-process.ts
-var ACP_PROMPT_TIMEOUT_MS2 = 10 * 6e4;
 var ACP_START_TIMEOUT_MS2 = 2e4;
 var SESSION_WORKER_IDLE_MS = 9e4;
 var MAX_STDERR_CAPTURE_BYTES3 = 4 * 1024;
@@ -97444,7 +97480,7 @@ var AntigravityAcpClient = class _AntigravityAcpClient {
           this.resetIdleTimer();
         }
       }
-      return this.sendPrompt(p.sessionId, promptText, timeoutMs ?? ACP_PROMPT_TIMEOUT_MS2);
+      return this.sendPrompt(p.sessionId, promptText, timeoutMs);
     }
     throw new AntigravityAcpError("METHOD_NOT_SUPPORTED", `Method ${method} is not supported by Antigravity ACP adapter.`);
   }
@@ -97632,31 +97668,17 @@ var AntigravityAcpClient = class _AntigravityAcpClient {
     const selected = this.selections.get(sessionId);
     if (selected) this.emitNotification("session/update", { sessionId, update: { sessionUpdate: "model_selection", selected } });
     return new Promise((resolve11, reject) => {
-      const startTimer = () => {
-        const timer3 = setTimeout(() => {
-          if (this.currentPromptPending) {
-            this.currentPromptPending = void 0;
-            this.resetIdleTimer();
-            reject(new AntigravityAcpError("ANTIGRAVITY_REQUEST_TIMEOUT", "Antigravity turn timed out."));
-          }
-        }, timeoutMs);
-        timer3.unref?.();
-        return timer3;
-      };
-      const timer2 = startTimer();
       clearTimeout(this.idleTimer);
-      const pending2 = {
-        sessionId,
-        resolve: resolve11,
-        reject,
-        timer: timer2,
-        refreshTimeout: () => {
-          if (this.currentPromptPending !== pending2) return;
-          clearTimeout(pending2.timer);
-          pending2.timer = startTimer();
-        }
-      };
-      this.currentPromptPending = pending2;
+      let timer2;
+      if (timeoutMs !== void 0 && Number.isFinite(timeoutMs)) {
+        timer2 = setTimeout(() => {
+          this.currentPromptPending = void 0;
+          this.resetIdleTimer();
+          reject(new AntigravityAcpError("ANTIGRAVITY_REQUEST_TIMEOUT", "Antigravity turn timed out."));
+        }, timeoutMs);
+        timer2.unref();
+      }
+      this.currentPromptPending = { sessionId, resolve: resolve11, reject, timer: timer2 };
       const payload = {
         event: "user",
         message: { content: promptText }
@@ -97671,11 +97693,11 @@ var AntigravityAcpClient = class _AntigravityAcpClient {
       this.watcher.stop();
       this.watcher = void 0;
     }
-    const watcher = new TranscriptWatcher(conversationId, this.brainDir);
+    const watcher = new TranscriptWatcher(conversationId, this.brainDir, { startFromEnd: true });
     this.watcher = watcher;
     this.dispatchedThinkingSteps.clear();
+    watcher.on("step", () => this.currentPromptPending?.timer?.refresh());
     watcher.on("thinking", ({ stepIndex, thinking }) => {
-      this.currentPromptPending?.refreshTimeout();
       if (this.dispatchedThinkingSteps.has(stepIndex)) return;
       this.dispatchedThinkingSteps.add(stepIndex);
       const trimmed = thinking?.trim();
@@ -97716,7 +97738,7 @@ var AntigravityAcpClient = class _AntigravityAcpClient {
   handleAgyEvent(event) {
     const eventName = event.event;
     const current = this.currentPromptPending;
-    current?.refreshTimeout();
+    current?.timer?.refresh();
     const sessionId = current?.sessionId ?? this.activeConversationId ?? "default";
     if (eventName === "step_update" && typeof event.step_update === "object" && event.step_update !== null) {
       const step = event.step_update;
@@ -97958,7 +97980,7 @@ function unavailable() {
 
 // packages/plugin/src/acp/adapters/opencode-process.ts
 var ACP_REQUEST_TIMEOUT_MS2 = 6e4;
-var ACP_PROMPT_TIMEOUT_MS3 = 10 * 6e4;
+var ACP_PROMPT_TIMEOUT_MS2 = 10 * 6e4;
 var ACP_START_TIMEOUT_MS3 = 2e4;
 var MAX_ACP_LINE_BYTES2 = 288 * 1024 * 1024;
 var MAX_STDERR_CAPTURE_BYTES4 = 4 * 1024;
@@ -98081,7 +98103,7 @@ var OpencodeAcpClient = class _OpencodeAcpClient {
     const id6 = typeof p.sessionId === "string" ? p.sessionId : void 0;
     if (id6 && this.archivingSessions.has(id6)) throw new OpencodeAcpError("ACP_SESSION_BUSY", "The OpenCode session is being archived.");
     if (id6 && this.archivedSessions.has(id6) && ["session/load", "session/prompt", "dsh/selectModel"].includes(method)) throw new OpencodeAcpError("ACP_SESSION_ARCHIVED", "This OpenCode session is archived.");
-    const budget = timeoutMs ?? (method === "session/prompt" ? ACP_PROMPT_TIMEOUT_MS3 : ACP_REQUEST_TIMEOUT_MS2);
+    const budget = timeoutMs ?? (method === "session/prompt" ? ACP_PROMPT_TIMEOUT_MS2 : ACP_REQUEST_TIMEOUT_MS2);
     if (method === "session/load" && id6) {
       if (this.models.has(id6)) return { sessionId: id6 };
       const pending2 = this.loads.get(id6);

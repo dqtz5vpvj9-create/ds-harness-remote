@@ -113,8 +113,8 @@ describe('TranscriptLoader', () => {
             )
             const toolCalls = events.filter((e) => e.event.type === 'tool/call')
             expect(toolCalls.map((e) => e.event.data)).toMatchObject([
-              { name: 'view_file', callId: '2:view_file' },
-              { name: 'tool', callId: '2:tool' },
+              { name: 'view_file', callId: '2:view_file', status: 'pending' },
+              { name: 'tool', callId: '2:tool', status: 'pending' },
             ])
           },
         },

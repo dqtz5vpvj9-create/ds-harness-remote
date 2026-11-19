@@ -19,7 +19,6 @@ import { effectiveAgySelection } from './antigravity/transcript-loader.js'
 import { TranscriptWatcher } from './antigravity/transcript-watcher.js'
 
 const ACP_REQUEST_TIMEOUT_MS = 60_000
-const ACP_PROMPT_TIMEOUT_MS = 10 * 60_000
 const ACP_START_TIMEOUT_MS = 20_000
 const SESSION_WORKER_IDLE_MS = 90_000
 const MAX_STDERR_CAPTURE_BYTES = 4 * 1024
@@ -105,8 +104,7 @@ export class AntigravityAcpClient implements CursorAcpLike {
     sessionId: string
     resolve: (result: unknown) => void
     reject: (error: Error) => void
-    timer: ReturnType<typeof setTimeout>
-    refreshTimeout: () => void
+    timer: NodeJS.Timeout | undefined
   }
 
   constructor(
@@ -364,7 +362,7 @@ export class AntigravityAcpClient implements CursorAcpLike {
           this.resetIdleTimer()
         }
       }
-      return this.sendPrompt(p.sessionId, promptText, timeoutMs ?? ACP_PROMPT_TIMEOUT_MS)
+      return this.sendPrompt(p.sessionId, promptText, timeoutMs)
     }
 
     throw new AntigravityAcpError('METHOD_NOT_SUPPORTED', `Method ${method} is not supported by Antigravity ACP adapter.`)
@@ -565,7 +563,7 @@ export class AntigravityAcpClient implements CursorAcpLike {
     }
   }
 
-  private sendPrompt(sessionId: string, promptText: string, timeoutMs: number): Promise<unknown> {
+  private sendPrompt(sessionId: string, promptText: string, timeoutMs?: number): Promise<unknown> {
     if (!this.process || this.closed) throw new AntigravityAcpError('ANTIGRAVITY_UNAVAILABLE', 'Antigravity ACP is not ready.')
     if (this.currentPromptPending) {
       throw new AntigravityAcpError('PROMPT_IN_PROGRESS', 'Another prompt is already in progress.')
@@ -573,32 +571,17 @@ export class AntigravityAcpClient implements CursorAcpLike {
     const selected = this.selections.get(sessionId)
     if (selected) this.emitNotification('session/update', { sessionId, update: { sessionUpdate: 'model_selection', selected } })
     return new Promise((resolve, reject) => {
-      const startTimer = () => {
-        const timer = setTimeout(() => {
-          if (this.currentPromptPending) {
-            this.currentPromptPending = undefined
-            this.resetIdleTimer()
-            reject(new AntigravityAcpError('ANTIGRAVITY_REQUEST_TIMEOUT', 'Antigravity turn timed out.'))
-          }
-        }, timeoutMs)
-        timer.unref?.()
-        return timer
-      }
-      const timer = startTimer()
-
       clearTimeout(this.idleTimer)
-      const pending = {
-        sessionId,
-        resolve,
-        reject,
-        timer,
-        refreshTimeout: () => {
-          if (this.currentPromptPending !== pending) return
-          clearTimeout(pending.timer)
-          pending.timer = startTimer()
-        },
+      let timer: NodeJS.Timeout | undefined
+      if (timeoutMs !== undefined && Number.isFinite(timeoutMs)) {
+        timer = setTimeout(() => {
+          this.currentPromptPending = undefined
+          this.resetIdleTimer()
+          reject(new AntigravityAcpError('ANTIGRAVITY_REQUEST_TIMEOUT', 'Antigravity turn timed out.'))
+        }, timeoutMs)
+        timer.unref()
       }
-      this.currentPromptPending = pending
+      this.currentPromptPending = { sessionId, resolve, reject, timer }
 
       const payload = {
         event: 'user',
@@ -614,12 +597,12 @@ export class AntigravityAcpClient implements CursorAcpLike {
       this.watcher.stop()
       this.watcher = undefined
     }
-    const watcher = new TranscriptWatcher(conversationId, this.brainDir)
+    const watcher = new TranscriptWatcher(conversationId, this.brainDir, { startFromEnd: true })
     this.watcher = watcher
     this.dispatchedThinkingSteps.clear()
 
+    watcher.on('step', () => this.currentPromptPending?.timer?.refresh())
     watcher.on('thinking', ({ stepIndex, thinking }) => {
-      this.currentPromptPending?.refreshTimeout()
       if (this.dispatchedThinkingSteps.has(stepIndex)) return
       this.dispatchedThinkingSteps.add(stepIndex)
       const trimmed = thinking?.trim()
@@ -663,7 +646,7 @@ export class AntigravityAcpClient implements CursorAcpLike {
   private handleAgyEvent(event: Record<string, unknown>): void {
     const eventName = event.event
     const current = this.currentPromptPending
-    current?.refreshTimeout()
+    current?.timer?.refresh()
     const sessionId = current?.sessionId ?? this.activeConversationId ?? 'default'
 
     if (eventName === 'step_update' && typeof event.step_update === 'object' && event.step_update !== null) {
