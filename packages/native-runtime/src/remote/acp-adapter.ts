@@ -165,12 +165,13 @@ export class DirectAcpAdapter implements SourceAdapter {
         return identity.nativeId;
     }
     private metadata(value: AcpSourceSnapshot): SourceSession {
-        if (!value.nativeId || !isAbsolute(value.cwd) || !Number.isFinite(value.updatedAt))
+        if (!value.nativeId || !isAbsolute(value.cwd))
             throw new SourceError('HISTORY_UNAVAILABLE', 'The backend returned an invalid source identity.');
         const identity = { machineId: this.machineId, sourceId: this.id, engine: this.engine, nativeId: value.nativeId };
         const rawTitle = value.title.replace(/\s+/gu, ' ').trim() || value.title;
         const title = rawTitle.length <= 240 ? rawTitle : rawTitle.slice(0, 240).replace(/[\uD800-\uDBFF]$/, '');
-        const session: SourceSession = { ...identity, id: sourceSessionId(identity), cwd: value.cwd, title, updatedAt: value.updatedAt,
+        const session: SourceSession = { ...identity, id: sourceSessionId(identity), cwd: value.cwd, title,
+            updatedAt: Number.isFinite(value.updatedAt) ? Math.trunc(value.updatedAt) : 0,
             status: value.pendingRequests?.length ? 'waiting' : value.running ? 'running' : 'idle',
             connection: sourceOnlineConnection(this.catalogById.get(value.nativeId)),
             activeTurnId: value.running ? value.nativeId : null,

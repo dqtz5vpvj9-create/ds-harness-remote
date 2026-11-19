@@ -31,6 +31,18 @@ async function fixture(t: TestContext, nativeId: string, engine: 'antigravity' |
     return { adapter, value, directory, sessionId, reads: () => reads };
 }
 
+test('ACP file modification times reach the catalog and read response as integer milliseconds', async t => {
+    const { adapter, value, sessionId } = await fixture(t, 'timestamp');
+    value.running = true;
+    value.updatedAt = 1795069216735.137;
+    assert.equal((await adapter.list())[0]!.updatedAt, 1795069216735);
+    const { session } = await adapter.read({ sessionId, limit: 1 });
+    assert.equal(session.updatedAt, 1795069216735);
+    assert.ok(Number.isSafeInteger(session.updatedAt));
+    value.updatedAt = NaN;
+    assert.equal((await adapter.list())[0]!.updatedAt, 0);
+});
+
 test('retains lineage with and without a model selection and detects an interior rewrite', async t => {
     const { adapter, value, sessionId } = await fixture(t, 'child');
     value.entries = Array.from({ length: 3000 }, (_, i) => entry(i));
