@@ -90,3 +90,36 @@ test('thread readers share bounded source reconnect backoff while cached history
     await advance(60_000);
     assert.equal(attempts, recovered + 1, 'disposing the source releases its recovery loop');
 });
+
+test('a body revision racing one page is reobserved without putting other threads offline', async t => {
+    const directory = await mkdtemp(join(tmpdir(), 'hhpi-live-race-'));
+    const threads: NativeThread[] = ['live', 'other'].map(id => ({ id, cwd: directory, createdAt: 1, updatedAt: 1, status: { type: 'idle' } }));
+    const turn = { id: 'turn', status: 'completed' as const, startedAt: 1, completedAt: 2 };
+    const item = { id: 'reply', type: 'agentMessage' as const, text: 'early' };
+    const metadata = nativeMetadataFixture(() => [{ turn, items: [item] }]);
+    let bodies = 0;
+    const rpc = {
+        online: true, currentGeneration: 1, connect: async () => ({}), dispose: async () => {},
+        onNotification: () => () => {}, onRequest: () => () => {}, onDisconnect: () => () => {},
+        request: async (method: string, params: Record<string, unknown>) => {
+            if (method === 'thread/list') return { data: threads, nextCursor: null };
+            if (method === 'thread/loaded/list') return { data: threads.map(t => t.id), nextCursor: null };
+            if (method === 'thread/read') return { thread: threads.find(t => t.id === params.threadId) };
+            if (method === 'thread/items/list') {
+                const entry = { turnId: turn.id, item: { ...item } };
+                if (++bodies === 1) item.text = 'latest';
+                return { data: [entry], nextCursor: null };
+            }
+            throw Error('Unexpected ' + method);
+        },
+    } as unknown as CodexRpc;
+    const adapter = new DirectCodexAdapter({ id: 'native', machineId: 'machine', engine: 'codex' }, directory, { rpc, readMetadata: metadata });
+    t.after(async () => { await adapter.dispose(); await rm(directory, { recursive: true, force: true }); });
+    const sessions = await adapter.list();
+    const live = await adapter.read({ sessionId: sessions.find(s => s.nativeId === 'live')!.id });
+    assert.ok(bodies >= 2);
+    assert.match(JSON.stringify(live.entries), /latest/);
+    assert.doesNotMatch(JSON.stringify(live.entries), /"early"/);
+    const other = await adapter.read({ sessionId: sessions.find(s => s.nativeId === 'other')!.id });
+    assert.equal(other.session.connection?.state, 'online');
+});

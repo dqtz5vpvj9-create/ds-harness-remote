@@ -36,6 +36,16 @@ test('lost begin and chunk replies resume the original durable upload after rest
     await assert.rejects(f.service.append({ ...request, offset: 0, data: Buffer.from('abc') }, f.access), /status/);
     await f.service.append({ ...request, offset: 3, data: Buffer.from('def') }, f.access);
     assert.equal((await f.service.finish(request, f.access)).status, 'rejected');
+    await assert.rejects(fileExists(join(f.directory, `${transfer.uploadId}.bin`)), { code: 'ENOENT' });
+});
+test('conflicting publication releases staging bytes and preserves the conflict receipt', async t => {
+    const conflict = { status: 'conflict' as const, operationId: start.operationId, currentVersion: 'newer' };
+    const f = await fixture(t, async () => conflict);
+    const transfer = await f.service.begin({ ...start, bytes: 0 }, f.access), request = { target: binding.target, uploadId: transfer.uploadId };
+    assert.deepEqual(await f.service.finish(request, f.access), conflict);
+    await assert.rejects(fileExists(join(f.directory, `${transfer.uploadId}.bin`)), { code: 'ENOENT' });
+    await f.restart();
+    assert.deepEqual(await f.service.finish(request, f.access), conflict);
 });
 test('upload identity cannot cross an account, source or changed intent', async t => {
     const f = await fixture(t), transfer = await f.service.begin(start, f.access), request = { target: binding.target, uploadId: transfer.uploadId };
@@ -84,6 +94,7 @@ test('status reconciles an unknown commit using the original source receipt with
     assert.equal((await f.service.finish(request, f.access)).status, 'indeterminate');
     await f.restart(); receiptReady = true;
     assert.deepEqual(await f.service.status(request, f.access), { state: 'finished', result: committed });
+    await assert.rejects(fileExists(join(f.directory, `${transfer.uploadId}.bin`)), { code: 'ENOENT' });
     assert.deepEqual(await f.service.finish(request, f.access), committed); assert.equal(commits, 1);
 });
 

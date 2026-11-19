@@ -82,10 +82,29 @@ it('allows a silent prompt to finish and enforces an explicit inactivity timeout
     vi.advanceTimersByTime(80)
     worker.stdout.write('{"event":"step_update","step_update":{"step_type":"thought","text_delta":"working"}}\n')
     vi.advanceTimersByTime(80)
-    await expect(client.call('session/prompt', params)).rejects.toMatchObject({ code: 'PROMPT_IN_PROGRESS' })
+    const skipped = expect(client.call('session/prompt', params)).rejects.toMatchObject({ code: 'ANTIGRAVITY_CANCELLED' })
     vi.advanceTimersByTime(20)
-    await timed
+    await Promise.all([timed, skipped])
   } finally { vi.useRealTimers() }
+})
+
+it('settles an autonomous wakeup before dispatching a waiting user prompt', async () => {
+  const { client, latest } = await fixture()
+  const sessionId = 'initial'
+  await client.call('session/load', { sessionId })
+  const worker = latest(sessionId)
+  const inbound = vi.fn()
+  client.onInbound(inbound)
+  worker.stdout.write('{"event":"step_update","step_update":{"step_type":"thought","text_delta":"background work"}}\n')
+  const prompt = client.call('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'next' }] })
+  expect(worker.stdin.readableLength).toBe(0)
+  const sent = once(worker.stdin, 'data')
+  const result = '{"event":"result","result":{"status":"SUCCESS"}}\n'
+  worker.stdout.write(result)
+  await sent
+  expect(inbound.mock.calls.map(([frame]) => frame.params.update.sessionUpdate)).toEqual(['agent_thought_chunk', 'prompt_completed'])
+  worker.stdout.write(result)
+  await expect(prompt).resolves.toMatchObject({ stopReason: 'end_turn' })
 })
 
 it.each(['initial', 'loaded'])('reloads %s after an external transcript update', async sessionId => {

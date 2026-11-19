@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
  * fixture boundary. Canonical records follow the observed 0.162 paginated format. */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtemp, mkdir, writeFile, appendFile, rm, lstat, realpath, rename } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, appendFile, rm, lstat, realpath, rename, symlink } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -186,6 +186,18 @@ test('history alone and connection-bound verification requests are never invente
 test('a source epoch replacement invalidates an old received question without a reply', async t => {
     const f = await fixture(t); await f.receive(); const page = await f.restart({ resetEpoch: true });
     assert.deepEqual(page.session.pendingRequests, []); assert.equal(f.responses.length, 0); assert.deepEqual(f.writes, []);
+});
+
+test('symlinked rollout evidence remains bound to a file under the native history roots', async t => {
+    const f = await fixture(t), alias = join(f.home, 'sessions', 'alias.jsonl');
+    await symlink(f.path, alias);
+    const anchor = await capturePendingCall(f.home, alias, f.request);
+    assert.ok(anchor);
+    assert.equal(await pendingCallEvidence(f.home, anchor), 'pending');
+    const outside = join(f.home, 'unrelated.jsonl');
+    await rename(f.path, outside);
+    await symlink(outside, f.path);
+    assert.equal(await pendingCallEvidence(f.home, anchor), 'unknown');
 });
 
 test('an incomplete original output cannot confirm a submitted answer or cause a retry', async t => {

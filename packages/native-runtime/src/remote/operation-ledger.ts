@@ -8,7 +8,7 @@ import { sourceSessionId, parseSourceSessionId } from './protocol.ts';
 import { SourceError } from './errors.ts';
 
 interface Outcome { status: 'accepted' | 'rejected' | 'indeterminate'; message: string; retryable?: true }
-interface Stored<R> { fingerprint: string; receipt: R }
+interface Stored<R> { fingerprint: string; receipt: R; notDispatched?: true }
 const hash = (value: unknown): string => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const isOutcome = (value: unknown): value is Outcome => typeof value === 'object' && value !== null
     && ['accepted', 'rejected', 'indeterminate'].includes(String((value as Outcome).status)) && typeof (value as Outcome).message === 'string';
@@ -16,7 +16,8 @@ const isOutcome = (value: unknown): value is Outcome => typeof value === 'object
 /** Shared persistence for native operations and native creation; never stores prompt bodies. */
 export class ReceiptLedger<R extends Outcome> {
     private readonly inFlight = new Map<string, { fingerprint: string; promise: Promise<R> }>();
-    constructor(private readonly directory: string, private readonly persistReceipt: (receipt: R) => R = receipt => receipt) {}
+    constructor(private readonly directory: string, private readonly persistReceipt: (receipt: R) => R = receipt => receipt,
+        private readonly retryBeforeDispatch = false) {}
     /** Read only the durable snapshot, including while this operation is running.
      * Never joins its promise, takes its lock, reconciles or dispatches a write. */
     stored(identity: readonly string[], payload: unknown, valid: (value: unknown) => value is R): Promise<R | null> {
@@ -79,7 +80,7 @@ export class ReceiptLedger<R extends Outcome> {
         if (prior) {
             if (typeof prior.fingerprint !== 'string' || !valid(prior.receipt)) throw new SourceError('TARGET_UNAVAILABLE', 'The stored receipt is invalid. Nothing was sent.');
             if (prior.fingerprint !== fingerprint) throw new SourceError('INVALID_REQUEST', 'An operation ID was reused with different arguments.');
-            if (!recovery?.retry(prior.receipt)) {
+            if (!(this.retryBeforeDispatch && prior.notDispatched === true && prior.receipt.status === 'rejected') && !recovery?.retry(prior.receipt)) {
                 // Correlation reads may prove acceptance. A failed or absent
                 // correlation never authorizes replay of a possibly sent write.
                 const confirmed = prior.receipt.status === 'indeterminate' ? await recovery?.reconcile(prior.receipt).catch(() => undefined) : undefined;
@@ -92,13 +93,15 @@ export class ReceiptLedger<R extends Outcome> {
         // This fsynced uncertainty marker exists before the first external side effect.
         await this.store(key, { fingerprint, receipt: uncertain });
         let receipt: R;
+        let notDispatched = false;
         try { receipt = await execute(); }
         catch (error) {
+            notDispatched = this.retryBeforeDispatch && error instanceof SourceError && error.delivery === 'not-dispatched';
             receipt = error instanceof SourceError && (error.delivery === 'not-dispatched' || ['INVALID_REQUEST', 'UNSUPPORTED'].includes(error.code))
                 ? { ...uncertain, status: 'rejected', message: error.message, ...(error.delivery === 'not-dispatched' && recovery ? { retryable: true as const } : {}) } : uncertain;
         }
         if (!valid(receipt)) throw new SourceError('OUTCOME_UNKNOWN', 'The native source returned a receipt for a different operation.');
-        try { await this.store(key, { fingerprint, receipt }); } catch { return uncertain; }
+        try { await this.store(key, { fingerprint, receipt, ...(notDispatched ? { notDispatched: true } : {}) }); } catch { return uncertain; }
         return receipt;
     }
 }
@@ -139,7 +142,7 @@ export class CreationLedger {
     private protectionRead: Promise<{ targets: Set<string>; unknown: boolean }> | undefined;
     private readonly created = new Set<string>();
     private creating = 0;
-    constructor(private readonly directory: string, private readonly sourceScope: string, private readonly operationDirectories: readonly string[] = []) {
+    constructor(private readonly directory: string, private readonly sourceScope: string, private readonly operationDirectories: readonly string[] = [], retryBeforeDispatch = false) {
         this.receipts = new ReceiptLedger(directory, receipt => {
             if (!receipt.session) return receipt;
             // A durable creation receipt is a target correlation, not a saved
@@ -147,7 +150,7 @@ export class CreationLedger {
             // before publishing a restarted receipt through the v1 wire.
             const { id, machineId, sourceId, engine, nativeId } = receipt.session;
             return { ...receipt, session: { id, machineId, sourceId, engine, nativeId } as NonNullable<SourceCreationReceipt['session']> };
-        });
+        }, retryBeforeDispatch);
     }
     invalidateProtection(): void { this.protectionRead = undefined; }
     protectTarget(nativeId: string): void { this.created.add(nativeId); }

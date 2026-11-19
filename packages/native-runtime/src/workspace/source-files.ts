@@ -1,3 +1,4 @@
+import { imageMimeType } from '../shared/image-mime.ts';
 /** Source-local OS file services. This owner is installed on the source, never the display Host. */
 import { Context } from '@deepseek-ai/cordis';
 import WorkspaceFiles from '@deepseek-ai/dsh-api-workspace-files';
@@ -9,7 +10,7 @@ import type {} from '@deepseek-ai/dsh-api-remote-access/types';
 import { execFile } from 'node:child_process';
 import { constants, chmodSync, mkdirSync } from 'node:fs';
 import { access as canAccess, copyFile, lstat, mkdir, open, readFile, readlink, readdir, rm, rmdir, symlink } from 'node:fs/promises';
-import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, extname, join, isAbsolute, relative, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
 import { MAX_DOCUMENT_BYTES, MAX_EDITABLE_BYTES, workspaceFileManageRequestSchema, workspaceFileSaveRequestSchema,
@@ -71,21 +72,30 @@ export class LocalSourceFileOwner {
         if (options.database !== ':memory:') mkdirSync(dirname(options.database), { recursive: true, mode: 0o700 });
         this.db = new DatabaseSync(options.database);
         if (options.database !== ':memory:') chmodSync(options.database, 0o600);
-        this.db.exec(`PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;
+        this.db.exec(`PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
             CREATE TABLE IF NOT EXISTS source_file_receipts (
                 scope TEXT NOT NULL, workspace TEXT NOT NULL, operation TEXT NOT NULL, request TEXT NOT NULL,
                 result TEXT NOT NULL, PRIMARY KEY(scope,workspace,operation));`);
     }
     workspace(binding: WorkspaceBinding): WorkspaceServices {
         this.signal.throwIfAborted();
-        if (binding.pathStyle !== (process.platform === 'win32' ? 'win32' : 'posix') || !binding.root || resolve(binding.root) !== binding.root) {
-            throw new Rejected('invalid', 'The workspace does not belong to this source filesystem.');
+        if (binding.pathStyle !== (process.platform === 'win32' ? 'win32' : 'posix') || !isAbsolute(binding.root)) {
+            throw new RemoteError('workspace-service/unavailable', 'The workspace does not belong to this source filesystem.', { reason: 'source-mismatch' });
         }
+        binding = { ...binding, root: resolve(binding.root).replace(/^[a-z]:/i, drive => process.platform === 'win32' ? drive.toUpperCase() : drive) };
         const scope = { sessionId: binding.target.sessionId as SessionId, workspaceRoot: binding.root };
         const run = async <T>(action: WorkspaceAction, access: WorkspaceAccess, call: (signal: AbortSignal) => Promise<T>): Promise<T> => {
             const signal = AbortSignal.any([access.signal, this.signal]);
-            await this.check(binding, action, access, signal); const value = await call(signal);
-            await this.check(binding, action, access, signal); return value;
+            await this.check(binding, action, access, signal);
+            try {
+                const value = await call(signal);
+                await this.check(binding, action, access, signal);
+                return value;
+            } catch (error) {
+                if (error instanceof Rejected || error instanceof Conflict) throw new RemoteError('hhpi/source', error.message, {
+                    sourceCode: error instanceof Conflict ? 'STALE_VERSION' : 'INVALID_REQUEST', outcome: 'rejected' });
+                throw error;
+            }
         };
         return { binding, files: {
             read: (path, range, access) => run('read', access, signal => this.files.read(scope, path, range, signal)),
@@ -139,15 +149,16 @@ export class LocalSourceFileOwner {
     private async document(binding: WorkspaceBinding, document: WorkspaceDocumentRef, access: WorkspaceAccess, signal: AbortSignal): Promise<WorkspaceDocument> {
         const path = this.fileDocument(document), scope = { sessionId: binding.target.sessionId as SessionId, workspaceRoot: binding.root };
         const stat = await this.files.stat(scope, path, signal), name = basename(stat.absolutePath), extension = extname(name).slice(1).toLowerCase();
-        const mimeType = mimeTypes[extension] ?? (textExtensions.has(extension) ? 'text/plain' : 'application/octet-stream');
+        let mimeType = mimeTypes[extension] ?? (textExtensions.has(extension) ? 'text/plain' : 'application/octet-stream');
         const size = stat.bytes ?? (await this.fs.lstat(path, { cwd: binding.root }, signal))?.size;
         if (size === undefined) throw new Rejected('not-found', 'The source document no longer exists.');
         let decoded: Pick<WorkspaceDocument, 'text' | 'format'> = { text: null };
-        if (size <= MAX_EDITABLE_BYTES) {
-            const bytes = await this.files.readBytes(scope, path, {}, signal);
+        if (size <= MAX_EDITABLE_BYTES || mimeType === 'application/octet-stream') {
+            const bytes = await this.files.readBytes(scope, path, size <= MAX_EDITABLE_BYTES ? {} : { range: { offset: 0, length: 12 } }, signal);
             const current = await this.files.stat(scope, path, signal);
             if (stat.version !== bytes.version || current.version !== stat.version) throw new Conflict(current.version);
-            decoded = decodeDocument(bytes.data, name, mimeType);
+            if (mimeType === 'application/octet-stream') mimeType = imageMimeType(Buffer.from(bytes.data.buffer, bytes.data.byteOffset, bytes.data.byteLength), name) ?? mimeType;
+            if (size <= MAX_EDITABLE_BYTES) decoded = decodeDocument(bytes.data, name, mimeType);
         }
         let writable = false;
         if (decoded.text !== null) {
@@ -175,9 +186,10 @@ export class LocalSourceFileOwner {
         while (queue.length && result.length < limit && visited < (this.options.maxEntries ?? 20_000)) {
             const directory = queue.shift()!; await this.check(binding, 'read', access, signal);
             for (const item of await readdir(directory, { withFileTypes: true })) {
+                if (item.isDirectory() && ['node_modules', '.pnpm', '.next', '.git'].includes(item.name)) continue;
                 if (++visited > (this.options.maxEntries ?? 20_000)) break;
                 const path = join(directory, item.name);
-                if (item.isDirectory() && item.name !== '.git') queue.push(path);
+                if (item.isDirectory()) queue.push(path);
                 if (relative(binding.root, path).toLocaleLowerCase().includes(query.toLocaleLowerCase())) {
                     const entry = await this.inspect(binding, path, signal); if (entry) result.push(entry); if (result.length >= limit) break;
                 }

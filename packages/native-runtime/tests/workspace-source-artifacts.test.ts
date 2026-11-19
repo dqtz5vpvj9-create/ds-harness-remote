@@ -68,10 +68,12 @@ test('only an original native operation plus exact admitted receipt input can pr
     const f = await fixture(t), uploaded = await f.upload('原文件.txt', Buffer.from('exact file'));
     const native = { call() { throw new Error('Association and preview must never dispatch an Agent command'); } } as unknown as CodexAccessBridge;
     const uploads = new CodexUploads(join(f.directory, 'receipts'), native), operationId = crypto.randomUUID();
+    t.after(() => uploads.close());
     await uploads.associate(binding.target.sessionId, operationId, [uploaded.operationId]);
     const [input] = await uploads.inputs(binding.target.sessionId, [uploaded.operationId]);
     const item = { id: 'native-item', type: 'userMessage', clientId: operationId, content: [input, { type: 'text', text: 'my task' }] };
     const restored = new CodexUploads(join(f.directory, 'receipts'), native), content = restored.content(binding.target.sessionId, item);
+    t.after(() => restored.close());
     assert.equal(content?.[0]?.type, 'file'); assert.deepEqual(content?.[0]?.type === 'file' && content[0].attachment, 'file' in uploaded.value && uploaded.value.file);
     assert.equal(restored.content('another-session', item), undefined);
     assert.equal(restored.content(binding.target.sessionId, { ...item, clientId: 'not-original' }), undefined);

@@ -1,4 +1,6 @@
 import { promises as fs, statSync } from 'node:fs'
+import { StringDecoder } from 'node:string_decoder'
+import { readDelta, sameFile, type FileCursor } from '../transcript-jsonl.js'
 import { join } from 'node:path'
 import { EventEmitter } from 'node:events'
 import { homedir } from 'node:os'
@@ -6,6 +8,11 @@ import type { AntigravityEvents, StepLogRecord } from './types.js'
 
 export class TranscriptWatcher extends EventEmitter {
   private offset: number | undefined = 0
+  private readonly decoder = new StringDecoder('utf8')
+  private reading?: Promise<void>
+  private rescan = false
+  private fullCursor?: FileCursor
+  private readonly fullThinking = new Map<number, string>()
   private lineRemainder = ''
   private pollTimer?: NodeJS.Timeout
   private closed = false
@@ -43,7 +50,7 @@ export class TranscriptWatcher extends EventEmitter {
     if (this.closed) return
     const poll = async () => {
       try {
-        await this.readNewLines()
+        await this.flush()
       } catch {
         // 文件可能尚未创建或临时锁占用，静默重试
       }
@@ -66,8 +73,20 @@ export class TranscriptWatcher extends EventEmitter {
   /**
    * 立即触发一次读取（同步/主动检查）
    */
-  async flush(): Promise<void> {
-    await this.readNewLines()
+  flush(): Promise<void> {
+    if (this.closed) return Promise.resolve()
+    this.rescan = true
+    return this.reading ??= this.drainReads()
+  }
+
+  private async drainReads(): Promise<void> {
+    try {
+      do {
+        this.rescan = false
+        await this.readNewLines()
+        // Cover appends observed by flush callers while the previous read was in flight.
+      } while (this.rescan && !this.closed)
+    } finally { this.reading = undefined }
   }
 
   private async readNewLines(): Promise<void> {
@@ -89,7 +108,7 @@ export class TranscriptWatcher extends EventEmitter {
       const { bytesRead } = await handle.read(buffer, 0, bytesToRead, this.offset)
       this.offset += bytesRead
 
-      const text = this.lineRemainder + buffer.subarray(0, bytesRead).toString('utf-8')
+      const text = this.lineRemainder + this.decoder.write(buffer.subarray(0, bytesRead))
       const lines = text.split('\n')
       this.lineRemainder = lines.pop() ?? ''
 
@@ -111,10 +130,11 @@ export class TranscriptWatcher extends EventEmitter {
       return
     }
 
-    if (Array.isArray(record.truncated_fields) && record.truncated_fields.length > 0) {
+    if (record.type === 'PLANNER_RESPONSE' && record.truncated_fields?.includes('thinking')) {
       record = await this.enrichFromFullTranscript(record)
     }
 
+    if (this.closed) return
     this.emit('step', record)
 
     if (record.type === 'PLANNER_RESPONSE') {
@@ -154,16 +174,18 @@ export class TranscriptWatcher extends EventEmitter {
 
   private async enrichFromFullTranscript(record: StepLogRecord): Promise<StepLogRecord> {
     try {
-      const content = await fs.readFile(this.transcriptFullPath, 'utf-8')
-      const lines = content.split('\n')
-      for (const line of lines) {
-        const trimmed = line.trim()
-        if (!trimmed) continue
-        const full = JSON.parse(trimmed) as StepLogRecord
-        if (full.step_index === record.step_index) {
-          return full
+      const stat = await fs.stat(this.transcriptFullPath)
+      if (!sameFile(this.fullCursor, stat)) {
+        const delta = await readDelta<StepLogRecord>(this.transcriptFullPath, stat, this.fullCursor)
+        if (!delta.append) this.fullThinking.clear()
+        for (const row of delta.records) {
+          if (row.type === 'PLANNER_RESPONSE' && row.thinking && row.step_index >= record.step_index) this.fullThinking.set(row.step_index, row.thinking)
         }
+        this.fullCursor = delta.cursor
       }
+      const thinking = this.fullThinking.get(record.step_index)
+      this.fullThinking.delete(record.step_index)
+      if (thinking) return { ...record, thinking }
     } catch {
       // 容错降级
     }

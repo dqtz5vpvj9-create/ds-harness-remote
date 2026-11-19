@@ -74,7 +74,7 @@ export class SourceWorkspaceRegistry {
         owner.signal.throwIfAborted();
         const paths = registration.value.pathStyle === 'win32' ? win32 : posix;
         if (!paths.isAbsolute(session.cwd)) throw unavailable('unconfigured', 'The original source did not provide an absolute workspace root.');
-        const root = paths.normalize(session.cwd);
+        const root = paths.resolve(session.cwd).replace(/^[a-z]:/i, drive => paths === win32 ? drive.toUpperCase() : drive);
         const binding: WorkspaceBinding = { target: { hostId: target.hostId, sessionId: target.sessionId }, machineId: session.machineId,
             workspaceId: JSON.stringify([registration.value.workspaceId, root]), root, pathStyle: registration.value.pathStyle };
         const services = await waitFor(Promise.resolve(registration.value.create(binding, owner)), AbortSignal.any([access.signal, owner.signal]));

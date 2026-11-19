@@ -35,7 +35,7 @@ export class SourceUploads {
         mkdirSync(options.directory, { recursive: true, mode: 0o700 });
         const database = join(options.directory, 'transfers.sqlite');
         this.db = new DatabaseSync(database); chmodSync(database, 0o600);
-        this.db.exec(`PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;
+        this.db.exec(`PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
             CREATE TABLE IF NOT EXISTS transfers(id TEXT PRIMARY KEY, scope TEXT NOT NULL, binding TEXT NOT NULL,
                 operation TEXT NOT NULL, request TEXT NOT NULL, received INTEGER NOT NULL, state TEXT NOT NULL, result TEXT,
                 UNIQUE(scope,binding,operation));`);
@@ -72,7 +72,7 @@ export class SourceUploads {
         await this.check(binding, access);
         if (!result || result.status === 'indeterminate') return status;
         this.db.prepare('UPDATE transfers SET state=\'finished\',result=? WHERE id=?').run(JSON.stringify(result), row.id);
-        if (result.status === 'applied') await rm(this.path(row.id), { force: true });
+        await rm(this.path(row.id), { force: true });
         return { state: 'finished', result };
     }
     private async track<T>(run: () => Promise<T>): Promise<T> {
@@ -149,8 +149,8 @@ export class SourceUploads {
                     try { result = await this.options.commit(binding, start, this.path(row.id), access); }
                     catch { result = unknown; }
                     this.db.prepare('UPDATE transfers SET state=\'finished\',result=? WHERE id=?').run(JSON.stringify(result), row.id);
+                    if (result.status !== 'indeterminate') await rm(this.path(row.id), { force: true });
                     await this.check(binding, access);
-                    if (result.status === 'applied') await rm(this.path(row.id), { force: true });
                     return result;
                 }, { signal: AbortSignal.any([access.signal, this.signal]) });
             },

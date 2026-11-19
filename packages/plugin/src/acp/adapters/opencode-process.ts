@@ -1,3 +1,4 @@
+import { terminateProcess } from './terminate-process.js'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { Buffer } from 'node:buffer'
 import { realpath } from 'node:fs/promises'
@@ -10,12 +11,13 @@ import { OpencodeNativeApi, opencodeHasNativeApi, opencodeLoopbackPort, opencode
 
 const ACP_REQUEST_TIMEOUT_MS = 60_000
 /** Full agent turns (tools + streaming) routinely exceed the short RPC budget. */
-const ACP_PROMPT_TIMEOUT_MS = 10 * 60_000
+const ACP_PROMPT_TIMEOUT_MS = 30 * 60_000
 const ACP_START_TIMEOUT_MS = 20_000
 const MAX_ACP_LINE_BYTES = 288 * 1024 * 1024
 const MAX_STDERR_CAPTURE_BYTES = 4 * 1024
 
 interface PendingRequest {
+  prompt?: { sessionId: string; approvals: Set<string | number> }
   resolve: (value: unknown) => void
   reject: (error: Error) => void
   timer: ReturnType<typeof setTimeout>
@@ -251,12 +253,18 @@ export class OpencodeAcpClient implements CursorAcpLike {
     for (const handler of this.inboundHandlers) handler(message)
   }
 
+  private resumePromptAfterResponse(id: string | number): void {
+    for (const pending of this.pending.values()) if (pending.prompt?.approvals.delete(id)) pending.timer.refresh()
+  }
+
   async respond(id: string | number, result: unknown): Promise<void> {
     this.write({ jsonrpc: '2.0', id, result })
+    this.resumePromptAfterResponse(id)
   }
 
   async respondError(id: string | number, code: number, message: string): Promise<void> {
     this.write({ jsonrpc: '2.0', id, error: { code, message } })
+    this.resumePromptAfterResponse(id)
   }
 
   onInbound(handler: OpencodeAcpInboundHandler): () => void {
@@ -306,11 +314,14 @@ export class OpencodeAcpClient implements CursorAcpLike {
       const nativeApiSupported = await opencodeHasNativeApi(this.binary, args, this.options.cwd, this.startupAbort.signal)
       const port = nativeApiSupported ? await opencodeLoopbackPort() : undefined
       if (this.closed) throw new OpencodeAcpError('OPENCODE_CLOSED', 'OpenCode ACP was closed.')
-      if (port !== undefined) this.nativeApi = new OpencodeNativeApi(`http://127.0.0.1:${port}`)
-      child = spawn(this.binary, opencodePrivateArgs(args, port), {
-        cwd: this.options.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
-        env: { ...process.env, ...(this.nativeApi ? { OPENCODE_SERVER_USERNAME: 'opencode', OPENCODE_SERVER_PASSWORD: this.nativeApi.password } : {}) },
-      })
+      const api = port === undefined ? undefined : new OpencodeNativeApi(`http://127.0.0.1:${port}`)
+      try {
+        child = spawn(this.binary, opencodePrivateArgs(args, port), {
+          cwd: this.options.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
+          env: { ...process.env, ...(api ? { OPENCODE_SERVER_USERNAME: 'opencode', OPENCODE_SERVER_PASSWORD: api.password } : {}) },
+        })
+      } catch (error) { api?.close(); throw error }
+      this.nativeApi = api
     }
     this.process = child
     this.failureNotified = false
@@ -361,7 +372,12 @@ export class OpencodeAcpClient implements CursorAcpLike {
       this.ready = true
       this.logger?.info('OpenCode ACP ready')
     } catch (error) {
-      child.kill('SIGTERM')
+      if (this.process === child) {
+        this.process = undefined
+        this.nativeApi?.close()
+        this.nativeApi = undefined
+        terminateProcess(child)
+      }
       if (error instanceof OpencodeAcpError) throw error
       throw new OpencodeAcpError('OPENCODE_INITIALIZE_FAILED', 'OpenCode ACP initialization failed.', { cause: error })
     }
@@ -369,13 +385,17 @@ export class OpencodeAcpClient implements CursorAcpLike {
 
   private request(method: string, params: unknown, timeoutMs: number): Promise<unknown> {
     const id = this.nextId++
+    const prompt = method === 'session/prompt' && isRecord(params) && typeof params.sessionId === 'string'
+      ? { sessionId: params.sessionId, approvals: new Set<string | number>() } : undefined
     const result = new Promise<unknown>((resolve, reject) => {
       const timer = setTimeout(() => {
+        if (prompt?.approvals.size) { timer.refresh(); return }
         this.pending.delete(id)
+        if (prompt) void this.call('session/cancel', { sessionId: prompt.sessionId }).catch(() => undefined)
         reject(new OpencodeAcpError('OPENCODE_REQUEST_TIMEOUT', 'OpenCode ACP request timed out.'))
       }, timeoutMs)
       timer.unref?.()
-      this.pending.set(id, { resolve, reject, timer })
+      this.pending.set(id, { resolve, reject, timer, prompt })
     })
     try {
       this.write({ jsonrpc: '2.0', id, method, params })
@@ -441,6 +461,13 @@ export class OpencodeAcpClient implements CursorAcpLike {
       && (typeof value.id === 'string' || typeof value.id === 'number')
       ? { kind: 'request', id: value.id, method: value.method, params }
       : { kind: 'notification', method: value.method, params }
+    if (isRecord(params) && typeof params.sessionId === 'string' && (inbound.kind === 'request' || inbound.method === 'session/update')) {
+      for (const pending of this.pending.values()) {
+        if (pending.prompt?.sessionId !== params.sessionId) continue
+        pending.timer.refresh()
+        if (inbound.kind === 'request') pending.prompt.approvals.add(inbound.id)
+      }
+    }
     if (inbound.kind === 'request' && isRecord(params) && typeof params.sessionId === 'string' && this.loads.has(params.sessionId)) {
       void this.respondError(inbound.id, -32600, 'OpenCode session is not loaded.').catch(() => undefined)
       return
@@ -462,7 +489,7 @@ export class OpencodeAcpClient implements CursorAcpLike {
     this.failPending(new OpencodeAcpError(code, 'OpenCode ACP communication failed.', { cause }))
     const child = this.process
     this.process = undefined
-    child?.kill('SIGTERM')
+    if (child) terminateProcess(child)
     this.logger?.warn('OpenCode ACP communication failed', { code })
     if (!this.closed) this.notifyUnavailable(code)
   }

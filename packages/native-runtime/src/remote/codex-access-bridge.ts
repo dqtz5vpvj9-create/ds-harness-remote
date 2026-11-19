@@ -96,17 +96,17 @@ export class CodexAccessBridge {
                     : response.status === 'accepted' && retainQueueIdentity && queued && typeof queued === 'object'
                         && 'id' in queued && typeof queued.id === 'string' && 'clientUserMessageId' in queued && typeof queued.clientUserMessageId === 'string'
                         ? { queuedSubmission: { id: queued.id, clientUserMessageId: queued.clientUserMessageId } } : undefined;
-            return { status: response.status, message: response.status === 'accepted' ? 'Native request accepted.' : 'Native request rejected.',
+            return { status: response.status, message: response.status === 'accepted' ? 'Native request accepted.' : response.message,
                 ...(target ? { result: target } : { resultUnavailable: true as const }) };
         };
-        const recovery = (targetMethod === 'thread/queue/add' || targetMethod === 'turn/steer') && this.reconcileWrite ? {
-            retry: (value: CodexCallResult): boolean => targetMethod === 'thread/queue/add' && 'retryable' in value && value.retryable === true,
-            reconcile: (): Promise<CodexCallResult | undefined> => this.reconcileWrite!(targetMethod, (payload as [string, Record<string, unknown> | null])[1]),
-        } : undefined;
+        const reconcile = (targetMethod === 'thread/queue/add' || targetMethod === 'turn/steer') && this.reconcileWrite
+            ? () => this.reconcileWrite!(targetMethod, (payload as [string, Record<string, unknown> | null])[1]) : undefined;
         const receipt = lookup
-            ? await this.ledger.lookup([this.sourceId, operationId], payload, value => this.valid(value), recovery?.reconcile)
-            : await this.ledger.run([this.sourceId, operationId], payload, uncertain, value => this.valid(value), work,
-                recovery);
+            ? await this.ledger.lookup([this.sourceId, operationId], payload, value => this.valid(value), reconcile)
+            : await this.ledger.run([this.sourceId, operationId], payload, uncertain, value => this.valid(value), work, {
+                retry: value => value.status === 'rejected' && value.retryable === true,
+                reconcile: reconcile ?? (() => Promise.resolve(undefined)),
+            });
         const current = this.results.get(operationId);
         return receipt ? current?.status === receipt.status ? current : receipt
             : distinguishAbsent ? { status: 'rejected', message: 'This native step has not been attempted.', result: { notAttempted: true } }

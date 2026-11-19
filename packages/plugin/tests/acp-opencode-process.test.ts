@@ -147,16 +147,21 @@ describe('OpencodeAcpClient', () => {
         })
         const requestCount = outbound.length
         await expect(client.call('dsh/selectModel', { sessionId: 'a', model: 'invented' })).rejects.toThrow('unavailable')
-        await expect(client.call('dsh/selectModel', { sessionId: 'a', model: 'provider/b', reasoningEffort: 'invented' })).rejects.toThrow()
         expect(outbound).toHaveLength(requestCount)
-        await expect(client.call('dsh/selectModel', { sessionId: 'a', model: 'provider/b' })).resolves.toMatchObject({ selected: { model: 'provider/b' } })
-        expect(outbound.at(-1)).toMatchObject({ method: format === 'legacy' ? 'session/set_model' : 'session/set_config_option',
-          params: format === 'legacy' ? { sessionId: 'a', modelId: 'provider/b' } : { sessionId: 'a', configId: 'model', value: 'provider/b' } })
-        await expect(client.call('dsh/sessionModels', { sessionId: 'b' })).resolves.toMatchObject({ current: { model: 'provider/a' } })
-        if (format === 'configOptions') {
+        if (format === 'legacy') {
+          await expect(client.call('dsh/selectModel', { sessionId: 'a', model: 'provider/b', reasoningEffort: 'high' })).rejects.toThrow('unavailable')
+          expect(outbound).toHaveLength(requestCount)
+          await expect(client.call('dsh/selectModel', { sessionId: 'a', model: 'provider/b' })).resolves.toMatchObject({ selected: { model: 'provider/b' } })
+          expect(outbound.at(-1)).toMatchObject({ method: 'session/set_model', params: { sessionId: 'a', modelId: 'provider/b' } })
+        } else {
           await expect(client.call('dsh/selectModel', { sessionId: 'a', model: 'provider/b', reasoningEffort: 'high' })).resolves.toMatchObject({ selected: { model: 'provider/b', reasoningEffort: 'high' } })
-          expect(outbound.at(-1)).toMatchObject({ method: 'session/set_config_option', params: { sessionId: 'a', configId: 'effort', value: 'high' } })
+          expect(outbound.slice(requestCount).map(msg => msg.params)).toEqual([
+            { sessionId: 'a', configId: 'model', value: 'provider/b' }, { sessionId: 'a', configId: 'effort', value: 'high' },
+          ])
+          await expect(client.call('dsh/selectModel', { sessionId: 'a', model: 'provider/b', reasoningEffort: 'invented' })).rejects.toThrow('unavailable')
+          expect(outbound).toHaveLength(requestCount + 2)
         }
+        await expect(client.call('dsh/sessionModels', { sessionId: 'b' })).resolves.toMatchObject({ current: { model: 'provider/a' } })
         rejectChange = true
         await expect(client.call('dsh/selectModel', { sessionId: 'a', model: 'provider/a' })).rejects.toThrow()
         await expect(client.call('dsh/sessionModels', { sessionId: 'a' })).resolves.toMatchObject({ current: { model: 'provider/b' } })

@@ -199,7 +199,7 @@ export class DirectCodexAdapter implements SourceAdapter {
         this.stops = [this.rpc.onNotification(value => { this.notification(value); }), this.rpc.onRequest(request => { this.approval(request); }), this.rpc.onDisconnect(() => { this.disconnected(); })];
         // A source lifetime is independent of any Pane. This never cancels its native turn.
         this.timer = setInterval(() => {
-            if (this.disposed || this.now() < this.retryReadsAt) return;
+            if (this.disposed || !this.rpc.online && this.now() < this.retryReadsAt) return;
             for (const owner of this.threads.values()) {
                 if (owner.history && owner.observers === 0 && !owner.refreshing && !owner.preparing && !this.receiptReads.has(owner.native.id) && this.now() - owner.touched > 30_000) {
                     owner.observation.invalidateHistory(); void owner.attachments?.dispose(); owner.history.index.dispose();
@@ -208,7 +208,7 @@ export class DirectCodexAdapter implements SourceAdapter {
                 if (owner.observers === 0) continue;
                 if (!owner.history || !owner.ready || owner.preparing) continue;
                 if (owner.dirty || owner.full || owner.pendingCompletions.size || owner.session.status === 'running' || owner.session.status === 'waiting') {
-                    void this.refresh(owner, owner.full).catch(() => { this.markOffline(owner); });
+                    void this.refresh(owner, owner.full).catch(() => { if (!this.rpc.online) this.markOffline(owner); });
                 }
             }
         }, options.pollMs ?? 250);
@@ -286,16 +286,16 @@ export class DirectCodexAdapter implements SourceAdapter {
     }
     get online(): boolean { return this.rpc.online; }
     private readFailed(): void {
-        if (this.disposed || this.now() < this.retryReadsAt) return;
+        if (this.rpc.online || this.disposed || this.now() < this.retryReadsAt) return;
         const ceiling = Math.min(30_000, 500 * 2 ** Math.min(this.readFailures++, 6));
         this.retryReadsAt = this.now() + Math.ceil(ceiling * (0.75 + 0.25 * this.random()));
     }
     private readRecovered(): void { this.readFailures = 0; this.retryReadsAt = 0; }
     private async connectForRead(): Promise<void> {
         this.lifetime.signal.throwIfAborted();
+        if (this.rpc.online) return;
         if (this.reconnecting) return this.reconnecting;
         if (this.now() < this.retryReadsAt) throw new SourceError('TARGET_UNAVAILABLE', 'The native source is waiting to reconnect.');
-        if (this.rpc.online) return;
         // Every thread reader and catalog shares one recovery probe. A failed
         // source connection never creates one reconnect loop per open thread.
         const work = this.rpc.connect(this.lifetime.signal).then(() => {}).catch((error: unknown) => {
@@ -625,7 +625,7 @@ export class DirectCodexAdapter implements SourceAdapter {
                 }
                 owner.ready = true;
             } catch (error) {
-                owner.ready = false; if (!signal.aborted && !(error instanceof SupersededObservation)) this.markOffline(owner); throw error;
+                owner.ready = false; if (!this.rpc.online && !signal.aborted && !(error instanceof SupersededObservation)) this.markOffline(owner); throw error;
             }
         })().finally(() => {
             preparation.settled = true;
@@ -726,7 +726,7 @@ export class DirectCodexAdapter implements SourceAdapter {
                 signal.throwIfAborted(); await this.refreshNative(owner, true, signal);
             }
         }).then(() => { this.readRecovered(); }, (error: unknown) => {
-            if (!signal.aborted && !(error instanceof SupersededObservation)) this.readFailed(); throw error;
+            if (!this.rpc.online && !signal.aborted && !(error instanceof SupersededObservation)) this.readFailed(); throw error;
         }).finally(() => { if (owner.refreshing === work) delete owner.refreshing; });
         owner.refreshing = work;
         return work;
@@ -846,7 +846,7 @@ export class DirectCodexAdapter implements SourceAdapter {
                     ...(first.predecessorId ? { cursor: { type: 'item', itemId: first.predecessorId } } : {}),
                 }, { signal }));
                 if (page.data.length !== selected.length || page.data.some((entry, i) => entry.turnId !== selected[i]!.turnId || entry.item.id !== selected[i]!.itemId)) {
-                    throw new SourceError('TARGET_UNAVAILABLE', 'The native item page changed while its metadata was being read.');
+                    throw new SupersededObservation();
                 }
                 const terminal = metadata.turns.find(turn => turn.id === first.turnId)?.status !== 'inProgress';
                 accepted.push({ items: selected, entries: page.data, terminal });
@@ -871,7 +871,7 @@ export class DirectCodexAdapter implements SourceAdapter {
                 const page = itemListSchema.parse(await this.rpc.request('thread/items/list', { threadId: owner.native.id,
                     turnId: turn.id, sortDirection: 'asc', limit: 1 }, { signal }));
                 if (page.data.length !== 1 || page.data[0]!.turnId !== turn.id || page.data[0]!.item.id !== first.itemId) {
-                    throw new SourceError('TARGET_UNAVAILABLE', 'The native Review prefix changed while it was being read.');
+                    throw new SupersededObservation();
                 }
                 entry = page.data[0]!;
             }
@@ -907,9 +907,9 @@ export class DirectCodexAdapter implements SourceAdapter {
             const verified = await this.readMetadata(query, signal);
             const identity = (page: NativeMetadataPage) => JSON.stringify([page.coordinates, page.items, page.turns, page.first, page.last, page.hasBefore, page.hasAfter]);
             if (verified.turnDirectory) metadata.turnDirectory = verified.turnDirectory;
-            if (identity(metadata) !== identity(verified)) throw new SourceError('TARGET_UNAVAILABLE', 'The selected native revisions changed during the body read. Existing history is unchanged.');
+            if (identity(metadata) !== identity(verified)) throw new SupersededObservation();
             for (const prefix of prefixes) if (identity(prefix.page) !== identity(await this.readMetadata(prefix.query, signal))) {
-                throw new SourceError('TARGET_UNAVAILABLE', 'The native Review prefix changed during the body read. Existing history is unchanged.');
+                throw new SupersededObservation();
             }
         }
         signal.throwIfAborted();
@@ -1268,7 +1268,7 @@ export class DirectCodexAdapter implements SourceAdapter {
         return seq === undefined || !index ? receipt : { ...receipt, observed: { epoch: index.epoch, seq } };
     }
     private observeAccepted(operation: SourceOperation, nativeId: string): void {
-        if (this.disposed || this.receiptReads.has(nativeId) || this.now() < this.retryReadsAt
+        if (this.disposed || this.receiptReads.has(nativeId) || !this.rpc.online && this.now() < this.retryReadsAt
             || operation.kind !== 'send' && operation.kind !== 'steer') return;
         const work = (async () => {
             const owner = await this.owner(operation.sessionId);
@@ -1527,6 +1527,7 @@ export class DirectCodexAdapter implements SourceAdapter {
         await Promise.all([this.rpc.dispose(), this.metadataReader.dispose(), this.imageReader.dispose(), ...[...this.threads.values()].map(owner => owner.attachments?.dispose())]);
         await Promise.allSettled([...this.receiptReads.values(), ...[...this.threads.values()].flatMap(owner => [owner.preparing, owner.refreshing].filter((work): work is Promise<void> => Boolean(work)))]);
         for (const owner of this.threads.values()) owner.history?.index.dispose();
+        this.uploads?.close();
         this.threads.clear(); this.approvals.clear();
     }
 }

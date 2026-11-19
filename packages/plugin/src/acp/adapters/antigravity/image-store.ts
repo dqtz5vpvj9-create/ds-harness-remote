@@ -6,7 +6,7 @@ import { acpImageContent, parseAcpImage, imageByteLength, type AcpImage } from '
 
 const EXTENSIONS: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' }
 const IMAGE_NAME = /^[0-9a-f-]{36}\.(png|jpg|webp|gif)$/
-const TTL = 24 * 60 * 60 * 1000
+const TTL = 30 * 24 * 60 * 60 * 1000
 export const AGY_IMAGE_ROOT = join(realpathSync(tmpdir()), `dsh-remote-agy-images-${process.getuid?.() ?? 'user'}`)
 let stagingChain = Promise.resolve()
 const sessionFolder = (sessionId: string) => createHash('sha256').update(sessionId).digest('hex')

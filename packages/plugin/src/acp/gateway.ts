@@ -22,7 +22,7 @@ import { discoverClaudeSessions, discoverClaudeWorkspaces, loadClaudeTranscriptE
 import { ClaudeAcpClient } from './adapters/claude-process.js'
 import { HermesAcpClient } from './adapters/hermes-process.js'
 import { PiAcpClient } from './adapters/pi-process.js'
-import { AntigravityAcpClient } from './adapters/antigravity-process.js'
+import { AntigravityAcpClient, AntigravityAcpError } from './adapters/antigravity-process.js'
 import { OpencodeAcpClient, OpencodeAcpError } from './adapters/opencode-process.js'
 import {
   ACP_METHOD_ALLOWLIST,
@@ -31,8 +31,8 @@ import {
   sessionIdFromParams,
   type AllowedAcpMethod,
 } from './method-policy.js'
-import { discoverAntigravitySessions, discoverAntigravityWorkspaces, isUninitializedAntigravityTranscript, loadTranscriptEvents } from './adapters/antigravity/transcript-loader.js'
-import { AcpPeerBridge, type PublishAcpFrame } from './peer-bridge.js'
+import { antigravitySessionCwd, discoverAntigravitySessions, discoverAntigravityWorkspaces, isUninitializedAntigravityTranscript, loadTranscriptEvents } from './adapters/antigravity/transcript-loader.js'
+import { boundAcpFrame, AcpPeerBridge, type PublishAcpFrame } from './peer-bridge.js'
 
 const APPROVAL_TTL_MS = 5 * 60_000
 // A backend that stayed up this long before failing starts a fresh retry budget.
@@ -47,6 +47,8 @@ const ACP_DIRECTORY_ENTRY_LIMIT = 500
 const MAX_BUFFERED_ACP_FRAMES = 200
 const ACP_FRAME_BUFFER_TTL_MS = 5 * 60_000
 const MAX_TURN_CATCH_UP_FRAMES = 120
+const MAX_TURN_CATCH_UP_BYTES = 3 * 1024 * 1024
+type CatchUpBuffer = { bytes: number; frames: Array<{ bytes: number; frame: { method: string; params: unknown } }> }
 const CATCH_UP_SESSION_UPDATES = new Set([
   'agent_thought_chunk',
   'agent_thought',
@@ -113,7 +115,7 @@ export class AcpRemoteGateway {
   private readonly terminalOwners = new Map<string, string>()
   private readonly workspaceTools = new Map<string, AcpWorkspaceTools>()
   private readonly peers = new Map<string, AcpPeerBridge>()
-  private readonly sessionOwners = new Map<string, string>()
+  private readonly sessionOwners = new Map<string, { connectionId: string; acceptsRequests: boolean }>()
   private readonly sessionBackends = new Map<string, string>()
   private readonly sessionPermissions = new Map<string, string>()
   private readonly approvals = new Map<string, PendingApproval>()
@@ -131,10 +133,11 @@ export class AcpRemoteGateway {
   private readonly recentFrames = new Map<string, BufferedAcpFrame[]>()
   /** Per-prompt live updates; attached to prompt_completed when streaming was lossy. */
   private readonly promptsInProgress = new Map<string, PromptTask>()
+  private readonly queuedPrompts = new Map<string, unknown[]>()
   private readonly cancelledSessions = new Set<string>()
   /** Identity fences asynchronous Pi preparation from a later retry of the same session. */
   private readonly preparingPrompts = new Map<string, { cancelled: boolean }>()
-  private readonly turnCatchUp = new Map<string, Array<{ method: string; params: unknown }>>()
+  private readonly turnCatchUp = new Map<string, CatchUpBuffer>()
 
   private startPromise?: Promise<void>
   private readonly startingClients = new Map<CursorAcpLike, ResolvedAcpBackendConfig>()
@@ -273,8 +276,12 @@ export class AcpRemoteGateway {
       const result = await this.callInternal(connectionId, call, assertCurrent)
       assertCurrent()
       return result
-    }
-    finally {
+    } catch (error) {
+      if (error instanceof AntigravityAcpError || error instanceof CursorAcpError || error instanceof OpencodeAcpError) {
+        throw new RpcError(error.code, error.message)
+      }
+      throw error
+    } finally {
       if (reserve) {
         const remaining = (this.opencodeOperations.get(sessionId!) ?? 1) - 1
         if (remaining) this.opencodeOperations.set(sessionId!, remaining)
@@ -469,7 +476,7 @@ export class AcpRemoteGateway {
           for (const item of items) this.sessionCwds.set(item.conversationId, { backend, cwd })
         }
         this.logger.info('ACP session list fetched', { count: items.length })
-        return { items }
+        return { items: items.map(item => this.hasTurnInFlight(item.conversationId) ? { ...item, running: true } : item) }
       }
       if (isCatalogBackend(backend)) {
         const cwd = path ? await this.requireExistingDirectory(path) : undefined
@@ -477,7 +484,7 @@ export class AcpRemoteGateway {
         sessions.sort((a, b) => (Date.parse(b.updatedAt ?? '') || 0) - (Date.parse(a.updatedAt ?? '') || 0)
           || a.sessionId.localeCompare(b.sessionId))
         const offset = typeof call.params.offset === 'number' ? call.params.offset : 0
-        return { items: sessions.slice(offset, offset + limit).map(item => ({ conversationId: item.sessionId, title: item.title ?? 'Untitled Session', createdAt: item.createdAt ?? (Date.parse(item.updatedAt ?? '') || 0), updatedAt: Date.parse(item.updatedAt ?? '') || 0, cwd: item.cwd,
+        return { items: sessions.slice(offset, offset + limit).map(item => ({ conversationId: item.sessionId, ...(this.hasTurnInFlight(item.sessionId) && { running: true }), title: item.title ?? 'Untitled Session', createdAt: item.createdAt ?? (Date.parse(item.updatedAt ?? '') || 0), updatedAt: Date.parse(item.updatedAt ?? '') || 0, cwd: item.cwd,
           ...(item.parentNativeId && { parentNativeId: item.parentNativeId }), ...(item.agentRole && { agentRole: item.agentRole }) })) }
       }
       return { items: [] }
@@ -551,7 +558,7 @@ export class AcpRemoteGateway {
         if (this.sessionOwners.has(sessionId) || this.sessionCwds.has(sessionId) || (bound !== undefined && bound !== requestedBackend)) {
           throw new RpcError('ACP_SESSION_COLLISION', 'The ACP backend returned an existing session identifier.')
         }
-        this.sessionOwners.set(sessionId, connectionId)
+        this.sessionOwners.set(sessionId, { connectionId, acceptsRequests: true })
         this.sessionBackends.set(sessionId, requestedBackend)
         this.sessionCwds.set(sessionId, { backend: requestedBackend, cwd })
       }
@@ -560,6 +567,12 @@ export class AcpRemoteGateway {
 
     const sessionId = sessionIdFromParams(call.method, call.params)
     if (sessionId !== undefined && call.method !== 'session/load') this.requireSessionAccess(connectionId, sessionId, call.method)
+
+    if (sessionId && (call.params.backend ?? this.sessionBackends.get(sessionId) ?? this.defaultBackend()) === 'antigravity'
+      && !this.sessionCwds.has(sessionId) && ['session/load', 'dsh/selectModel', 'dsh/sessionModels', 'dsh/toolCall'].includes(call.method)) {
+      this.requireSessionOwner(connectionId, sessionId)
+      await this.restoreAntigravityCwd(sessionId, assertCurrent)
+    }
 
     if (call.method === 'dsh/toolCall') {
       this.requireSessionOwner(connectionId, sessionId!)
@@ -597,7 +610,7 @@ export class AcpRemoteGateway {
         if (loadedId !== sessionId || (this.sessionBackends.has(loadedId) && targetBackend !== undefined && this.sessionBackends.get(loadedId) !== targetBackend)) {
           throw new RpcError('ACP_SESSION_COLLISION', 'The ACP backend returned a different session identifier.')
         }
-        this.sessionOwners.set(loadedId, connectionId)
+        this.claimSession(connectionId, loadedId)
         if (targetBackend) this.sessionBackends.set(loadedId, targetBackend)
       }
       return sanitizeSessionResult(result)
@@ -645,48 +658,34 @@ export class AcpRemoteGateway {
     // interleaved agent.acp.frame events (Android stays on "正在回复" with no
     // thought/text). Accept immediately and finish via stream updates.
     if (call.method === 'session/prompt' && sessionId !== undefined) {
-      if (this.promptsInProgress.has(sessionId)) throw new RpcError('PROMPT_IN_PROGRESS', 'An ACP reply is already in progress.')
+      if (this.promptsInProgress.has(sessionId)) {
+        if (this.cancelledSessions.has(sessionId)) throw new RpcError('ACP_SESSION_BUSY', 'The ACP turn is being cancelled.')
+        const queue = this.queuedPrompts.get(sessionId) ?? []
+        if (queue.length >= 32) throw new RpcError('RATE_LIMITED', 'The ACP session already has 32 queued prompts.')
+        queue.push(call.params)
+        this.queuedPrompts.set(sessionId, queue)
+        return { accepted: true, stopReason: 'in_progress', queued: true }
+      }
       this.invalidateSessionHistory(sessionId)
       const backend = this.sessionBackends.get(sessionId) ?? this.defaultBackend()
       const task: PromptTask = { backend, client: this.requireAcp(backend) }
       this.promptsInProgress.set(sessionId, task)
       this.cancelledSessions.delete(sessionId)
-      const preparationBackend = this.sessionBackends.get(sessionId)
-      if (preparationBackend === 'pi' || preparationBackend === 'claude' || preparationBackend === 'hermes') {
-        const preparation = { cancelled: false }
-        this.preparingPrompts.set(sessionId, preparation)
-        try {
-          const cwd = await this.catalogSessionCwd(preparationBackend, sessionId)
-          if (preparation.cancelled) return { accepted: false, stopReason: 'cancelled' }
-          assertCurrent()
-          await task.client.call('session/load', { sessionId, cwd, mcpServers: [] })
-          if (preparation.cancelled) return { accepted: false, stopReason: 'cancelled' }
-          assertCurrent()
-        } catch (error) {
-          if (preparation.cancelled) return { accepted: false, stopReason: 'cancelled' }
-          if (this.promptsInProgress.get(sessionId) === task) this.promptsInProgress.delete(sessionId)
-          throw error
-        } finally {
-          if (this.preparingPrompts.get(sessionId) === preparation) {
-            this.preparingPrompts.delete(sessionId)
-            if (preparation.cancelled && this.promptsInProgress.get(sessionId) === task) this.promptsInProgress.delete(sessionId)
-          }
-        }
-      }
+      this.sessionOwners.get(sessionId)!.acceptsRequests = true
       const ownerPeer = this.peers.get(connectionId)
       if (ownerPeer !== undefined && !ownerPeer.hasStreamFor(sessionId)) {
         this.logger?.warn('Cursor prompt started without an open ACP stream', {
           sessionId: shortSessionId(sessionId),
         })
       }
-      this.turnCatchUp.set(sessionId, [])
-      void this.runPromptInBackground(sessionId, call.params, task)
-      return { accepted: true, stopReason: 'in_progress' }
+      return this.startPromptTask(sessionId, call.params, task, assertCurrent)
     }
 
     if (call.method === 'session/cancel' && sessionId !== undefined) {
       this.invalidateSessionHistory(sessionId)
+      this.queuedPrompts.delete(sessionId)
       this.cancelledSessions.add(sessionId)
+      this.sessionOwners.get(sessionId)!.acceptsRequests = false
       const preparation = this.preparingPrompts.get(sessionId)
       if (preparation) {
         // No turn exists upstream yet. Do not send a late cancel into a retry
@@ -694,6 +693,7 @@ export class AcpRemoteGateway {
         preparation.cancelled = true
         this.preparingPrompts.delete(sessionId)
         this.promptsInProgress.delete(sessionId)
+        this.cancelledSessions.delete(sessionId)
         return { stopReason: 'cancelled' }
       }
       const pending = [...this.approvals].filter(([, approval]) => approval.sessionId === sessionId && approval.backend === this.sessionBackends.get(sessionId))
@@ -703,11 +703,61 @@ export class AcpRemoteGateway {
       try {
         return sanitizeSessionResult(await this.requireAcp(this.sessionBackends.get(sessionId)).call(call.method, call.params))
       } finally {
+        if (!this.promptsInProgress.has(sessionId)) this.cancelledSessions.delete(sessionId)
         await Promise.all(pending.map(([, approval]) => approval.client.respondError(approval.upstreamId, -32800, 'ACP session cancelled.').catch(() => undefined)))
       }
     }
     const sessionBackend = sessionId !== undefined ? this.sessionBackends.get(sessionId) : undefined
     return sanitizeSessionResult(await this.requireAcp(typeof call.params.backend === 'string' ? call.params.backend : sessionBackend).call(call.method, call.params))
+  }
+
+  private async restoreAntigravityCwd(sessionId: string, assertCurrent: () => void): Promise<void> {
+    const workspace = await antigravitySessionCwd(sessionId)
+    if (!workspace) return
+    const cwd = await this.requireExistingDirectory(workspace)
+    assertCurrent()
+    this.sessionCwds.set(sessionId, { backend: 'antigravity', cwd })
+  }
+
+  private async startPromptTask(sessionId: string, params: unknown, task: PromptTask, assertCurrent: () => void, queued = false) {
+    const preparationBackend = task.backend
+    if (isCatalogBackend(preparationBackend) || (preparationBackend === 'antigravity' && !this.sessionCwds.has(sessionId))) {
+      const preparation = { cancelled: false }
+      this.preparingPrompts.set(sessionId, preparation)
+      try {
+        if (preparationBackend === 'antigravity') {
+          await this.restoreAntigravityCwd(sessionId, assertCurrent)
+        } else {
+          const cwd = await this.catalogSessionCwd(preparationBackend, sessionId)
+          if (preparation.cancelled) return { accepted: false, stopReason: 'cancelled' }
+          assertCurrent()
+          await task.client.call('session/load', { sessionId, cwd, mcpServers: [] })
+        }
+        if (preparation.cancelled) return { accepted: false, stopReason: 'cancelled' }
+        assertCurrent()
+      } catch (error) {
+        if (preparation.cancelled) return { accepted: false, stopReason: 'cancelled' }
+        if (this.promptsInProgress.get(sessionId) === task) {
+          this.promptsInProgress.delete(sessionId)
+          if (this.queuedPrompts.delete(sessionId) || queued) {
+            await this.publishToSession(sessionId, { method: 'session/update', params: {
+              sessionId, update: { sessionUpdate: 'prompt_failed', code: errorCode(error), message: error instanceof Error ? error.message : undefined },
+            } }).catch(() => undefined)
+          }
+        }
+        throw error
+      } finally {
+        if (this.preparingPrompts.get(sessionId) === preparation) {
+          this.preparingPrompts.delete(sessionId)
+          if (preparation.cancelled && this.promptsInProgress.get(sessionId) === task) this.promptsInProgress.delete(sessionId)
+        }
+      }
+    }
+    this.turnCatchUp.set(sessionId, { bytes: 0, frames: [] })
+    const workspace = this.sessionCwds.get(sessionId)
+    if (task.backend === 'antigravity' && workspace?.backend === task.backend && isRecord(params)) params = { ...params, cwd: workspace.cwd }
+    void this.runPromptInBackground(sessionId, params, task)
+    return { accepted: true, stopReason: 'in_progress' }
   }
 
   private async runPromptInBackground(sessionId: string, params: unknown, task: PromptTask): Promise<void> {
@@ -755,7 +805,7 @@ export class AcpRemoteGateway {
           sessionId,
           update: {
             sessionUpdate: 'prompt_failed',
-            code: errorCode(error),
+            code: errorCode(error), message: error instanceof Error ? error.message : undefined,
             ...(catchUp.length > 0 ? { catchUp } : {}),
           },
         },
@@ -766,7 +816,22 @@ export class AcpRemoteGateway {
         this.invalidateSessionHistory(sessionId)
         // The Client has now been told how the turn ended, so a session whose
         // adapter died can be closed instead of waiting for a producer.
-        if (!this.isSessionBackendReady(sessionId)) await this.failSessionStreams(sessionId)
+        const cancelled = this.cancelledSessions.delete(sessionId)
+        const queue = this.queuedPrompts.get(sessionId)
+        if (!this.isSessionBackendReady(sessionId)) {
+          await this.failSessionStreams(sessionId)
+        } else if (this.closed || cancelled || this.backendInstances.get(task.backend)?.client !== task.client) {
+          this.queuedPrompts.delete(sessionId)
+        } else if (queue?.length) {
+          const nextParams = queue.shift()
+          if (!queue.length) this.queuedPrompts.delete(sessionId)
+          const nextTask = { ...task }
+          this.promptsInProgress.set(sessionId, nextTask)
+          void this.startPromptTask(sessionId, nextParams, nextTask, () => {
+            if (this.closed || this.promptsInProgress.get(sessionId) !== nextTask || this.backendInstances.get(task.backend)?.client !== task.client)
+              throw new RpcError('ACP_SESSION_BUSY', 'The queued prompt no longer owns this session.')
+          }, true).catch(() => undefined)
+        }
       }
     }
   }
@@ -848,6 +913,7 @@ export class AcpRemoteGateway {
   }
 
   private async failSessionStreams(sessionId: string): Promise<void> {
+    this.queuedPrompts.delete(sessionId)
     const sessions = new Set([sessionId])
     await Promise.all([...this.peers.values()].map(peer => peer.failStreams('failed', sessions).catch(() => undefined)))
   }
@@ -862,7 +928,7 @@ export class AcpRemoteGateway {
     if (pending.connectionId !== connectionId) {
       throw new RpcError('CURSOR_APPROVAL_NOT_FOUND', 'The Cursor approval is missing, expired, or belongs to another connection.')
     }
-    if (this.sessionOwners.get(pending.sessionId) !== connectionId
+    if (this.sessionOwners.get(pending.sessionId)?.connectionId !== connectionId
       || this.sessionBackends.get(pending.sessionId) !== pending.backend
       || this.requireAcp(pending.backend) !== pending.client) {
       throw new RpcError('CURSOR_APPROVAL_NOT_FOUND', 'The ACP approval scope is no longer active.')
@@ -883,7 +949,7 @@ export class AcpRemoteGateway {
     void this.workspaceTools.get(connectionId)?.close()
     this.workspaceTools.delete(connectionId)
     for (const [sessionId, owner] of this.sessionOwners) {
-      if (owner === connectionId) this.sessionOwners.delete(sessionId)
+      if (owner.connectionId === connectionId) this.sessionOwners.delete(sessionId)
     }
     for (const [handle, approval] of this.approvals) {
       if (approval.connectionId === connectionId) {
@@ -947,10 +1013,10 @@ export class AcpRemoteGateway {
   private claimSession(connectionId: string, sessionId: string): void {
     const owner = this.sessionOwners.get(sessionId)
     if (owner === undefined) {
-      this.sessionOwners.set(sessionId, connectionId)
+      this.sessionOwners.set(sessionId, { connectionId, acceptsRequests: true })
       return
     }
-    if (owner !== connectionId) {
+    if (owner.connectionId !== connectionId) {
       throw new RpcError('CURSOR_SESSION_OWNED', 'Another Remote connection owns this session.')
     }
   }
@@ -995,6 +1061,7 @@ export class AcpRemoteGateway {
     for (const id of sessions) {
       this.sessionOwners.delete(id)
       this.promptsInProgress.delete(id)
+      this.queuedPrompts.delete(id)
       const preparation = this.preparingPrompts.get(id)
       if (preparation) preparation.cancelled = true
       this.preparingPrompts.delete(id)
@@ -1030,12 +1097,14 @@ export class AcpRemoteGateway {
   async close(): Promise<void> {
     if (this.closed) return
     this.closed = true
+    this.queuedPrompts.clear()
     this.clearBackendRestarts()
     if (this.approvalExpiryTimer !== undefined) clearTimeout(this.approvalExpiryTimer)
     for (const peer of this.peers.values()) await peer.closeAll()
     this.peers.clear()
     this.sessionCwds.clear()
     const terminals = this.workspaceState.dispose().then(() => undefined, () => new RpcError('TERMINAL_CLEANUP_FAILED', 'Some ACP terminal processes could not be stopped.'))
+    this.cancelledSessions.clear()
     this.sessionOwners.clear()
     this.sessionBackends.clear()
     this.recentFrames.clear()
@@ -1173,9 +1242,9 @@ export class AcpRemoteGateway {
 
     const sessionId = incomingId
     const owner = sessionId === undefined ? undefined : this.sessionOwners.get(sessionId)
-    const peer = owner === undefined ? undefined : this.peers.get(owner)
+    const peer = owner === undefined ? undefined : this.peers.get(owner.connectionId)
     const client = this.requireAcp(backend)
-    if (sessionId === undefined || this.cancelledSessions.has(sessionId) || owner === undefined || peer === undefined || boundBackend !== backend
+    if (sessionId === undefined || this.cancelledSessions.has(sessionId) || !owner?.acceptsRequests || peer === undefined || boundBackend !== backend
       || !['session/request_permission', 'cursor/create_plan', 'cursor/ask_question'].includes(message.method)
       || (message.method.startsWith('cursor/') && backend !== 'cursor')) {
       await client.respondError(message.id, -32602, 'The ACP request has no active owner or supported method.')
@@ -1185,7 +1254,7 @@ export class AcpRemoteGateway {
     try {
       if (message.method === 'session/request_permission') {
         options = permissionOptions(message.params)
-        const allowOption = options.find(item => item.kind === 'allow_once')
+        const allowOption = allowPermissionOption(options)
         if (this.sessionPermissions.get(sessionId) === 'danger-full-access' && allowOption) {
           await client.respond(message.id, { outcome: { outcome: 'selected', optionId: allowOption.optionId } })
           return
@@ -1197,7 +1266,7 @@ export class AcpRemoteGateway {
     }
     const requestHandle = randomUUID()
     this.approvals.set(requestHandle, {
-      upstreamId: message.id, connectionId: owner, sessionId, method: message.method,
+      upstreamId: message.id, connectionId: owner.connectionId, sessionId, method: message.method,
       expiresAt: Date.now() + APPROVAL_TTL_MS, backend, client, options,
     })
     this.scheduleApprovalExpiry()
@@ -1216,8 +1285,9 @@ export class AcpRemoteGateway {
   }
 
   private async publishToSession(sessionId: string, frame: { method: string; params: unknown }): Promise<void> {
+    frame = boundAcpFrame(frame)
     this.recordTurnCatchUp(sessionId, frame)
-    const ownerId = this.sessionOwners.get(sessionId)
+    const ownerId = this.sessionOwners.get(sessionId)?.connectionId
     const owner = ownerId === undefined ? undefined : this.peers.get(ownerId)
     // A session belongs to exactly one connection (claimSession rejects a second
     // owner), so its live output must never reach another device. Unclaimed or
@@ -1228,7 +1298,8 @@ export class AcpRemoteGateway {
     }
     try {
       await owner.publishInbound(sessionId, frame)
-    } catch {
+    } catch (error) {
+      if (errorCode(error) === 'RESPONSE_TOO_LARGE') return
       this.bufferFrame(sessionId, frame)
     }
   }
@@ -1243,8 +1314,10 @@ export class AcpRemoteGateway {
       ? update.sessionUpdate
       : undefined
     if (kind === undefined || !CATCH_UP_SESSION_UPDATES.has(kind)) return
-    list.push({ method: frame.method, params: frame.params })
-    while (list.length > MAX_TURN_CATCH_UP_FRAMES) list.shift()
+    const bytes = Buffer.byteLength(JSON.stringify(frame))
+    list.frames.push({ frame, bytes })
+    list.bytes += bytes
+    while (list.frames.length > MAX_TURN_CATCH_UP_FRAMES || list.bytes > MAX_TURN_CATCH_UP_BYTES) list.bytes -= list.frames.shift()!.bytes
   }
 
   private bufferFrame(sessionId: string, frame: { method: string; params: unknown }): void {
@@ -1419,10 +1492,10 @@ export class AcpRemoteGateway {
     if (owner === undefined) {
       // Allow reclaim after the owning peer disconnected; the ACP process still
       // holds the session.
-      this.sessionOwners.set(sessionId, connectionId)
+      this.sessionOwners.set(sessionId, { connectionId, acceptsRequests: true })
       return
     }
-    if (owner !== connectionId && isSessionMutation(method)) {
+    if (owner.connectionId !== connectionId && isSessionMutation(method)) {
       throw new RpcError('CURSOR_SESSION_OWNED', 'Another Remote connection owns this session.')
     }
   }
@@ -1601,10 +1674,14 @@ function permissionOptions(params: unknown): PendingApproval['options'] {
     ids.add(option.optionId)
     return { kind: option.kind, optionId: option.optionId }
   })
-  for (const kind of ['allow_once', 'reject_once']) {
+  for (const kind of ['allow_once', 'allow_always', 'reject_once']) {
     if (options.filter(option => option.kind === kind).length > 1) throw new Error('Ambiguous permission option')
   }
   return options
+}
+
+function allowPermissionOption(options: PendingApproval['options']) {
+  return options.find(option => option.kind === 'allow_once') ?? options.find(option => option.kind === 'allow_always')
 }
 
 function mapPermissionDecision(params: ReturnType<typeof parseRespondEnvelope>, pending: PendingApproval): unknown {
@@ -1612,8 +1689,8 @@ function mapPermissionDecision(params: ReturnType<typeof parseRespondEnvelope>, 
   if (pending.method === 'session/request_permission') {
     if (params.result !== undefined) throw invalid()
     if (params.decision === 'cancel') return undefined
-    const kind = params.decision === 'allow-once' ? 'allow_once' : 'reject_once'
-    const option = pending.options.find(item => item.kind === kind)
+    const option = params.decision === 'allow-once' ? allowPermissionOption(pending.options)
+      : pending.options.find(item => item.kind === 'reject_once')
     if (!option) throw invalid()
     return { outcome: { outcome: 'selected', optionId: option.optionId } }
   }
@@ -1696,7 +1773,7 @@ export function cursorBinaryCandidates(configured: string): string[] {
 }
 
 function errorCode(error: unknown): string {
-  if (error instanceof CursorAcpError || error instanceof OpencodeAcpError || error instanceof RpcError) return error.code
+  if (error instanceof AntigravityAcpError || error instanceof CursorAcpError || error instanceof OpencodeAcpError || error instanceof RpcError) return error.code
   return 'CURSOR_UNAVAILABLE'
 }
 
@@ -1705,10 +1782,10 @@ function shortSessionId(sessionId: string): string {
 }
 
 function takeTurnCatchUp(
-  turnCatchUp: Map<string, Array<{ method: string; params: unknown }>>,
+  turnCatchUp: Map<string, CatchUpBuffer>,
   sessionId: string,
 ): Array<{ method: string; params: unknown }> {
-  const list = turnCatchUp.get(sessionId) ?? []
+  const list = turnCatchUp.get(sessionId)?.frames.map(item => item.frame) ?? []
   turnCatchUp.delete(sessionId)
   return list
 }

@@ -118,7 +118,7 @@ export class ClaudeCliAcpClient implements CursorAcpLike {
       if (file) session.fresh = false
       if (!file && !session.fresh) throw new CursorAcpError('HISTORY_UNAVAILABLE', 'The Claude transcript is unavailable.')
       let worker = session.worker
-      if (worker && (worker.stopping || (file?.stat.mtimeMs ?? 0) !== worker.mtimeMs)) { await this.stop(session); worker = undefined }
+      if (worker && (worker.stopping || Math.abs((file?.stat.mtimeMs ?? 0) - worker.mtimeMs) > 50)) { await this.stop(session); worker = undefined }
       active.signal.throwIfAborted()
       if (!worker) {
         if ([...this.sessions.values()].filter(s => s.worker).length >= 30) throw new CursorAcpError('ACP_PROCESS_LIMIT', 'Too many Claude workers are active.')
@@ -134,10 +134,10 @@ export class ClaudeCliAcpClient implements CursorAcpLike {
       })
       const completed = await result
       if (!active.signal.aborted && session.worker === worker) {
-        file = await locateClaudeTranscript(id, this.options.projectsDir)
+        file = await locateClaudeTranscript(id, this.options.projectsDir, session.cwd)
         worker.mtimeMs = file?.stat.mtimeMs ?? 0
         if (file) session.fresh = false
-        worker.idle = setTimeout(() => { if (!session.active && session.worker === worker) void this.stop(session) }, this.options.idleMs ?? 90_000)
+        worker.idle = setTimeout(() => { if (!session.active && session.worker === worker) void this.stop(session) }, this.options.idleMs ?? 45 * 60_000)
         worker.idle.unref()
       }
       return completed
@@ -169,6 +169,7 @@ export class ClaudeCliAcpClient implements CursorAcpLike {
     const decoder = new StringDecoder('utf8')
     let buffer = ''
     child.stdout.on('data', (chunk: Buffer) => {
+      if (!session.active) worker.idle?.refresh()
       buffer += decoder.write(chunk)
       let end: number
       try {
@@ -209,7 +210,12 @@ export class ClaudeCliAcpClient implements CursorAcpLike {
       }
       if (e.type === 'content_block_stop') {
         const partial = t.partialTools.get(index)
-        if (partial) { tool(partial.id, partial.name, JSON.parse(partial.json || '{}')); t.partialTools.delete(index) }
+        if (partial) {
+          let input: unknown = {}
+          try { input = JSON.parse(partial.json) } catch { /* max_tokens can interrupt a tool input */ }
+          tool(partial.id, partial.name, input)
+          t.partialTools.delete(index)
+        }
       }
     } else if (frame.type === 'assistant' || frame.type === 'user') {
       const content = record(frame.message).content

@@ -1,8 +1,9 @@
+import { imageMimeType } from '../shared/image-mime.ts';
 /** Durable source contract around Remote's existing ACP execution and DSH projection. */
 import { watch, type FSWatcher } from 'node:fs';
 import { homedir } from 'node:os';
 import { createHash } from 'node:crypto';
-import { join, isAbsolute, extname, dirname } from 'node:path';
+import { join, isAbsolute, dirname, relative, sep, basename } from 'node:path';
 import { realpath, stat, readFile, mkdir, glob } from 'node:fs/promises';
 import { writeFileAtomic } from '@deepseek-ai/dsh-atomic-write';
 import type { FileUploadValue } from '@deepseek-ai/dsh-client-file-upload/types';
@@ -38,12 +39,28 @@ const validOutcome = (value: unknown): value is CodexCallResult => !!value && ty
     && 'status' in value && ['accepted', 'rejected', 'indeterminate'].includes(String(value.status))
     && 'message' in value && typeof value.message === 'string';
 
-function imageMimeType(bytes: Buffer, name: string): string | undefined {
-    if (bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return 'image/png';
-    if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
-    if (['GIF87a', 'GIF89a'].includes(bytes.toString('ascii', 0, 6))) return 'image/gif';
-    if (bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP') return 'image/webp';
-    return ({ '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif' } as Record<string, string>)[extname(name).toLowerCase()];
+const unavailablePortCodes = new Set([
+    'ANTIGRAVITY_UNAVAILABLE', 'ANTIGRAVITY_BINARY_UNAVAILABLE', 'CLAUDE_BINARY_UNAVAILABLE', 'CURSOR_UNAVAILABLE',
+    'CURSOR_BINARY_UNAVAILABLE', 'RATE_LIMITED', 'ACP_PROCESS_LIMIT', 'ACP_WORKSPACE_UNAVAILABLE',
+]);
+const invalidPortCodes = new Set([
+    'INVALID_MESSAGE', 'INVALID_PARAMS', 'INVALID_REQUEST', 'BAD_REQUEST', 'METHOD_NOT_ALLOWED', 'METHOD_NOT_SUPPORTED',
+    'METHOD_NOT_FOUND', 'UNSUPPORTED', 'SESSION_MISMATCH', 'SESSION_NOT_FOUND', 'ENOENT', 'ENOTDIR', 'CURSOR_PATH_NOT_ALLOWED',
+    'MODEL_UNAVAILABLE', 'ATTACHMENT_ERROR', 'PROMPT_IN_PROGRESS', 'ACP_SESSION_BUSY', 'ACP_SESSION_ARCHIVED', 'ACP_SESSION_NOT_LOADED',
+]);
+function portError(error: unknown): never {
+    if (error instanceof SourceError || !(error instanceof Error)) throw error;
+    const code = String((error as Error & { code?: string }).code ?? '').replaceAll('-', '_').toUpperCase();
+    if (unavailablePortCodes.has(code)) throw new SourceError('TARGET_UNAVAILABLE', error.message, 'not-dispatched');
+    const untyped = !code || code === 'INTERNAL' || code === 'HISTORY_UNAVAILABLE';
+    const invalidInput = /not found|does not exist|no such (?:file|directory|pending permission)|invalid (?:model|request|argument|session|directory)|(?:directory|binary|executable|model|workspace|transcript|session) (?:is |was )?(?:invalid|unavailable)/i;
+    if (invalidPortCodes.has(code) || untyped && invalidInput.test(error.message))
+        throw new SourceError('INVALID_REQUEST', error.message, 'not-dispatched');
+    throw error;
+}
+
+async function callPort<T>(call: () => Promise<T>): Promise<T> {
+    try { return await call(); } catch (error) { return portError(error); }
 }
 
 type SnapshotEntries = NonNullable<AcpSourceSnapshot['entries']>;
@@ -74,17 +91,22 @@ function eventJson(event: object): string {
     return json;
 }
 
+function inside(root: string, path: string): boolean {
+    const entry = relative(root, path);
+    return entry !== '..' && !entry.startsWith('..' + sep) && !isAbsolute(entry);
+}
+
 async function watchLocalTranscript(engine: DirectAcpConfig['engine'], nativeId: string, signal: AbortSignal, wake: () => void): Promise<FSWatcher | undefined> {
     if (!/^[A-Za-z0-9_-]{1,256}$/.test(nativeId)) return;
     try {
         if (engine === 'claude') {
             const root = await realpath(join(homedir(), '.claude/projects'));
             const file = nativeId + '.jsonl';
-            for await (const relative of glob([`*/${file}`, `*/*/subagents/${file}`], { cwd: root })) {
-                const path = join(root, relative);
-                if (await realpath(path) !== path || !(await stat(path)).isFile()) continue;
+            for await (const entry of glob([`*/${file}`, `*/*/subagents/${file}`], { cwd: root })) {
+                const path = await realpath(join(root, entry));
+                if (!inside(root, path) || !(await stat(path)).isFile()) continue;
                 const watcher = watch(dirname(path), { signal, persistent: false }, (_event, changed) => {
-                    if (!changed || changed === file) wake();
+                    if (!changed || changed === basename(path)) wake();
                 });
                 watcher.on('error', () => watcher.close());
                 return watcher;
@@ -92,8 +114,8 @@ async function watchLocalTranscript(engine: DirectAcpConfig['engine'], nativeId:
             return;
         }
         const brain = await realpath(join(homedir(), '.gemini/antigravity-cli/brain'));
-        const logs = join(brain, nativeId, '.system_generated/logs');
-        if (await realpath(logs) !== logs || !(await stat(logs)).isDirectory() || signal.aborted) return;
+        const logs = await realpath(join(brain, nativeId, '.system_generated/logs'));
+        if (!inside(brain, logs) || !(await stat(logs)).isDirectory() || signal.aborted) return;
         const watcher = watch(logs, { signal, persistent: false }, (_event, filename) => {
             if (!filename || filename === 'transcript.jsonl' || filename === 'transcript_full.jsonl') wake();
         });
@@ -125,8 +147,8 @@ export class DirectAcpAdapter implements SourceAdapter {
         private readonly connect: () => AcpSourcePort, private readonly files: boolean) {
         this.engine = config.engine; this.id = config.id; this.machineId = config.machineId;
         this.operations = new OperationLedger(join(directory, 'operations'));
-        this.creations = new CreationLedger(join(directory, 'creations'), JSON.stringify([this.machineId, this.id, this.engine]));
-        this.controls = new ReceiptLedger(join(directory, 'controls'));
+        this.creations = new CreationLedger(join(directory, 'creations'), JSON.stringify([this.machineId, this.id, this.engine]), [], true);
+        this.controls = new ReceiptLedger(join(directory, 'controls'), undefined, true);
         this.nativeAccess = {
             capabilities: async () => ({ protocolVersion: 'remote-acp-v1', runtime: this.engine === 'claude' ? 'Claude' : 'Antigravity',
                 methods: { 'session/models': 'read', 'session/selectModel': 'write' }, unavailable: {} }),
@@ -173,7 +195,7 @@ export class DirectAcpAdapter implements SourceAdapter {
         const cached = this.catalogById.get(nativeId);
         if (cached) return cached;
         const found = await waitFor(port.resolve(nativeId), signal);
-        if (found?.nativeId !== nativeId) throw new SourceError('HISTORY_UNAVAILABLE', 'The native conversation is unavailable.');
+        if (found?.nativeId !== nativeId) throw new SourceError('HISTORY_UNAVAILABLE', 'The native conversation is unavailable.', 'not-dispatched');
         return this.metadata(found);
     }
     async resumeContext(sessionId: string, signal?: AbortSignal): Promise<SourceResumeContext> {
@@ -380,7 +402,7 @@ export class DirectAcpAdapter implements SourceAdapter {
             if (!requestId || (decision !== 'accept' && decision !== 'decline'))
                 throw new SourceError('INVALID_REQUEST', 'Select a pending request and a single-use decision.');
             return this.operations.run(request, async () => {
-                await port.approve!(nativeId, requestId, decision, this.lifetime.signal);
+                await callPort(() => port.approve!(nativeId, requestId, decision, this.lifetime.signal));
                 this.catalogById.delete(nativeId);
                 return { operationId: request.operationId, sessionId: request.sessionId, status: 'accepted', message: 'The native source accepted the decision.' };
             });
@@ -388,7 +410,6 @@ export class DirectAcpAdapter implements SourceAdapter {
         if (!['send', 'cancel'].includes(request.kind))
             throw new SourceError('UNSUPPORTED', 'This backend does not support the requested operation.');
         if (this.engine === 'claude' && request.images?.length) throw new SourceError('UNSUPPORTED', 'Claude requires text prompts.');
-        await this.refresh(request.sessionId);
         const content: Record<string, unknown>[] = [...(request.text ? [{ type: 'text', text: request.text }] : []),
             ...(request.images ?? []).map(image => ({ type: 'image', mediaType: image.mediaType, data: image.data }))];
         for (const receipt of request.files ?? []) {
@@ -401,8 +422,13 @@ export class DirectAcpAdapter implements SourceAdapter {
             } else content.push({ type: 'text', text: `Attached file ${JSON.stringify(stored.name)}: ${JSON.stringify(stored.path)}` });
         }
         return this.operations.run(request, async () => {
-            await this.port().call(nativeId, request.kind === 'send' ? 'session/prompt' : 'session/cancel',
-                request.kind === 'send' ? { requestId: request.operationId, content } : {}, this.lifetime.signal);
+            if (request.kind === 'send' && !this.catalogById.has(nativeId)) {
+                if (this.port().resolve) await this.resolve(request.sessionId).catch(portError);
+                else if (!(await this.list().catch(portError)).some(session => session.nativeId === nativeId))
+                    throw new SourceError('INVALID_REQUEST', 'The native session was not found.', 'not-dispatched');
+            }
+            await callPort(() => this.port().call(nativeId, request.kind === 'send' ? 'session/prompt' : 'session/cancel',
+                request.kind === 'send' ? { requestId: request.operationId, content } : {}, this.lifetime.signal));
             // Accepted means source admission, not turn completion. A failed
             // refresh cannot turn the confirmed send into a rejected draft.
             void this.refresh(request.sessionId).catch(() => undefined);
@@ -438,12 +464,15 @@ export class DirectAcpAdapter implements SourceAdapter {
     }
     async create(request: SourceCreateRequest) {
         if (request.sourceId !== this.id) throw new SourceError('INVALID_REQUEST', 'This creation belongs to another source.');
-        const cwd = request.cwd ?? this.config.cwd;
-        if (!cwd || !isAbsolute(cwd)) throw new SourceError('INVALID_REQUEST', 'Select an existing source directory.');
-        const path = await realpath(cwd);
-        if (!(await stat(path)).isDirectory()) throw new SourceError('INVALID_REQUEST', 'The source directory is unavailable.');
-        const result = await this.creations.run(request, async () => ({ sourceId: this.id, operationId: request.operationId,
-            status: 'accepted', message: 'The native source created the session.', session: this.metadata(await this.port().create(path, this.lifetime.signal)) }));
+        const result = await this.creations.run(request, async () => {
+            const cwd = request.cwd ?? this.config.cwd;
+            if (!cwd || !isAbsolute(cwd)) throw new SourceError('INVALID_REQUEST', 'Select an existing source directory.', 'not-dispatched');
+            const path = await realpath(cwd).catch(portError);
+            if (!(await stat(path).catch(portError)).isDirectory()) throw new SourceError('INVALID_REQUEST', 'The source directory is unavailable.', 'not-dispatched');
+            const created = await callPort(() => this.port().create(path, this.lifetime.signal));
+            return { sourceId: this.id, operationId: request.operationId, status: 'accepted',
+                message: 'The native source created the session.', session: this.metadata(created) };
+        });
         return result.session ? { ...result, session: await this.resolve(result.session.id) } : result;
     }
     private async control(request: CodexCall, lookup: boolean, signal?: AbortSignal): Promise<CodexCallResult> {
@@ -452,9 +481,9 @@ export class DirectAcpAdapter implements SourceAdapter {
         const params = request.params ?? {}, nativeId = params.sessionId;
         if (typeof nativeId !== 'string') throw new SourceError('INVALID_REQUEST', 'An explicit native session identity is required.');
         const id = sourceSessionId({ machineId: this.machineId, sourceId: this.id, engine: this.engine, nativeId });
-        if (!this.catalogById.has(nativeId)) await this.resolve(id, signal);
         const execute = async (): Promise<CodexCallResult> => {
-            const result = await this.port().call(nativeId, request.method, params, this.lifetime.signal);
+            if (!this.catalogById.has(nativeId)) await this.resolve(id, signal).catch(portError);
+            const result = await callPort(() => this.port().call(nativeId, request.method, params, this.lifetime.signal));
             if (request.method === 'session/selectModel') this.catalogById.delete(nativeId);
             return { status: 'accepted', message: 'The native source confirmed this operation.', result };
         };

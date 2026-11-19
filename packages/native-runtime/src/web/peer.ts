@@ -106,7 +106,12 @@ export class WebPeer implements WebTransport {
         // may itself wait for a data acknowledgement from the opposite lane.
         void Promise.resolve().then(() => this.receive(frame)).then(async () => {
             if (frame.type === 'data') await this.send({ type: 'ack', ticket: frame.ticket });
-        }).catch(() => this.close());
+        }).catch(async () => {
+            if ((frame.type === 'data' && frame.lane === 'socket') || frame.type === 'ws-open' || frame.type === 'ws-close') {
+                await this.send({ type: 'ws-close', id: frame.id, code: 1011, reason: 'WebSocket channel failed' }).catch(() => {});
+                if (frame.type === 'data') await this.send({ type: 'ack', ticket: frame.ticket }).catch(() => {});
+            } else this.close();
+        });
     }
 
     close(): void {

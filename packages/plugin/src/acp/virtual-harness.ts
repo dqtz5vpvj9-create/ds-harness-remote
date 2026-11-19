@@ -11,6 +11,7 @@ import type {
   AcpClientLike,
   AcpDiscoveredSession,
   AcpPermissionPreset,
+  AcpPromptSubmission,
   AcpSessionState,
   FollowState,
   JsonRecord,
@@ -62,6 +63,7 @@ export class AcpVirtualHarness implements RemoteTypertGatewayTarget {
   private readonly eventStreams = new Map<string, AsyncValueQueue>()
   private readonly follows = new Set<FollowState>()
   private readonly pendingApprovals = new Map<string, PendingApproval & { params?: JsonRecord }>()
+  private readonly submittingPrompts = new WeakMap<AcpSessionState, AcpPromptSubmission>()
   private readonly pendingHistory = new Map<string, Promise<void>>()
   private selectedWorkspaceId?: string
   private lastOpenedSessionId?: string
@@ -122,6 +124,7 @@ export class AcpVirtualHarness implements RemoteTypertGatewayTarget {
       permissionSelection: (...args) => owner.permissionSelection(...args),
       rememberOpenedSession: sessionId => owner.rememberOpenedSession(sessionId),
       syncSessionCache: session => owner.syncSessionCache(session),
+      drainQueuedPrompt: (session, follow) => owner.drainQueuedPrompt(session, follow),
     })
     this.events = new AcpEventCarrier({
       get archivedSessionIds() { return owner.archivedSessionIds },
@@ -283,16 +286,17 @@ export class AcpVirtualHarness implements RemoteTypertGatewayTarget {
 
   async sourceCreate(cwd: string, signal: AbortSignal) {
     const result = record(await this.createSession({ cwd }, signal))
-    if (result.ok !== true) throw new Error(String(record(result.error).message ?? 'Native session creation failed.'))
+    if (result.ok !== true) throw Object.assign(new Error(String(record(result.error).message ?? 'Native session creation failed.')), { code: record(result.error).code })
     const id = string(record(result.value).sessionId)
-    if (!id) throw new Error('Native session creation did not return an identity.')
-    return this.sourceSnapshot(nativeAcpId(id, this.backend))
+    const session = id && this.sessions.get(id)
+    if (!session) throw new Error('Native session creation did not return an identity.')
+    return { ...this.describeSession(session), entries: [...session.events] }
   }
 
   /** Explicit native identity: never route controls via preferredSessionId(). */
   async sourceCall(nativeId: string, endpoint: string, args: JsonRecord, signal: AbortSignal) {
     const id = `${sessionPrefix(this.backend)}${nativeId}`
-    if (endpoint === 'session/models' || endpoint === 'session/selectModel') {
+    if (['session/models', 'session/selectModel', 'session/prompt', 'session/cancel'].includes(endpoint)) {
       if (!this.sessions.has(id)) await this.sourceCatalog()
       if (!this.sessions.has(id)) throw new Error('The native session was not found in this backend catalog.')
     } else await this.sourceSnapshot(nativeId)
@@ -481,6 +485,7 @@ export class AcpVirtualHarness implements RemoteTypertGatewayTarget {
     if (this.closed) return
     this.closed = true
     for (const session of this.sessions.values()) {
+      delete session.queuedPrompts
       if (session.hydrated || session.events.length > 0) {
         this.syncSessionCache(session)
       }
@@ -496,7 +501,7 @@ export class AcpVirtualHarness implements RemoteTypertGatewayTarget {
     const follows = [...this.follows]
     this.follows.clear()
     for (const follow of follows) {
-      follow.queue.close()
+      for (const subscriber of follow.subscribers) subscriber.close()
       await follow.close?.().catch(() => undefined)
     }
     this.pendingApprovals.clear()
@@ -635,9 +640,38 @@ export class AcpVirtualHarness implements RemoteTypertGatewayTarget {
     const requestId = typeof request.requestId === 'string' && request.requestId.length > 0
       ? request.requestId
       : undefined
-    await this.live.ensureFollow(session)
-    const follow = [...this.follows].find(f => f.sessionId === sessionId)
-    if (follow !== undefined) {
+    const prompt = { text, images, imageBlocks, requestId }
+    if (!session.running) await this.live.ensureFollow(session)
+    if (this.closed) return failure('session-closed', 'The virtual Harness was closed.')
+    signal.throwIfAborted()
+    if (session.running) {
+      const queue = session.queuedPrompts ??= []
+      if (queue.length >= 32) return failure('rate-limited', 'Too many queued prompts for this session.')
+      queue.push(prompt)
+      return success({ accepted: true, queued: true })
+    }
+    const follow = [...this.follows].find(f => f.sessionId === session.sessionId)
+    if (!follow) return failure('session-closed', 'The session stream closed before submission.')
+    await this.startPrompt(session, prompt, signal, follow)
+    return success({ accepted: true })
+  }
+
+  private drainQueuedPrompt(session: AcpSessionState, follow: FollowState): boolean {
+    const next = session.queuedPrompts?.shift()
+    if (!next || this.closed) return false
+    // startPrompt publishes the new turn synchronously when its follow is already open.
+    void this.startPrompt(session, next, new AbortController().signal, follow).catch(() => {})
+    return true
+  }
+
+  private async startPrompt(session: AcpSessionState, prompt: AcpPromptSubmission, signal: AbortSignal, follow: FollowState): Promise<void> {
+    const { sessionId } = session
+    const { text, images, imageBlocks, requestId } = prompt
+    const continuing = session.running
+    session.running = true
+    this.submittingPrompts.set(session, prompt)
+    try {
+      session.updatedAt = Date.now()
       follow.turn += 1
       follow.stepOpen = true
       this.live.pushEvent(follow, 'turn/start', { turn: follow.turn })
@@ -648,24 +682,38 @@ export class AcpVirtualHarness implements RemoteTypertGatewayTarget {
         content: [...(text ? [{ type: 'text', text }] : []), ...imageBlocks],
         source: requestId ? { kind: 'user', rpcId: requestId } : { kind: 'user' },
       })
+      this.titles.applyPrompt(session, text)
+      session.blank = false
+      session.hydrated = true
+      this.syncSessionCache(session)
+      if (!continuing) this.events.emitRemoteEvent('api-session/status', [sessionId, true])
+      this.publishWorkspaceBaseline()
+      await this.client.prompt(session.acpSessionId, text ?? '', signal, images, this.backend)
+    } catch (error) {
+      if (!this.closed && session.running && this.submittingPrompts.get(session) === prompt) {
+        delete session.queuedPrompts
+        session.running = false
+        session.updatedAt = Date.now()
+        this.live.closeFollowAfterRemoteStreamClosed(follow, { kind: 'error', error: {
+          code: string(record(error).code) ?? 'ACP_PROMPT_FAILED', message: error instanceof Error ? error.message : 'The ACP prompt could not be submitted.',
+        } })
+        this.events.emitRemoteEvent('api-session/status', [sessionId, false])
+        this.publishWorkspaceBaseline()
+      }
+      throw error
+    } finally {
+      if (this.submittingPrompts.get(session) === prompt) this.submittingPrompts.delete(session)
     }
-    this.titles.applyPrompt(session, text)
-    session.blank = false
-    session.hydrated = true
-    session.running = true
-    session.updatedAt = Date.now()
-    this.syncSessionCache(session)
-    this.events.emitRemoteEvent('api-session/status', [sessionId, true])
-    this.publishWorkspaceBaseline()
-    await this.client.prompt(session.acpSessionId, text ?? '', signal, images, this.backend)
-    return success({ accepted: true })
   }
 
   private async cancel(request: JsonRecord, signal: AbortSignal): Promise<unknown> {
     const sessionId = extractSessionId(request)
     const session = this.ensureSessionRegistered(sessionId) ?? this.sessions.get(sessionId)
     if (session === undefined) return failure('session-not-found', 'The Session was not found.')
+    delete session.queuedPrompts
+    this.submittingPrompts.delete(session)
     await this.client.cancel(session.acpSessionId, signal)
+    delete session.queuedPrompts
     session.running = false
     for (const follow of this.follows) {
       if (follow.sessionId === sessionId) {
@@ -714,7 +762,7 @@ export class AcpVirtualHarness implements RemoteTypertGatewayTarget {
   }
 
   private async hydrateSession(session: AcpSessionState): Promise<void> {
-    if (this.backend === 'cursor' || session.blank || (session.events.length > 0 && !session.staleHistory)) return
+    if (session.running || this.backend === 'cursor' || session.blank || (session.events.length > 0 && !session.staleHistory)) return
     const cached = this.historyCache.getFresh(session.sessionId)
     if (cached !== undefined && (!Number.isFinite(session.updatedAt) || session.updatedAt === cached.hostUpdatedAt)) {
       this.restoreCachedSession(session, cached, false)

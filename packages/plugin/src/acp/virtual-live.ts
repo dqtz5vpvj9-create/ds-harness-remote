@@ -31,6 +31,7 @@ import {
 export interface AcpLiveProjectionContext {
   readonly ensureSessionRegistered: (sessionId: string) => AcpSessionState | undefined
   readonly sessions: Map<string, AcpSessionState>
+  readonly drainQueuedPrompt: (session: AcpSessionState, follow: FollowState) => boolean
   readonly hydrateSession: (session: AcpSessionState) => Promise<void>
   readonly historyPage: (session: AcpSessionState, options?: { beforeSeq?: number; throughSeq?: number; limit?: number; }) => { assistantStream: { revision: number; }; activeTurnId?: string | undefined; header: { version: number; id: string; createdAt: number; cwd: string; isSeeded: boolean; }; cursor: number; nextTurn: number; records: { type: "event"; event: NativeEvent; }[]; hasMore: boolean; }
   readonly follows: Set<FollowState>
@@ -54,6 +55,8 @@ export interface AcpLiveProjectionContext {
 }
 
 export class AcpLiveProjection {
+  private readonly openingFollows = new Map<string, Promise<FollowState>>()
+
   constructor(private readonly context: AcpLiveProjectionContext) {}
 
   async sessionFollow(request: JsonRecord, signal: AbortSignal): Promise<AsyncIterable<unknown>> {
@@ -62,25 +65,12 @@ export class AcpLiveProjection {
     if (session === undefined) throw new Error('The Session was not found.')
     await this.context.hydrateSession(session)
     this.context.rememberOpenedSession?.(session.sessionId)
+    const follow = await this.ensureFollow(session, false)
     const history = this.context.historyPage(session, {
       limit: optionalPositiveInteger(request.maxMessages) ?? 50,
     })
     const queue = new AsyncValueQueue(signal)
-    const follow: FollowState = {
-      sessionId,
-      acpSessionId: session.acpSessionId,
-      queue,
-      nextSeq: session.events.length,
-      turn: Math.max(0, ...session.events.map(entry => (isRecord(entry.event.data) && typeof entry.event.data.turn === 'number' ? entry.event.data.turn : 0))),
-      stepOpen: session.running,
-      streamActive: false,
-      assistantStreamRevision: 0,
-      accumulatedText: '',
-      activeToolCalls: new Set(),
-      piToolOutputs: new Map(),
-      piToolCalls: new Map(),
-    }
-    this.context.follows.add(follow)
+    follow.subscribers.add(queue)
     queue.push({
       type: 'snapshot',
       header: history.header,
@@ -97,69 +87,84 @@ export class AcpLiveProjection {
           imageLimits: acpImageLimits(this.context.backend),
         },
       },
-      assistantStream: { revision: 0 },
+      assistantStream: {
+        revision: follow.assistantStreamRevision,
+        ...(follow.assistantAttempt && { activeAttempt: { ...follow.assistantAttempt, turn: follow.turn,
+          step: follow.step ?? 1, stream: [...follow.assistantAttempt.stream] } }),
+      },
     })
-    try {
-      const stream = await this.context.client.openStream(
-        session.acpSessionId,
-        frame => this.acceptAcpFrame(follow, frame),
-        closed => {
-          session.running = false
-          this.context.emitRemoteEvent('api-session/status', [sessionId, false])
-          this.closeFollowAfterRemoteStreamClosed(follow, piStreamOutcome(closed.reason))
-        },
-        signal,
-      )
-      follow.close = () => stream.close()
-    } catch (error) {
-      this.context.follows.delete(follow)
-      queue.close()
-      throw error
+    if (!this.context.follows.has(follow)) queue.close()
+    const detach = () => {
+      signal.removeEventListener('abort', detach)
+      follow.subscribers.delete(queue)
+      if (!session.running) this.releaseUnobserved(follow)
     }
-    return queue.iterate(() => {
-      this.context.follows.delete(follow)
-      void follow.close?.().catch(() => undefined)
-    })
+    signal.addEventListener('abort', detach, { once: true })
+    if (signal.aborted) detach()
+    return queue.iterate(detach)
   }
 
-  async ensureFollow(session: AcpSessionState): Promise<void> {
-    if ([...this.context.follows].some(follow => follow.sessionId === session.sessionId)) return
+  private releaseUnobserved(follow: FollowState): void {
+    if (!follow.retainForPrompts && !follow.subscribers.size && this.context.follows.delete(follow)) {
+      void follow.close?.().catch(() => undefined)
+    }
+  }
+
+  async ensureFollow(session: AcpSessionState, retainForPrompts = true): Promise<FollowState> {
+    const existing = [...this.context.follows].find(follow => follow.sessionId === session.sessionId)
+    if (existing && retainForPrompts && !existing.subscribers.size) existing.retainForPrompts = true
+    const opening = this.openingFollows.get(session.sessionId)
+    if (opening) return opening
+    if (existing) return existing
+    const pending = this.openPromptFollow(session, retainForPrompts)
+    this.openingFollows.set(session.sessionId, pending)
+    try { return await pending } finally { this.openingFollows.delete(session.sessionId) }
+  }
+
+  private async openPromptFollow(session: AcpSessionState, retainForPrompts: boolean): Promise<FollowState> {
     // Native UI opens session/follow; prompts before follow still work via Host stream open on demand.
-    const controller = new AbortController()
-    const queue = new AsyncValueQueue(controller.signal)
     const follow: FollowState = {
       sessionId: session.sessionId,
       acpSessionId: session.acpSessionId,
-      queue,
+      subscribers: new Set(),
+      retainForPrompts,
       nextSeq: session.events.length === 0 ? 0 : Math.max(...session.events.map(entry => entry.event.seq)) + 1,
       turn: Math.max(0, ...session.events.map(entry => (isRecord(entry.event.data) && typeof entry.event.data.turn === 'number' ? entry.event.data.turn : 0))),
       stepOpen: false,
       streamActive: false,
       assistantStreamRevision: 0,
       accumulatedText: '',
-      activeToolCalls: new Set(),
+      activeToolCalls: new Map(),
       piToolOutputs: new Map(),
       piToolCalls: new Map(),
     }
     this.context.follows.add(follow)
-    const stream = await this.context.client.openStream(
-      session.acpSessionId,
-      frame => this.acceptAcpFrame(follow, frame),
-      closed => {
-        if (this.context.backend === 'pi') {
+    try {
+      const stream = await this.context.client.openStream(
+        session.acpSessionId,
+        frame => this.acceptAcpFrame(follow, frame),
+        closed => {
+          if (!this.context.follows.has(follow)) return
+          delete session.queuedPrompts
           session.running = false
           this.context.emitRemoteEvent('api-session/status', [session.sessionId, false])
-        }
-        this.closeFollowAfterRemoteStreamClosed(follow, piStreamOutcome(closed.reason))
-      },
-    )
-    follow.close = async () => {
-      controller.abort()
-      await stream.close()
+          this.closeFollowAfterRemoteStreamClosed(follow, piStreamOutcome(closed.reason, acpBackendLabel(this.context.backend)))
+          this.context.follows.delete(follow)
+          for (const subscriber of follow.subscribers) subscriber.close()
+          void follow.close?.().catch(() => undefined)
+        },
+      )
+      follow.close = () => stream.close()
+      if (!this.context.follows.has(follow)) await follow.close()
+      return follow
+    } catch (error) {
+      this.context.follows.delete(follow)
+      throw error
     }
   }
 
   acceptAcpFrame(follow: FollowState, frame: AgentAcpFrameData): void {
+    if (!this.context.follows.has(follow)) return
     const method = frame.frame.method
     const params = record(frame.frame.params)
     if (method === 'session/update') {
@@ -217,16 +222,16 @@ export class AcpLiveProjection {
         // at execution start. Do not freeze a partial/empty call in the transcript.
         if (!terminal && status !== 'in_progress') return
         if (!follow.activeToolCalls.has(callId)) {
-          this.ensurePiStep(follow, false)
-          this.finishPiAssistant(follow)
-          follow.piAfterTools = true
+          this.ensureStep(follow, false)
+          this.finishAssistant(follow)
+          follow.afterTools = true
           this.pushEvent(follow, 'tool/call', {
-            turn: follow.turn, step: follow.piStep ?? 1, callId, toolCallId: callId, name: call.name, toolName: call.name,
+            turn: follow.turn, step: follow.step ?? 1, callId, toolCallId: callId, name: call.name, toolName: call.name,
             arguments: typeof call.input === 'string' ? call.input
               : call.input != null ? JSON.stringify(call.input) : '{}',
             status: terminal ? status === 'failed' ? 'failed' : 'finished' : 'running',
           })
-          follow.activeToolCalls.add(callId)
+          follow.activeToolCalls.set(callId, follow.step ?? 1)
         }
         if (terminal) {
           const buffered = follow.piToolOutputs.get(callId)
@@ -236,7 +241,7 @@ export class AcpLiveProjection {
           }]
             : output.content
           this.pushEvent(follow, 'tool/result', {
-            turn: follow.turn, step: follow.piStep ?? 1, message: {
+            turn: follow.turn, step: follow.activeToolCalls.get(callId) ?? follow.step ?? 1, message: {
               id: `${callId}:result`, role: 'user', content: [{
                 type: 'tool-result', toolCallId: callId,
                 content, ...(output.isError ? { isError: true } : {})
@@ -252,9 +257,15 @@ export class AcpLiveProjection {
       }
       if (kind === 'tool_call_update' && !terminal) return
       if (!terminal && kind === 'tool_call' && follow.activeToolCalls.has(callId)) return
+      const existingStep = follow.activeToolCalls.get(callId)
+      if (existingStep === undefined) {
+        this.ensureStep(follow, false)
+        this.finishAssistant(follow)
+        follow.afterTools = true
+      }
+      const step = existingStep ?? follow.step ?? 1
       this.pushEvent(follow, 'tool/call', {
-        turn: follow.turn,
-        step: 1,
+        turn: follow.turn, step,
         callId,
         name: toolName,
         arguments: typeof update.parameters === 'object' && update.parameters !== null
@@ -276,7 +287,7 @@ export class AcpLiveProjection {
           output.content.push({ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value) })
         }
         this.pushEvent(follow, 'tool/result', {
-          turn: follow.turn, step: 1, message: {
+          turn: follow.turn, step, message: {
             id: `${callId}:result`, role: 'user', content: [{
               type: 'tool-result', toolCallId: callId, content: output.content,
               ...(output.isError ? { isError: true } : {}),
@@ -285,12 +296,12 @@ export class AcpLiveProjection {
         })
         follow.activeToolCalls.delete(callId)
       } else {
-        follow.activeToolCalls.add(callId)
+        follow.activeToolCalls.set(callId, follow.step ?? 1)
       }
       if (session !== undefined) session.updatedAt = Date.now()
       return
     }
-    if (kind === 'agent_thought_chunk') {
+    if (kind === 'agent_thought_chunk' || kind === 'agent_thought') {
       const text = extractText(update)
       if (text === undefined || text.length === 0) return
       this.appendReasoningDelta(follow, text)
@@ -305,14 +316,21 @@ export class AcpLiveProjection {
           if (item.method === 'session/update') this.acceptSessionUpdate(follow, params)
         }
       }
+      this.closeFollowAfterRemoteStreamClosed(follow, piPromptOutcome(kind, update, acpBackendLabel(this.context.backend)))
       if (session !== undefined) {
-        session.running = false
-        session.updatedAt = Date.now()
-        this.context.emitRemoteEvent('api-session/status', [follow.sessionId, false])
-        this.context.publishWorkspaceBaseline()
-        if (kind === 'prompt_completed') void this.context.refreshSessionTitle(session)
+        const completed = kind === 'prompt_completed'
+        const continued = completed && update.stopReason !== 'cancelled' && this.context.drainQueuedPrompt(session, follow)
+        if (!continued) {
+          delete session.queuedPrompts
+          session.running = false
+          session.updatedAt = Date.now()
+          this.context.syncSessionCache?.(session)
+          this.context.emitRemoteEvent('api-session/status', [follow.sessionId, false])
+          this.context.publishWorkspaceBaseline()
+          if (follow.close) this.releaseUnobserved(follow)
+        }
+        if (completed) void this.context.refreshSessionTitle(session)
       }
-      this.closeFollowAfterRemoteStreamClosed(follow, piPromptOutcome(kind, update))
     }
   }
 
@@ -349,7 +367,7 @@ export class AcpLiveProjection {
     let attempt = follow.assistantAttempt
     if (attempt === undefined) {
       attempt = {
-        attemptId: this.context.backend === 'pi' ? `pi-attempt:${follow.sessionId}:${follow.turn}:${follow.piStep ?? 1}:${follow.nextSeq}`
+        attemptId: this.context.backend === 'pi' ? `pi-attempt:${follow.sessionId}:${follow.turn}:${follow.step ?? 1}:${follow.nextSeq}`
           : `cursor-attempt:${follow.turn}:${follow.nextSeq}`,
         startedAfterSeq: follow.nextSeq - 1,
         nextIndex: 0,
@@ -357,7 +375,7 @@ export class AcpLiveProjection {
       }
       follow.assistantAttempt = attempt
       follow.assistantStreamRevision += 1
-      follow.queue.push({
+      this.broadcast(follow, {
         type: 'assistant-stream',
         frame: {
           type: 'start',
@@ -365,7 +383,7 @@ export class AcpLiveProjection {
           revision: follow.assistantStreamRevision,
           startedAfterSeq: attempt.startedAfterSeq,
           turn: follow.turn,
-          step: this.context.backend === 'pi' ? follow.piStep ?? 1 : 1,
+          step: follow.step ?? 1,
         },
       })
     }
@@ -376,7 +394,7 @@ export class AcpLiveProjection {
     // raw chunk as a packed run and throws while settling the conversation.
     attempt.stream.push({ type: 'chunk', time, chunk })
     follow.assistantStreamRevision += 1
-    follow.queue.push({
+    this.broadcast(follow, {
       type: 'assistant-stream',
       frame: {
         type: 'chunk',
@@ -397,7 +415,7 @@ export class AcpLiveProjection {
     if (attempt === undefined) return
     follow.assistantAttempt = undefined
     follow.assistantStreamRevision += 1
-    follow.queue.push({
+    this.broadcast(follow, {
       type: 'assistant-stream',
       frame: {
         type: 'end',
@@ -410,13 +428,7 @@ export class AcpLiveProjection {
   }
 
   appendAssistantDelta(follow: FollowState, delta: string): void {
-    if (this.context.backend === 'pi') this.ensurePiStep(follow, true)
-    if (!follow.stepOpen) {
-      follow.turn += 1
-      follow.stepOpen = true
-      this.pushEvent(follow, 'turn/start', { turn: follow.turn })
-      this.pushEvent(follow, 'step/start', { turn: follow.turn, step: 1 })
-    }
+    this.ensureStep(follow, true)
     if (follow.blockIndex === undefined) {
       follow.blockIndex = (follow.reasoningBlockIndex ?? -1) + 1
       follow.streamActive = true
@@ -427,16 +439,8 @@ export class AcpLiveProjection {
   }
 
   appendReasoningDelta(follow: FollowState, delta: string): void {
-    if (this.context.backend === 'pi') {
-      this.ensurePiStep(follow, true)
-      follow.piReasoning = (follow.piReasoning ?? '') + delta
-    }
-    if (!follow.stepOpen) {
-      follow.turn += 1
-      follow.stepOpen = true
-      this.pushEvent(follow, 'turn/start', { turn: follow.turn })
-      this.pushEvent(follow, 'step/start', { turn: follow.turn, step: 1 })
-    }
+    this.ensureStep(follow, true)
+    follow.reasoning = (follow.reasoning ?? '') + delta
     if (follow.reasoningBlockIndex === undefined) {
       follow.reasoningBlockIndex = (follow.blockIndex ?? -1) + 1
       follow.streamActive = true
@@ -445,39 +449,46 @@ export class AcpLiveProjection {
     this.pushAssistantChunk(follow, { type: 'reasoning-delta', index: follow.reasoningBlockIndex, text: delta })
   }
 
-  /** Pi model steps settle before tools; a tool round does not end the turn. */
-  ensurePiStep(follow: FollowState, advanceAfterTools: boolean): void {
+  /** Model steps settle before tools; a tool round does not end the turn. */
+  ensureStep(follow: FollowState, advanceAfterTools: boolean): void {
     if (!follow.stepOpen) {
+      const session = this.context.sessions.get(follow.sessionId)
+      if (session && !session.running) {
+        session.running = true
+        session.updatedAt = Date.now()
+        this.context.emitRemoteEvent('api-session/status', [session.sessionId, true])
+        this.context.publishWorkspaceBaseline()
+      }
       follow.turn++
-      follow.piStep = 1
+      follow.step = 1
       follow.stepOpen = true
       this.pushEvent(follow, 'turn/start', { turn: follow.turn })
       this.pushEvent(follow, 'step/start', { turn: follow.turn, step: 1 })
-    } else if (advanceAfterTools && follow.piAfterTools) {
-      this.pushEvent(follow, 'step/end', { turn: follow.turn, step: follow.piStep ?? 1 })
-      follow.piStep = (follow.piStep ?? 1) + 1
-      this.pushEvent(follow, 'step/start', { turn: follow.turn, step: follow.piStep })
+    } else if (advanceAfterTools && follow.afterTools) {
+      this.pushEvent(follow, 'step/end', { turn: follow.turn, step: follow.step ?? 1 })
+      follow.step = (follow.step ?? 1) + 1
+      this.pushEvent(follow, 'step/start', { turn: follow.turn, step: follow.step })
     }
-    if (advanceAfterTools) follow.piAfterTools = false
+    if (advanceAfterTools) follow.afterTools = false
   }
 
-  finishPiAssistant(follow: FollowState, outcome: PiTurnOutcome = { kind: 'completed' }): void {
+  finishAssistant(follow: FollowState, outcome: PiTurnOutcome = { kind: 'completed' }): void {
     if (!follow.streamActive) return
     const blocks = [
-      { index: follow.reasoningBlockIndex, type: 'reasoning', text: follow.piReasoning ?? '' },
+      { index: follow.reasoningBlockIndex, type: 'reasoning', text: follow.reasoning ?? '' },
       { index: follow.blockIndex, type: 'text', text: follow.accumulatedText },
     ].filter((block): block is { index: number; type: string; text: string } => block.index !== undefined)
       .sort((a, b) => a.index - b.index)
     for (const { index, type, text } of blocks) this.pushAssistantChunk(follow, { type: 'block-end', index, block: { type, text } })
     const reason = outcome.kind === 'error' ? { kind: 'error', failure: outcome.error }
-      : outcome.kind === 'aborted' ? { kind: 'aborted', failure: { code: 'ABORTED', message: 'Pi reply interrupted.' } }
+      : outcome.kind === 'aborted' ? { kind: 'aborted', failure: { code: 'ABORTED', message: `${acpBackendLabel(this.context.backend)} reply interrupted.` } }
         : { kind: outcome.kind === 'max-tokens' ? 'max-tokens' : 'stop' }
     this.pushAssistantChunk(follow, { type: 'finish', reason })
     const selection = this.context.modelSelection(follow.sessionId)
     const seq = this.pushEvent(follow, 'assistant/message', {
-      turn: follow.turn, step: follow.piStep ?? 1,
+      turn: follow.turn, step: follow.step ?? 1,
       message: {
-        id: `${follow.sessionId}:${follow.turn}:${follow.piStep ?? 1}`,
+        id: `${follow.sessionId}:${follow.turn}:${follow.step ?? 1}`,
         role: 'assistant', content: blocks.map(({ type, text }) => ({ type, text })),
         source: { kind: 'model', provider: selection.provider, model: selection.model },
       },
@@ -488,81 +499,27 @@ export class AcpLiveProjection {
     follow.blockIndex = undefined
     follow.reasoningBlockIndex = undefined
     follow.accumulatedText = ''
-    follow.piReasoning = ''
+    follow.reasoning = ''
   }
 
   closeFollowAfterRemoteStreamClosed(follow: FollowState, outcome: PiTurnOutcome = { kind: 'completed' }): void {
     const session = this.context.sessions.get(follow.sessionId)
-    if (session !== undefined) session.running = false
-    if (this.context.backend === 'pi') {
-      this.finishPiAssistant(follow, outcome)
-      if (follow.stepOpen) {
-        this.pushEvent(follow, 'step/end', { turn: follow.turn, step: follow.piStep ?? 1 })
-        this.pushEvent(follow, 'turn/end', { turn: follow.turn, reason: outcome })
-      }
-      follow.stepOpen = false
-      follow.piStep = 1
-      follow.piAfterTools = false
-      follow.piToolOutputs.clear()
-      follow.piToolCalls.clear()
-      follow.activeToolCalls.clear()
-      if (session !== undefined) this.context.syncSessionCache?.(session)
-      return
+    this.finishAssistant(follow, outcome)
+    if (follow.stepOpen) {
+      this.pushEvent(follow, 'step/end', { turn: follow.turn, step: follow.step ?? 1 })
+      this.pushEvent(follow, 'turn/end', { turn: follow.turn, reason: outcome })
     }
-    if (follow.streamActive) {
-      if (follow.reasoningBlockIndex !== undefined) {
-        this.pushAssistantChunk(follow, {
-          type: 'block-end',
-          index: follow.reasoningBlockIndex,
-          block: { type: 'reasoning', text: '' },
-        })
-        follow.reasoningBlockIndex = undefined
-      }
-      if (follow.blockIndex !== undefined) {
-        const fullText = follow.accumulatedText
-        this.pushAssistantChunk(follow, {
-          type: 'block-end',
-          index: follow.blockIndex,
-          block: { type: 'text', text: fullText },
-        })
-      }
-      this.pushAssistantChunk(follow, {
-        type: 'finish',
-        reason: { kind: 'stop' },
-      })
-      const fullText = follow.accumulatedText
-      const selection = this.context.modelSelection(follow.sessionId)
-      const stream = follow.assistantAttempt?.stream ?? []
-      const assistantMessageSeq = this.pushEvent(follow, 'assistant/message', {
-        turn: follow.turn,
-        step: 1,
-        message: {
-          id: `${follow.sessionId}:${follow.turn}`,
-          role: 'assistant',
-          content: [{ type: 'text', text: fullText }],
-          source: { kind: 'model', provider: selection.provider, model: selection.model },
-        },
-        stream,
-      })
-      this.endAssistantAttempt(follow, {
-        kind: 'committed',
-        eventType: 'assistant/message',
-        seq: assistantMessageSeq,
-      })
-      this.pushEvent(follow, 'step/end', { turn: follow.turn, step: 1 })
-      this.pushEvent(follow, 'turn/end', { turn: follow.turn, reason: { kind: 'completed' } })
-    } else if (follow.stepOpen) {
-      this.pushEvent(follow, 'step/end', { turn: follow.turn, step: 1 })
-      this.pushEvent(follow, 'turn/end', { turn: follow.turn, reason: { kind: 'completed' } })
-    }
-    follow.streamActive = false
     follow.stepOpen = false
-    follow.blockIndex = undefined
-    follow.reasoningBlockIndex = undefined
-    follow.accumulatedText = ''
+    follow.step = 1
+    follow.afterTools = false
     follow.piToolOutputs.clear()
     follow.piToolCalls.clear()
+    follow.activeToolCalls.clear()
     if (session !== undefined) this.context.syncSessionCache?.(session)
+  }
+
+  private broadcast(follow: FollowState, value: unknown): void {
+    for (const subscriber of follow.subscribers) subscriber.push(value)
   }
 
   pushEvent(follow: FollowState, type: string, data: unknown): number {
@@ -579,12 +536,8 @@ export class AcpLiveProjection {
       session.events.push({ type: 'event', event })
       this.context.syncSessionCache?.(session)
     }
-    for (const f of this.context.follows) {
-      if (f.sessionId === follow.sessionId) {
-        f.queue.push({ type: 'event', event })
-        f.nextSeq = seq + 1
-      }
-    }
+    follow.nextSeq = seq + 1
+    this.broadcast(follow, { type: 'event', event })
     return seq
   }
 }

@@ -1,6 +1,7 @@
 import { runScenarios } from '../../../scripts/test-scenarios.mjs'
 import { realpath } from 'node:fs/promises'
 import { describe, expect, it, vi } from 'vitest'
+import { boundAcpFrame } from '../src/acp/peer-bridge.js'
 import { AcpRemoteGateway } from '../src/acp/gateway.js'
 import * as antigravityHistory from '../src/acp/adapters/antigravity/transcript-loader.js'
 import { resolveConfig } from '../src/config.js'
@@ -94,6 +95,44 @@ describe('AcpRemoteGateway', () => {
     )
   })
 
+  it('serializes follow-ups by session and discards waiting prompts on cancel', async () => {
+    const cwd = await realpath(process.cwd())
+    const acp = readyAcp()
+    const started: string[] = []
+    let finish!: (value: unknown) => void
+    acp.call = vi.fn(async (method, params) => {
+      if (method === 'session/list') return { sessions: [{ sessionId: 'saved', cwd }] }
+      if (method === 'session/cancel') finish({ stopReason: 'cancelled' })
+      if (method !== 'session/prompt') return {}
+      started.push((params as { prompt: { text: string }[] }).prompt[0]!.text)
+      return new Promise(resolve => { finish = resolve })
+    })
+    const gateway = new AcpRemoteGateway({ enabled: true, backends: [{ id: 'claude', enabled: true, command: 'fixture', args: [] }] }, silentLogger(), () => acp)
+    await gateway.start()
+    const params = { backend: 'claude', sessionId: 'saved' }
+    const send = (text: string) => gateway.call('owner', { method: 'session/prompt', params: { ...params, prompt: [{ type: 'text', text }] } })
+    const queued = { accepted: true, stopReason: 'in_progress', queued: true }
+    try {
+      await send('first')
+      expect(await send('second')).toEqual(queued)
+      expect(await send('third')).toEqual(queued)
+      expect(started).toEqual(['first'])
+      finish({ stopReason: 'end_turn' })
+      await vi.waitFor(() => expect(started).toEqual(['first', 'second']))
+      finish({ stopReason: 'end_turn' })
+      await vi.waitFor(() => expect(started).toEqual(['first', 'second', 'third']))
+      expect(vi.mocked(acp.call).mock.calls.filter(([method]) => method === 'session/load')).toHaveLength(3)
+      for (let i = 0; i < 32; i++) expect(await send(String(i))).toEqual(queued)
+      await expect(send('overflow')).rejects.toMatchObject({ code: 'RATE_LIMITED' })
+      await gateway.call('owner', { method: 'session/cancel', params: { sessionId: 'saved' } })
+      await vi.waitFor(() => expect(gateway.hasTurnInFlight('saved')).toBe(false))
+      await send('fresh')
+      expect(started).toEqual(['first', 'second', 'third', 'fresh'])
+      finish({ stopReason: 'end_turn' })
+      await vi.waitFor(() => expect(gateway.hasTurnInFlight('saved')).toBe(false))
+    } finally { await gateway.close() }
+  })
+
   it('keeps late prompt completion from a retired backend out of a replacement turn', async () => {
     const cwd = await realpath(process.cwd())
     let finishOld!: (value: unknown) => void, finishNew!: (value: unknown) => void
@@ -118,7 +157,7 @@ describe('AcpRemoteGateway', () => {
       finishOld({ stopReason: 'end_turn' })
       await new Promise(resolve => setImmediate(resolve))
       expect(publish).not.toHaveBeenCalled()
-      await expect(gateway.call('owner', prompt)).rejects.toMatchObject({ code: 'PROMPT_IN_PROGRESS' })
+      await expect(gateway.call('owner', prompt)).resolves.toMatchObject({ accepted: true, queued: true })
       finishNew({ stopReason: 'end_turn' })
       await vi.waitFor(() => expect(publish).toHaveBeenCalledWith('agent.acp.frame', expect.objectContaining({
         frame: { method: 'session/update', params: { sessionId: 'saved', update: { sessionUpdate: 'prompt_completed', stopReason: 'end_turn' } } },
@@ -226,7 +265,7 @@ describe('AcpRemoteGateway', () => {
         release(stage === 'session/list' ? { sessions: [{ sessionId: 'saved', cwd }] } : {})
         await expect(old).resolves.toMatchObject({ accepted: false, stopReason: 'cancelled' })
         expect(vi.mocked(acp.call).mock.calls.filter(([method]) => method === 'session/prompt')).toHaveLength(1)
-        await expect(gateway.call('owner', prompt)).rejects.toMatchObject({ code: 'PROMPT_IN_PROGRESS' })
+        await expect(gateway.call('owner', prompt)).resolves.toMatchObject({ accepted: true, queued: true })
         gateway.dropPeer('owner')
         expect(vi.mocked(acp.call).mock.calls.some(([method]) => method === 'session/cancel')).toBe(false)
       } finally { await gateway.close() }
@@ -284,9 +323,26 @@ describe('AcpRemoteGateway', () => {
       await expect(fixture.gateway.respond('owner', { requestHandle: handle, decision: 'allow-once' })).rejects.toMatchObject({ code: 'INVALID_MESSAGE' })
       await fixture.gateway.respond('owner', { requestHandle: handle, decision: 'reject-once' })
       expect(fixture.acp.respond).toHaveBeenLastCalledWith(7, { outcome: { outcome: 'selected', optionId: 'only-reject' } })
+      const onlyAllow = await fixture.request([{ kind: 'allow_always', optionId: 'upstream-allow' }])
+      await fixture.gateway.respond('owner', { requestHandle: onlyAllow, decision: 'allow-once' })
+      expect(fixture.acp.respond).toHaveBeenLastCalledWith(7, { outcome: { outcome: 'selected', optionId: 'upstream-allow' } })
       const stale = await fixture.request()
       await fixture.gateway.reconfigure({ enabled: true, backends: [{ id: 'cursor', enabled: true, command: 'new-agent', args: [] }] })
       await expect(fixture.gateway.respond('owner', { requestHandle: stale, decision: 'allow-once' })).rejects.toMatchObject({ code: 'CURSOR_APPROVAL_NOT_FOUND' })
+    } finally { await fixture.gateway.close() }
+  })
+
+  it('prefers a one-time upstream grant and uses the available grant for full-access sessions', async () => {
+    const fixture = await approvalFixture()
+    try {
+      await fixture.gateway.call('owner', { method: 'dsh/selectPermission', params: { sessionId: 'session', preset: 'danger-full-access' } })
+      const always = { kind: 'allow_always', optionId: 'persistent' }
+      const once = { kind: 'allow_once', optionId: 'single' }
+      for (const options of [[always, once], [always]]) {
+        await fixture.emit({ kind: 'request', id: 8, method: 'session/request_permission', params: { sessionId: 'session', options } })
+        expect(fixture.acp.respond).toHaveBeenLastCalledWith(8, { outcome: { outcome: 'selected', optionId: options.at(-1)!.optionId } })
+      }
+      expect(fixture.publish).not.toHaveBeenCalled()
     } finally { await fixture.gateway.close() }
   })
 
@@ -388,7 +444,7 @@ describe('AcpRemoteGateway', () => {
       vi.mocked(acp.call).mockImplementation(async method => method === 'session/prompt' ? new Promise(resolve => { finish = resolve }) : method === 'session/list' ? { sessions: [] } : {})
       const prompt = { method: 'session/prompt', params: { backend: 'pi', sessionId: 'pi-saved', prompt: [{ type: 'text', text: 'hello' }] } }
       await expect(gateway.call('one', prompt)).resolves.toMatchObject({ accepted: true })
-      await expect(gateway.call('one', prompt)).rejects.toMatchObject({ code: 'PROMPT_IN_PROGRESS' })
+      await expect(gateway.call('one', prompt)).resolves.toMatchObject({ accepted: true, queued: true })
       gateway.dropPeer('one')
       await expect(gateway.call('two', { method: 'session/load', params: { backend: 'pi', sessionId: 'pi-saved' } })).resolves.toBeDefined()
       finish({ stopReason: 'end_turn' })
@@ -1219,3 +1275,12 @@ async function approvalFixture(backend = 'cursor') {
     },
   }
 }
+
+it('retains tool identity and completion through an oversized multibyte update', () => {
+  const frame = boundAcpFrame({ method: 'session/update', params: { sessionId: 'one', update: {
+    sessionUpdate: 'tool_call_update', status: 'completed', toolCallId: 'read', rawOutput: '界'.repeat(1500000),
+  } } })
+  expect(frame.params).toMatchObject({ sessionId: 'one', update: { toolCallId: 'read', status: 'completed',
+    rawOutput: expect.stringContaining('[Live output truncated]') } })
+  expect(Buffer.byteLength(JSON.stringify(frame))).toBeLessThan(3.5 * 1024 * 1024)
+})

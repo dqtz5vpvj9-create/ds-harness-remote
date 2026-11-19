@@ -193,7 +193,7 @@ export async function discoverClaudeWorkspaces(projectsDir = projects()) {
 
 type Timed = { r: ClaudeRecord; time: number }
 interface Projection {
-  cursor?: FileCursor; events: HydratedSessionEvent[]; tail: Timed[]; checkpoint: number; turn: number
+  cursor?: FileCursor; records: number; events: HydratedSessionEvent[]; tail: Timed[]; checkpoint: number; turn: number
 }
 const cache = new Map<string, Projection>()
 const pending = new Map<string, Promise<HydratedSessionEvent[]>>()
@@ -202,7 +202,7 @@ function projectTurn(sessionId: string, p: Projection) {
   const events = p.events, turn = p.turn
   let step = 0
   const push = (type: string, data: unknown, time: number, surface = false) => {
-    const event = { seq: events.length + 1, type, time, data, ...(surface ? { surfaceOp: 'append' as const } : {}) }
+    const event = { seq: events.length, type, time, data, ...(surface ? { surfaceOp: 'append' as const } : {}) }
     freezeEvent(event)
     events.push({ type: 'event', event })
   }
@@ -232,8 +232,8 @@ function projectTurn(sessionId: string, p: Projection) {
         const output = result.block.content
         const content = typeof output === 'string' ? [{ type: 'text', text: output }]
           : Array.isArray(output) ? output.map(record).filter(v => v.type === 'text' && typeof v.text === 'string').map(v => ({ type: 'text', text: v.text })) : []
-        push('tool/result', { turn, step, message: { id: id + ':result', role: 'tool', toolCallId: b.id, source: { kind: 'tool', callId: b.id },
-          content, ...(result.block.is_error === true && { isError: true }) } }, result.time, true)
+        push('tool/result', { turn, step, message: { id: id + ':result', role: 'user', source: { kind: 'tool', callId: b.id },
+          content: [{ type: 'tool-result', toolCallId: b.id, content, ...(result.block.is_error === true && { isError: true }) }] } }, result.time, true)
       }
       push('step/end', { turn, step }, result?.time ?? time)
     }
@@ -249,13 +249,14 @@ export async function loadClaudeTranscriptEvents(conversationId: string, session
     let p = cache.get(key)
     if (!p || !sameFile(p.cursor, file.stat)) {
       const delta = await readDelta<ClaudeRecord>(file.path, file.stat, p?.cursor)
-      requireComplete(delta.cursor)
-      if (!p || !delta.append) p = { events: [], checkpoint: 0, tail: [], turn: 0 }
+      if (!p || !delta.append) p = { events: [], records: 0, checkpoint: 0, tail: [], turn: 0 }
+      const records = p.records + delta.records.length
+      if (!records) requireComplete(delta.cursor)
       const resumeAt = p.checkpoint
       const previous = p.events
       // Publish cursor, events and the replayable final turn together. A failed
       // projection must leave the last accepted snapshot available for retry.
-      p = { ...p, events: previous.slice(0, p.checkpoint), tail: p.tail.slice() }
+      p = { ...p, records, events: previous.slice(0, p.checkpoint), tail: p.tail.slice() }
       for (const r of delta.records) {
         if (r.isMeta || (r.type !== 'user' && r.type !== 'assistant')) continue
         const time = timestamp(r, file.stat.mtimeMs)

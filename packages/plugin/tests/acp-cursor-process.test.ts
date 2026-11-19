@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { describe, expect, it, vi } from 'vitest'
+import { OpencodeAcpClient } from '../src/acp/adapters/opencode-process.js'
 import { CursorAcpClient } from '../src/acp/adapters/cursor-process.js'
 import { ClaudeAcpClient } from '../src/acp/adapters/claude-process.js'
 import type { SafeLogger } from '../src/logging.js'
@@ -133,6 +134,36 @@ describe('CursorAcpClient', () => {
   })
 })
 
+it.each([CursorAcpClient, OpencodeAcpClient])('%s measures prompt inactivity per session and waits for approval', async Client => {
+  const fake = fakeProcess()
+  const methods: string[] = []
+  const frame = (value: unknown) => fake.stdout.write(JSON.stringify(value) + '\n')
+  fake.child.stdin.on('data', chunk => {
+    const message = JSON.parse(String(chunk))
+    methods.push(message.method)
+    if (message.id !== undefined && message.method && message.method !== 'session/prompt') frame({ id: message.id, result: {} })
+  })
+  const client = new Client('fixture', logger(), () => fake.child)
+  await client.start()
+  vi.useFakeTimers()
+  try {
+    const sessionId = 'active'
+    const timeout = expect(client.call('session/prompt', { sessionId, prompt: [] }, 100)).rejects.toThrow(/timed out/)
+    await vi.advanceTimersByTimeAsync(90)
+    frame({ method: 'session/update', params: { sessionId } })
+    await vi.advanceTimersByTimeAsync(90)
+    frame({ method: 'session/request_permission', id: 'approval', params: { sessionId } })
+    await vi.advanceTimersByTimeAsync(300)
+    expect(methods).not.toContain('session/cancel')
+    await client.respond('approval', {})
+    await vi.advanceTimersByTimeAsync(90)
+    frame({ method: 'session/update', params: { sessionId: 'another' } })
+    await vi.advanceTimersByTimeAsync(10)
+    await timeout
+    expect(methods.filter(method => method === 'session/cancel')).toHaveLength(1)
+  } finally { vi.useRealTimers(); await client.close() }
+})
+
 describe('ClaudeAcpClient startup isolation', () => {
   it('initializes with Host credentials without sending any authenticate request', async () => {
     const fake = fakeProcess()
@@ -167,6 +198,22 @@ describe('ClaudeAcpClient startup isolation', () => {
     expect(methods).toEqual(['initialize'])
     expect(fake.kill).toHaveBeenCalledWith('SIGTERM')
     await client.close()
+  })
+
+  it('escalates a failed startup when the child ignores SIGTERM', async () => {
+    vi.useFakeTimers()
+    const fake = fakeProcess()
+    fake.kill.mockImplementation(() => { Object.assign(fake.child, { killed: true }); return true })
+    fake.child.stdin.on('data', chunk => {
+      const { id } = JSON.parse(String(chunk))
+      fake.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32602, message: 'bad init' } }) + '\n')
+    })
+    const client = new ClaudeAcpClient(undefined, logger(), () => fake.child)
+    try {
+      await expect(client.start()).rejects.toThrow()
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(fake.kill.mock.calls.map(args => args[0])).toEqual(['SIGTERM', 'SIGKILL'])
+    } finally { vi.useRealTimers(); await client.close() }
   })
 
   it('rejects a pending initialize on close and ignores its late response', async () => {

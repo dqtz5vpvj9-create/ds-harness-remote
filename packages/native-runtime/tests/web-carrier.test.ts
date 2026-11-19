@@ -81,3 +81,23 @@ test('out-of-order packets fail closed and are never delivered', async () => {
     await assert.rejects(peer.write({ sequence: 2, data: '', final: true }), /Invalid Web packet/);
     assert.equal(received, 0); assert.equal(ended, 1); assert.equal(peer.isOpen, false);
 });
+
+test('one failed socket channel leaves another channel on the same peer usable', async () => {
+    const received: string[] = [];
+    const peer = new WebPeer(frame => {
+        if (frame.type !== 'ws-open') return;
+        if (frame.id === 'one') throw new Error('socket closed');
+        received.push(frame.id);
+    }, () => {});
+    const open = (id: string, sequence: number) => peer.write({ sequence, final: true,
+        data: Buffer.from(JSON.stringify({ type: 'ws-open', id, path: '/api/remote.mux', protocols: [] })).toString('base64') });
+    try {
+        await open('one', 1);
+        const reply = await peer.read();
+        assert.deepEqual(JSON.parse(Buffer.from(reply.data, 'base64').toString()), {
+            type: 'ws-close', id: 'one', code: 1011, reason: 'WebSocket channel failed' });
+        await open('two', 2);
+        assert.equal(peer.isOpen, true);
+        assert.deepEqual(received, ['two']);
+    } finally { peer.close(); }
+});

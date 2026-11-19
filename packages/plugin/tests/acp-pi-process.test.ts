@@ -52,6 +52,23 @@ describe('PI standard ACP isolation', () => {
     } })))
   })
 
+  it('answers a history reader request while session/load waits for the response', async () => {
+    const client = fake()
+    let receive!: CursorAcpInboundHandler
+    client.onInbound = handler => { receive = handler; return () => {} }
+    const reply = new Promise<void>(resolve => { client.respondError = vi.fn(async () => resolve()) })
+    client.call = vi.fn(async () => {
+      receive({ kind: 'request', id: 41, method: 'session/request_permission', params: { sessionId: 'saved' } })
+      await reply
+      return { sessionId: 'saved' }
+    })
+    const pi = new PiAcpClient('pi-acp', undefined, {}, () => client)
+    try {
+      await expect(pi.history('saved', '/tmp')).resolves.toEqual([])
+      expect(client.respondError).toHaveBeenCalledWith(41, -32601, expect.any(String))
+    } finally { await pi.close() }
+  })
+
   it('preserves first new-session and synchronous prompt frames', async () => {
     const client = fake()
     let receive!: CursorAcpInboundHandler

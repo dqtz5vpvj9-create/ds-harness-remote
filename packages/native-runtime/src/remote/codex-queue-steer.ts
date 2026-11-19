@@ -55,14 +55,20 @@ export class CodexQueueSteer {
             return execute();
         });
     }
-    private async all(threadId: string): Promise<Claim[]> {
+    private async all(threadId: string, listing = false): Promise<Claim[]> {
         let names: string[];
         try { names = await readdir(this.claimDirectory); }
         catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw error; }
         const claims: Claim[] = [];
         for (const name of names) if (/^[a-f0-9]{64}\.json$/.test(name)) {
-            const stored: unknown = JSON.parse(await readFile(join(this.claimDirectory, name), 'utf8'));
-            if (!record(stored) || !validClaim(stored.receipt)) throw new SourceError('TARGET_UNAVAILABLE', 'The saved queued message cannot be read. Nothing was sent.');
+            const data = await readFile(join(this.claimDirectory, name), 'utf8');
+            let stored: unknown;
+            try { stored = JSON.parse(data); }
+            catch { stored = undefined; }
+            if (!record(stored) || !validClaim(stored.receipt)) {
+                if (listing) continue;
+                throw new SourceError('TARGET_UNAVAILABLE', 'The saved queued message cannot be read. Nothing was sent.');
+            }
             if (stored.receipt.threadId === threadId) claims.push(stored.receipt);
         }
         return claims;
@@ -171,7 +177,7 @@ export class CodexQueueSteer {
     /** Read-only supplementation while the native queue transfers ownership to the running turn. */
     async project(threadId: string, rows: readonly unknown[]): Promise<unknown[]> {
         const projected = [...rows];
-        const claims = await this.all(threadId);
+        const claims = await this.all(threadId, true);
         for (const claim of claims) {
             const native = projected.find(item => validItem(item) && item.id === claim.item.id) as QueuedInput | undefined;
             const body = await this.hasBody(claim, !this.unchanged(native, claim));

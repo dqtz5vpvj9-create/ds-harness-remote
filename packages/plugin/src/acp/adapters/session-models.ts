@@ -48,14 +48,12 @@ export class AcpSessionModelState {
     if (typeof model !== 'string' || !this.model?.options.some(item => item.id === model)) {
       throw new Error(`The selected ${this.label} model is unavailable on this Host.`)
     }
-    if (effort !== undefined && (model !== this.model.current || !this.effort?.options.some(item => item.id === effort))) {
-      throw new Error(`Select the ${this.label} model before choosing an available effort level.`)
-    }
-    if (this.legacy) {
+    if (this.legacy && effort !== undefined) throw new Error(`The ${this.label} effort level is unavailable.`)
+    if (this.legacy && model !== this.model.current) {
       await request('session/set_model', { sessionId, modelId: model })
       // A successful standard set_model response acknowledges the change.
       this.model.current = model
-    } else {
+    } else if (model !== this.model.current) {
       this.update(await request('session/set_config_option', { sessionId, configId: 'model', value: model }))
       if (this.model?.current !== model) throw new Error(`${this.label} did not confirm the model change.`)
     }

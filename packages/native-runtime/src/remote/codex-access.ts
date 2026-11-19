@@ -10,6 +10,7 @@ export interface CodexCallResult {
     error?: { code: number; message: string; data?: unknown };
     /** Durable outcomes survive restart; sensitive native response bodies do not. */
     resultUnavailable?: true;
+    retryable?: true;
 }
 export interface CodexEvent {
     sequence: number; generation: number; method: string; params: Record<string, unknown>;

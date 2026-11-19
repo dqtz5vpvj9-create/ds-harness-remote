@@ -1,4 +1,5 @@
 import { expect, it, vi } from 'vitest'
+import type { AgentAcpFrameData } from '@dsh-remote/protocol'
 import { AcpVirtualHarness } from '../src/acp/virtual-harness.js'
 
 it('source discovery is read-only, source controls retain identity, and history errors remain errors', async () => {
@@ -73,3 +74,96 @@ it('caps large catalogs and discovers workspaces with bounded concurrency', asyn
     expect(maximum).toBe(4)
   } finally { await facade.close() }
 }, 30000)
+
+it.each(['drain', 'cancel', 'failed', 'dispatch rejection', 'close'] as const)(
+  'keeps source prompt receipts on their own turns on %s', async scenario => {
+    let opens = 0
+    let receive!: (frame: AgentAcpFrameData) => void
+    const loadSessionHistory = vi.fn(async () => [])
+    const prompt = vi.fn(async (_id: string, text: string) => {
+      if (scenario === 'dispatch rejection' && text === 'two') throw new Error('RPC closed')
+      return { accepted: true }
+    })
+    const facade = new AcpVirtualHarness({
+      prompt, loadSessionHistory,
+      listWorkspaces: async () => [{ path: '/repo' }],
+      listSessions: async () => [{ conversationId: 'original', title: 'Original', createdAt: 1, updatedAt: 2 }],
+      createSession: async (cwd: string) => ({ sessionId: 'original', cwd }),
+      cancel: async () => ({}), respond: async () => ({}), listDirectory: async () => ({}),
+      openStream: async (_id, handler) => { opens++; receive = handler; return { close: async () => undefined } },
+    }, { deviceId: 'host', name: 'Host' }, 'antigravity')
+    const signal = new AbortController().signal
+    const snapshot = () => facade.sourceSnapshot('original')
+    const update = (value: Record<string, unknown>) => receive({
+      streamId: 'test', frame: { method: 'session/update', params: { sessionId: 'original', update: value } },
+    })
+    const eventStream = await facade.open('$events', {}, signal)
+    const statuses = (async () => {
+      const values: boolean[] = []
+      for await (const frame of eventStream) {
+        const event = frame as { event?: string; args?: [string, boolean] }
+        if (event.event === 'api-session/status' && event.args) values.push(event.args[1])
+      }
+      return values
+    })()
+    const send = (text: string, requestId: string) => facade.sourceCall('original', 'session/prompt',
+      { requestId, content: [{ type: 'text', text }] }, signal)
+    const finish = () => update({ sessionUpdate: 'prompt_completed', stopReason: 'end_turn' })
+    const order = (entries: Awaited<ReturnType<typeof snapshot>>['entries']) => entries.map(({ event }) => {
+      const data = event.data as { turn?: number; source?: { rpcId?: string } }
+      return [event.type, data.source?.rpcId ?? data.turn]
+    })
+    try {
+      expect(await send('one', 'req-1')).toEqual({ accepted: true })
+      const request = { address: { kind: 'session', sessionId: 'acp:original' } }
+      const views = await Promise.all([1, 2].map(() => facade.open('session/follow', { args: { request } }, signal)))
+      expect(opens).toBe(1)
+      const readers = views.map(view => view[Symbol.asyncIterator]())
+      for (const reader of readers) expect((await reader.next()).value).toMatchObject({ type: 'snapshot' })
+      update({ sessionUpdate: 'agent_thought_chunk', text: 'planning' })
+      for (const reader of readers) expect((await reader.next()).value).toMatchObject({ type: 'assistant-stream', frame: { type: 'start' } })
+      update({ sessionUpdate: 'agent_message_chunk', text: 'reply one' })
+      loadSessionHistory.mockClear()
+      expect(await send('two', 'req-2')).toEqual({ accepted: true, queued: true })
+      expect(await send('three', 'req-3')).toEqual({ accepted: true, queued: true })
+      update({ sessionUpdate: 'tool_call', toolCallId: 'call', status: 'in_progress' })
+      const first = await snapshot()
+      expect(order(first.entries)).toEqual([['turn/start', 1], ['step/start', 1], ['user/message', 'req-1'], ['assistant/message', 1], ['tool/call', 1]])
+      expect(first.entries.find(row => row.event.type === 'assistant/message')?.event.data).toMatchObject({
+        message: { content: [{ type: 'reasoning', text: 'planning' }, { type: 'text', text: 'reply one' }] },
+      })
+      expect(first.running).toBe(true)
+      expect(prompt.mock.calls.map(([, text]) => text)).toEqual(['one'])
+
+      if (scenario === 'cancel') await facade.sourceCall('original', 'session/cancel', {}, signal)
+      if (scenario === 'close') await facade.close()
+      if (scenario === 'failed') update({ sessionUpdate: 'prompt_failed' })
+      else finish()
+
+      if (scenario === 'drain') {
+        const second = await snapshot()
+        expect(second.running).toBe(true)
+        expect(order(second.entries.slice(first.entries.length))).toEqual([
+          ['step/end', 1], ['turn/end', 1], ['turn/start', 2], ['step/start', 2], ['user/message', 'req-2'],
+        ])
+        expect(prompt.mock.calls.map(([, text]) => text)).toEqual(['one', 'two'])
+        finish()
+        const third = await snapshot()
+        expect(third.running).toBe(true)
+        expect(order(third.entries.slice(second.entries.length))).toEqual([
+          ['step/end', 2], ['turn/end', 2], ['turn/start', 3], ['step/start', 3], ['user/message', 'req-3'],
+        ])
+        expect(prompt.mock.calls.map(([, text]) => text)).toEqual(['one', 'two', 'three'])
+        finish()
+      } else if (scenario === 'dispatch rejection') {
+        await vi.waitFor(async () => expect((await facade.sourceMetadata('original'))?.running).toBe(false))
+        expect(prompt.mock.calls.map(([, text]) => text)).toEqual(['one', 'two'])
+      } else {
+        expect(prompt).toHaveBeenCalledTimes(1)
+      }
+      expect(loadSessionHistory).not.toHaveBeenCalled()
+      if (scenario !== 'close') expect((await facade.sourceMetadata('original'))?.running).toBe(false)
+    } finally { await facade.close() }
+    if (scenario === 'drain' || scenario === 'dispatch rejection') expect(await statuses).toEqual([true, false])
+  },
+)

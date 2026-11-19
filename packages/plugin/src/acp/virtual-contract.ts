@@ -30,16 +30,16 @@ export type PiTurnOutcome = { kind: 'completed' } | { kind: 'max-tokens' }
   | { kind: 'aborted'; reason: { kind: 'user' | 'disposed' } }
   | { kind: 'error'; error: { code: string; message: string } }
 
-export function piStreamOutcome(reason: AgentAcpStreamClosedData['reason']): PiTurnOutcome {
+export function piStreamOutcome(reason: AgentAcpStreamClosedData['reason'], label = 'Pi'): PiTurnOutcome {
   if (reason === 'completed') return { kind: 'completed' }
   if (reason === 'cancelled' || reason === 'peer-disconnected') return { kind: 'aborted', reason: { kind: reason === 'cancelled' ? 'user' : 'disposed' } }
-  return { kind: 'error', error: { code: 'ACP_STREAM_FAILED', message: 'Pi reply stream failed.' } }
+  return { kind: 'error', error: { code: 'ACP_STREAM_FAILED', message: `${label} reply stream failed.` } }
 }
 
-export function piPromptOutcome(kind: string, update: JsonRecord): PiTurnOutcome {
+export function piPromptOutcome(kind: string, update: JsonRecord, label = 'Pi'): PiTurnOutcome {
   if (update.stopReason === 'cancelled') return { kind: 'aborted', reason: { kind: 'user' } }
   if (kind === 'prompt_failed' || update.stopReason === 'error') return {
-    kind: 'error', error: { code: 'PI_PROMPT_FAILED', message: 'Pi reply failed.' },
+    kind: 'error', error: { code: string(update.code) ?? `${label.toUpperCase()}_PROMPT_FAILED`, message: string(update.message) ?? `${label} reply failed.` },
   }
   if (update.stopReason === 'max_tokens') return { kind: 'max-tokens' }
   return { kind: 'completed' }
@@ -54,7 +54,15 @@ export interface AcpDiscoveredSession {
   agentRole?: string
 }
 
+export interface AcpPromptSubmission {
+  text?: string
+  images: AcpImage[]
+  imageBlocks: JsonRecord[]
+  requestId?: string
+}
+
 export interface AcpSessionState {
+  queuedPrompts?: AcpPromptSubmission[]
   sessionId: string
   acpSessionId: string
   cwd: string
@@ -90,7 +98,8 @@ interface AssistantStreamAttempt {
 export interface FollowState {
   sessionId: string
   acpSessionId: string
-  queue: AsyncValueQueue
+  subscribers: Set<AsyncValueQueue>
+  retainForPrompts: boolean
   nextSeq: number
   turn: number
   stepOpen: boolean
@@ -100,12 +109,12 @@ export interface FollowState {
   assistantStreamRevision: number
   assistantAttempt?: AssistantStreamAttempt
   accumulatedText: string
-  activeToolCalls: Set<string>
+  activeToolCalls: Map<string, number>
   piToolOutputs: Map<string, { text: string; overflow: boolean }>
   piToolCalls: Map<string, { name: string; input?: unknown }>
-  piStep?: number
-  piAfterTools?: boolean
-  piReasoning?: string
+  step?: number
+  afterTools?: boolean
+  reasoning?: string
   close?: () => Promise<void>
 }
 

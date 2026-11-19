@@ -23,7 +23,21 @@ function isRaster(data: Buffer): boolean {
     || ['GIF87a', 'GIF89a'].includes(data.toString('ascii', 0, 6))
 }
 export class CodexUploads {
+  private database: DatabaseSync | undefined;
+  private closed = false;
   constructor(private readonly directory: string, private readonly native: CodexAccessBridge, private readonly localImageFiles = false) {}
+  private associations(create = false): DatabaseSync | undefined {
+    if (this.closed) throw new SourceError('TARGET_UNAVAILABLE', 'The upload owner has closed.');
+    if (!this.database && (create || existsSync(associationDatabase(this.directory)))) {
+      this.database = openAssociations(this.directory);
+    }
+    return this.database;
+  }
+  close(): void {
+    this.closed = true;
+    this.database?.close();
+    this.database = undefined;
+  }
   async upload(session: SourceSession, request: SourceUploadRequest, signal?: AbortSignal): Promise<FileUploadValue> {
     if (!uuid.test(request.operationId) || request.data.length > 8 * 1024 * 1024 || Buffer.from(request.data, 'base64').toString('base64') !== request.data) throw new SourceError('INVALID_REQUEST', 'Invalid upload identity or file data.')
     await mkdir(this.directory, { recursive: true, mode: 0o700 })
@@ -97,9 +111,8 @@ export class CodexUploads {
         this.budget(parts);
       }
       signal?.throwIfAborted();
-      const database = openAssociations(this.directory);
-      try { database.prepare('INSERT INTO native_upload_operation(session_id,operation_id,parts) VALUES(?,?,?)').run(sessionId, operationId, JSON.stringify(parts)); }
-      finally { database.close(); }
+      this.associations(true)!.prepare('INSERT INTO native_upload_operation(session_id,operation_id,parts) VALUES(?,?,?)')
+        .run(sessionId, operationId, JSON.stringify(parts));
       return parts.map(part => part.input);
     }, { waitMs: 65_000, ...(signal ? { signal } : {}) });
   }
@@ -109,18 +122,12 @@ export class CodexUploads {
       throw new SourceError('CAPACITY_EXCEEDED', 'The model image pages exceed the source input budget. Nothing was sent.', 'not-dispatched');
   }
   private parts(sessionId: string, operationId: string): NativeUploadedPart[] | undefined {
-    if (!existsSync(associationDatabase(this.directory))) return undefined;
-    const database = openAssociations(this.directory);
-    try {
-      const row = database.prepare('SELECT parts FROM native_upload_operation WHERE session_id=? AND operation_id=?').get(sessionId, operationId) as { parts: string } | undefined;
-      return row ? JSON.parse(row.parts) as NativeUploadedPart[] : undefined;
-    } finally { database.close(); }
+    const row = this.associations()?.prepare('SELECT parts FROM native_upload_operation WHERE session_id=? AND operation_id=?')
+      .get(sessionId, operationId) as { parts: string } | undefined;
+    return row ? JSON.parse(row.parts) as NativeUploadedPart[] : undefined;
   }
   hasImagePlans(sessionId: string): boolean {
-    if (!existsSync(associationDatabase(this.directory))) return false;
-    const database = openAssociations(this.directory);
-    try { return !!database.prepare(`SELECT 1 FROM native_upload_operation WHERE session_id=? AND parts LIKE '%"imagePlan":%' LIMIT 1`).get(sessionId); }
-    finally { database.close(); }
+    return !!this.associations()?.prepare(`SELECT 1 FROM native_upload_operation WHERE session_id=? AND parts LIKE '%"imagePlan":%' LIMIT 1`).get(sessionId);
   }
   /** Admission params stay untouched. Only source-issued original paths or the
    * exact retained native page group can select a pinned dispatch plan. */
@@ -168,7 +175,11 @@ export class CodexUploads {
    * existing artifact reader. No caller-supplied filesystem path is accepted. */
   async imageResource(sessionId: string, resource: string, signal?: AbortSignal): Promise<SourceResource | undefined> {
     if (!this.localImageFiles || !/^attachment:sha256:[a-f0-9]{64}$/.test(resource)) return undefined;
-    const stored = await storedCodexAttachment(this.directory, sessionId, resource.slice(11), signal);
+    signal?.throwIfAborted();
+    const database = this.associations();
+    if (!database) return undefined;
+    const id = attachmentReceipt(database, sessionId, resource.slice(11));
+    const stored = id === undefined ? null : await storedCodexUpload(this.directory, sessionId, id, signal);
     if (!stored?.value || !('image' in stored.value)) return undefined;
     signal?.throwIfAborted();
     const image = stored.value.image, data = await readFile(stored.path, { signal });
@@ -215,13 +226,16 @@ export async function storedCodexUpload(directory: string, sessionId: string, op
 const associationDatabase = (directory: string) => join(directory, 'attachment-associations.sqlite');
 function openAssociations(directory: string): DatabaseSync {
   const database = new DatabaseSync(associationDatabase(directory));
-  database.exec(`CREATE TABLE IF NOT EXISTS uploaded_attachment (
+  try {
+    database.exec(`PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
+    CREATE TABLE IF NOT EXISTS uploaded_attachment (
     session_id TEXT NOT NULL, attachment_id TEXT NOT NULL, name TEXT NOT NULL, receipt_id TEXT NOT NULL,
     PRIMARY KEY (session_id, attachment_id, name));
     CREATE TABLE IF NOT EXISTS native_upload_operation (
     session_id TEXT NOT NULL, operation_id TEXT NOT NULL, parts TEXT NOT NULL,
     PRIMARY KEY (session_id, operation_id));`);
-  return database;
+    return database;
+  } catch (error) { database.close(); throw error; }
 }
 export async function indexStoredCodexUpload(directory: string, receiptId: string, stored: StoredCodexUpload, signal?: AbortSignal): Promise<void> {
   if (!stored.value) return;
@@ -232,11 +246,17 @@ export async function indexStoredCodexUpload(directory: string, receiptId: strin
   finally { database.close(); }
   signal?.throwIfAborted();
 }
+function attachmentReceipt(database: DatabaseSync, sessionId: string, attachmentId: string, name?: string): string | undefined {
+  const row = name === undefined
+    ? database.prepare('SELECT receipt_id FROM uploaded_attachment WHERE session_id=? AND attachment_id=? LIMIT 1').get(sessionId, attachmentId)
+    : database.prepare('SELECT receipt_id FROM uploaded_attachment WHERE session_id=? AND attachment_id=? AND name=?').get(sessionId, attachmentId, name);
+  return row ? String(row.receipt_id) : undefined;
+}
 export async function storedCodexAttachment(directory: string, sessionId: string, attachmentId: string, signal?: AbortSignal, name?: string): Promise<StoredCodexUpload | null> {
   signal?.throwIfAborted(); if (!existsSync(associationDatabase(directory))) return null;
   const database = openAssociations(directory);
-  let row: { receipt_id: string } | undefined;
-  try { row = (name === undefined ? database.prepare('SELECT receipt_id FROM uploaded_attachment WHERE session_id=? AND attachment_id=? LIMIT 1').get(sessionId, attachmentId) : database.prepare('SELECT receipt_id FROM uploaded_attachment WHERE session_id=? AND attachment_id=? AND name=?').get(sessionId, attachmentId, name)) as typeof row; }
-  finally { database.close(); }
-  return row ? storedCodexUpload(directory, sessionId, row.receipt_id, signal) : null;
+  try {
+    const id = attachmentReceipt(database, sessionId, attachmentId, name);
+    return id === undefined ? null : storedCodexUpload(directory, sessionId, id, signal);
+  } finally { database.close(); }
 }

@@ -26,7 +26,7 @@ describe('AGY temporary image attachments', () => {
       expect(await readAgyImage('session-a', path!, root)).toMatchObject({ type: 'image', data })
       expect(await readAgyImage('session-b', path!, root)).toBeUndefined()
       expect(await readAgyImage('session-a', join(root, '..', 'secret.png'), root)).toBeUndefined()
-      const old = new Date(Date.now() - 25 * 60 * 60 * 1000)
+      const old = new Date(Date.now() - 31 * 24 * 60 * 60 * 1000)
       await utimes(path!, old, old)
       expect(await readAgyImage('session-a', path!, root)).toBeUndefined()
       await stageAgyImages('session-a', [image], root)

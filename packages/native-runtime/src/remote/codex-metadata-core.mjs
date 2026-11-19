@@ -63,6 +63,7 @@ export function openNativeMetadata(home) {
         if (statSync(path, { throwIfNoEntry: false }) === undefined) throw new NativeMetadataIndexMissing();
         throw error;
     }
+    database.exec('PRAGMA busy_timeout = 5000');
     return { query: sql => database.prepare(sql), close: () => database.close() };
 }
 const TURN_COLUMNS = 'turn_id, status, started_at, completed_at, rollout_ordinal, rollout_end_ordinal';
@@ -418,7 +419,7 @@ export async function readNativeMetadata(request) {
         // index available. An existing rollout without an index is not empty.
         if (!(error instanceof NativeMetadataIndexMissing) || unmaterialized !== true) throw error;
         for (const directory of ['sessions', 'archived_sessions']) {
-            if (globSync(join(home, directory, '**', `rollout-*-${threadId}*.jsonl{,.zst}`)).length) throw error;
+            if (globSync(`**/rollout-*-${threadId}*.jsonl{,.zst}`, { cwd: join(home, directory) }).length) throw error;
         }
         return { items: [], turns: [], coordinates: `${threadId}:0:head`, first: null, last: null,
             hasBefore: false, hasAfter: false, ...(!position && !userOnly ? { turnDirectory: [] } : {}), ...(position ? { positionMissing: true } : {}) };

@@ -54,7 +54,7 @@ const receipt = z.strictObject({ operationId: id, sessionId: id, status: z.enum(
     retryable: z.literal(true).optional(), observed: z.strictObject({ epoch: id, seq }).optional(),
     ownerAdmission: z.strictObject({ localId: id, state: z.enum(['queued', 'dispatching', 'indeterminate', 'consumed']) }).optional() });
 const nativeCall = z.strictObject({ sourceId: id, method: z.string().min(1).max(256), params: z.record(z.string(), z.unknown()).nullable(), operationId: z.string().min(1).max(256).optional() });
-const nativeResult = z.strictObject({ status: z.enum(['accepted', 'rejected', 'indeterminate']), message: z.string(), result: z.unknown().optional(), error: z.strictObject({ code: z.number(), message: z.string(), data: z.unknown().optional() }).optional(), resultUnavailable: z.literal(true).optional() });
+const nativeResult = z.strictObject({ status: z.enum(['accepted', 'rejected', 'indeterminate']), message: z.string(), result: z.unknown().optional(), error: z.strictObject({ code: z.number(), message: z.string(), data: z.unknown().optional() }).optional(), resultUnavailable: z.literal(true).optional(), retryable: z.literal(true).optional() });
 const inputs = {
     upload: z.strictObject({ sessionId: id, operationId: z.uuid(), name: z.string().max(512), data: z.string().max(8 * 1024 * 1024) }),
     nativeCapabilities: z.strictObject({ sourceId: id }), nativeCall, nativeReceipt: nativeCall,

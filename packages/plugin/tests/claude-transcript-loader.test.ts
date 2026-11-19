@@ -60,11 +60,11 @@ it('hydrates DSH turns, reads only appended bytes, retains immutable prefix iden
   }
   expect(first.map(e => e.type)).toEqual(['turn/start', 'user/message', 'step/start', 'assistant/message', 'step/end',
     'step/start', 'assistant/message', 'step/end', 'step/start', 'assistant/message', 'tool/call', 'tool/result', 'step/end', 'turn/end'])
-  expect(first.map(e => e.seq)).toEqual(first.map((_, i) => i + 1))
+  expect(first.map(e => e.seq)).toEqual(first.map((_, i) => i))
   expect(first[0]!.time).toBe(Date.parse('2026-01-01T00:00:00Z'))
   expect(first[3]!.data).toMatchObject({ message: { content: [{ type: 'reasoning', text: 'Plan' }] } })
   expect(first[9]!.data).toMatchObject({ message: { content: [{ type: 'tool-call', id: 'call', name: 'Read', arguments: '{"file":"readme"}' }] } })
-  expect(first[11]!.data).toMatchObject({ message: { toolCallId: 'call', isError: true, content: [{ type: 'text', text: 'missing' }] } })
+  expect(first[11]!.data).toMatchObject({ message: { role: 'user', content: [{ type: 'tool-result', toolCallId: 'call', isError: true, content: [{ type: 'text', text: 'missing' }] }] } })
   const handle = await fs.open(path, 'r')
   const read = vi.spyOn(Object.getPrototypeOf(handle), 'read')
   await handle.close()
@@ -78,7 +78,7 @@ it('hydrates DSH turns, reads only appended bytes, retains immutable prefix iden
   expect(second.slice(-3).map(x => x.event.type)).toEqual(['turn/start', 'user/message', 'turn/end'])
   const suffix = line(assistant({ type: 'text', text: 'Finished' }))
   await fs.appendFile(path, suffix.slice(0, -4))
-  await expect(load()).rejects.toMatchObject({ code: 'HISTORY_INCOMPLETE' })
+  expect(await load()).toEqual(second)
   await fs.appendFile(path, suffix.slice(-4))
   expect((await load()).at(-3)?.event.data).toMatchObject({ message: { content: [{ text: 'Finished' }] } })
   await fs.rename(path, path + '.old')
@@ -145,10 +145,16 @@ it('spawns only for prompts, streams each block once, reuses idle workers and re
     const file = join(slug, sessionId + '.jsonl')
     await fs.writeFile(file, line({ ...user('hello'), cwd: home }))
     worker.stdout.write([{ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'OK' } } },
+      { type: 'stream_event', event: { type: 'content_block_start', index: 1, content_block: { type: 'tool_use', name: 'Read', id: 'tool' } } },
+      { type: 'stream_event', event: { type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json: '{"path":' } } },
+      { type: 'stream_event', event: { type: 'content_block_stop', index: 1 } },
       assistant({ type: 'text', text: 'OK' }, { type: 'tool_use', name: 'Read', id: 'tool', input: {} }),
       user([{ type: 'tool_result', tool_use_id: 'tool', content: 'value' }]), result].map(line).join(''))
     expect(await first).toEqual({ stopReason: 'end_turn' })
     expect(inbound.mock.calls.map(([frame]) => frame.params.update.sessionUpdate)).toEqual(['agent_message_chunk', 'tool_call', 'tool_call_update'])
+    expect(inbound.mock.calls[1]![0].params.update.rawInput).toEqual({})
+    const mtime = (await fs.stat(file)).mtimeMs / 1000
+    await fs.utimes(file, mtime, mtime + 0.025)
     const second = prompt()
     await vi.waitFor(() => expect(worker.stdin.readableLength).toBeGreaterThan(0))
     worker.stdout.write(line(result))

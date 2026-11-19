@@ -65,11 +65,11 @@ function baseServices(binding: WorkspaceBinding): Omit<WorkspaceServices, 'termi
     return { binding, files: { read: unavailable, readBytes: unavailable, stat: unavailable, list: unavailable, async *changes() {} },
         documents: { open: unavailable, bytes: unavailable, inspect: unavailable, search: unavailable, git: unavailable } };
 }
-async function mount() {
+async function mount(directoryError?: Error) {
     const ctx = new Context(); await ctx.plugin(TypertRegistry); const remoteAccess = new RemoteAccessService(ctx);
     const processes = new SourceProcesses(ctx), sourceLifetime = new AbortController(), peerLifetime = new AbortController();
     const checked: string[] = [];
-    const owners = new SourceTerminalOwners(ctx, { subprocess: processes, async ensureDirectory(root) { checked.push(root); } },
+    const owners = new SourceTerminalOwners(ctx, { subprocess: processes, async ensureDirectory(root) { checked.push(root); if (directoryError) throw directoryError; } },
         { ...TerminalController.Config(), unattendedTimeoutMs: 0 });
     const adapter: SourceAdapter = { id: identity.sourceId, machineId: identity.machineId, engine: identity.engine,
         async list() { return [session]; }, async resolve(id) { if (id !== session.id) throw new Error('Unknown source'); return session; },
@@ -119,6 +119,17 @@ test('the real Gateway grants only the exact source session and allocates on its
         assert.equal(app.processes.specs.length, 1);
         await app.invoke('close', { sessionId: session.id, id: terminalId }); assert.equal(app.processes.handles[0]?.terminations, 1);
     } finally { await app.close(); }
+});
+
+test('a missing source directory reports terminal/unavailable without spawning', async () => {
+    for (const code of ['ENOENT', 'ENOTDIR']) {
+        const app = await mount(Object.assign(new Error('stat failed'), { code }));
+        try {
+            app.allow(['create']);
+            await assert.rejects(app.invoke('create', create), error => error instanceof RemoteError && error.code === 'terminal/unavailable');
+            assert.equal(app.processes.specs.length, 0);
+        } finally { await app.close(); }
+    }
 });
 
 test('view detach and hold cancellation retain the same owner process; source unregister disposes it', { timeout: 5000 }, async () => {

@@ -826,6 +826,47 @@ describe('AcpVirtualHarness', () => {
               { sessionUpdate: 'tool_call', callId, status: 'in_progress' },
               { sessionUpdate: 'tool_call_update', callId, status, output: 'command output' },
             ]) inboundHandler!({ frame: { method: 'session/update', params: { sessionId, update } } })
+            if (status === 'completed') {
+              // Should receive block-end, finish, assistant/message event, and end frame
+              const blockEnd = await iterator.next()
+              expect(blockEnd.value).toMatchObject({
+                type: 'assistant-stream',
+                frame: { type: 'chunk', chunk: { type: 'block-end', block: { text: 'Hello, World!' } } },
+              })
+
+              const finish = await iterator.next()
+              expect(finish.value).toMatchObject({
+                type: 'assistant-stream',
+                frame: { type: 'chunk', chunk: { type: 'finish', reason: { kind: 'stop' } } },
+              })
+
+              const msgEvent = await iterator.next()
+              expect(msgEvent.value).toMatchObject({
+                type: 'event',
+                event: {
+                  type: 'assistant/message',
+                  surfaceOp: 'append',
+                  data: {
+                    message: {
+                      role: 'assistant',
+                      content: [{ type: 'text', text: 'Hello, World!' }],
+                    },
+                  },
+                },
+              })
+
+              const endFrame = await iterator.next()
+              expect(endFrame.value).toMatchObject({
+                type: 'assistant-stream',
+                frame: {
+                  type: 'end',
+                  outcome: {
+                    kind: 'committed',
+                    eventType: 'assistant/message',
+                  },
+                },
+              })
+            }
             expect((await iterator.next()).value).toMatchObject({ event: { type: 'tool/call', data: { callId, status: 'running' } } })
             expect((await iterator.next()).value).toMatchObject({ event: { type: 'tool/call', data: { callId, status: status === 'failed' ? 'failed' : 'finished' } } })
             expect((await iterator.next()).value).toMatchObject({ event: { type: 'tool/result', data: { message: {
@@ -844,46 +885,6 @@ describe('AcpVirtualHarness', () => {
                   sessionUpdate: 'prompt_completed',
                   stopReason: 'end_turn',
                 },
-              },
-            },
-          })
-
-          // Should receive block-end, finish, assistant/message event, and end frame
-          const blockEnd = await iterator.next()
-          expect(blockEnd.value).toMatchObject({
-            type: 'assistant-stream',
-            frame: { type: 'chunk', chunk: { type: 'block-end', block: { text: 'Hello, World!' } } },
-          })
-
-          const finish = await iterator.next()
-          expect(finish.value).toMatchObject({
-            type: 'assistant-stream',
-            frame: { type: 'chunk', chunk: { type: 'finish', reason: { kind: 'stop' } } },
-          })
-
-          const msgEvent = await iterator.next()
-          expect(msgEvent.value).toMatchObject({
-            type: 'event',
-            event: {
-              type: 'assistant/message',
-              surfaceOp: 'append',
-              data: {
-                message: {
-                  role: 'assistant',
-                  content: [{ type: 'text', text: 'Hello, World!' }],
-                },
-              },
-            },
-          })
-
-          const endFrame = await iterator.next()
-          expect(endFrame.value).toMatchObject({
-            type: 'assistant-stream',
-            frame: {
-              type: 'end',
-              outcome: {
-                kind: 'committed',
-                eventType: 'assistant/message',
               },
             },
           })

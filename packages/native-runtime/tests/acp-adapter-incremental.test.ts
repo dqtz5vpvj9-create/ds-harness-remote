@@ -76,7 +76,7 @@ test('retains lineage with and without a model selection and detects an interior
     assert.ok(mutated.entries.some(row => row.event.type === 'turn/start' && row.event.data.turn === 9002));
 });
 
-for (const local of ['watched', 'missing', 'symlink'] as const) {
+for (const local of ['watched', 'missing', 'symlink', 'internal symlink'] as const) {
     test(`changes receives appends with ${local} logs and stops on abort`, { timeout: 5000 }, async t => {
         const { adapter, value, directory, sessionId, reads } = await fixture(t, 'child');
         const original = process.env.HOME, originalWindows = process.env.USERPROFILE;
@@ -89,6 +89,11 @@ for (const local of ['watched', 'missing', 'symlink'] as const) {
         const logs = join(parent, 'logs');
         await mkdir(parent, { recursive: true });
         if (local === 'watched') await mkdir(logs);
+        if (local === 'internal symlink') {
+            const actual = join(parent, 'stored-logs');
+            await mkdir(actual);
+            await symlink(actual, logs, process.platform === 'win32' ? 'junction' : 'dir');
+        }
         if (local === 'symlink') await symlink(directory, logs, process.platform === 'win32' ? 'junction' : 'dir');
         const baseline = await adapter.read({ sessionId });
         const abort = new AbortController();
@@ -105,7 +110,7 @@ for (const local of ['watched', 'missing', 'symlink'] as const) {
             const frame = await next;
             const elapsed = performance.now() - start;
             assert.equal(frame.value?.upserts.length, 1);
-            if (local === 'watched') {
+            if (local === 'watched' || local === 'internal symlink') {
                 assert.ok(elapsed < 600, `expected an fs.watch refresh before the fallback timer, got ${elapsed} ms`);
                 t.diagnostic(`watch to change frame ${elapsed.toFixed(1)} ms`);
             } else assert.ok(elapsed >= 600);
@@ -212,6 +217,66 @@ test('catalog resolution avoids history and approval receipts dispatch a single 
     assert.deepEqual((await adapter.resolve(sessionId)).pendingRequests, []);
     assert.equal(approvals, 1);
     assert.equal(reads, 0);
+});
+
+test('stop bypasses transcript reads and pre-dispatch errors retain their retryable receipt', async t => {
+    const directory = await mkdtemp(join(tmpdir(), 'acp-stop-'));
+    const session = { nativeId: 's', cwd: directory, title: 's', updatedAt: 1, running: true };
+    const config = { machineId: 'host', id: 'agy', engine: 'antigravity' as const };
+    const sessionId = sourceSessionId({ ...config, sourceId: config.id, nativeId: 's' });
+    const calls: string[] = [];
+    let limited = true;
+    const adapter = new DirectAcpAdapter(config, directory, () => ({
+        list: async () => [session], read: async () => { calls.push('read'); throw new Error('Cannot read transcript'); },
+        resolve: async () => session, create: async () => session, close: async () => {},
+        call: async (_nativeId, method) => {
+            calls.push(method);
+            if (limited) throw Object.assign(new Error('Worker capacity reached'), { code: 'RATE_LIMITED' });
+            if (method === 'session/prompt') throw new Error('Acknowledgement lost');
+        },
+    }), true);
+    t.after(async () => { await adapter.dispose(); await rm(directory, { recursive: true, force: true }); });
+    const cancel = { kind: 'cancel' as const, operationId: 'stop', sessionId };
+    const rejected = await adapter.operate(cancel);
+    assert.deepEqual(calls, ['session/cancel']);
+    assert.equal(rejected.status, 'rejected');
+    assert.equal(rejected.retryable, true);
+    assert.equal(rejected.message, 'Worker capacity reached');
+    assert.deepEqual(await adapter.receipt(cancel), rejected);
+    limited = false;
+    assert.equal((await adapter.operate(cancel)).status, 'accepted');
+    const send = { ...cancel, operationId: 'send', kind: 'send' as const, text: 'next' };
+    assert.equal((await adapter.operate(send)).status, 'indeterminate');
+    await adapter.operate(send);
+    assert.equal(calls.filter(method => method === 'session/prompt').length, 1);
+});
+
+test('a rejected ACP create or model selection can be retried after restart under the same ID', async t => {
+    const directory = await mkdtemp(join(tmpdir(), 'acp-controls-'));
+    const session = { nativeId: 's', cwd: directory, title: 's', updatedAt: 1, running: false };
+    const config = { machineId: 'host', id: 'agy', engine: 'antigravity' as const };
+    let ready = false;
+    const result = () => {
+        if (!ready) throw Object.assign(new Error('The executable is unavailable'), { code: 'ANTIGRAVITY_BINARY_UNAVAILABLE' });
+        return Promise.resolve(session);
+    };
+    const make = () => new DirectAcpAdapter(config, directory, () => ({
+        list: async () => [session], resolve: async () => session, read: async () => session,
+        create: result, call: result, close: async () => {},
+    }), true);
+    let adapter = make();
+    t.after(async () => { await adapter.dispose(); await rm(directory, { recursive: true, force: true }); });
+    const create = () => adapter.create({ sourceId: 'agy', cwd: directory, operationId: 'create' });
+    const select = () => adapter.nativeAccess.call({ sourceId: 'agy', method: 'session/selectModel', params: { sessionId: 's', model: 'a' }, operationId: 'select' });
+    for (const response of [await create(), await select()]) {
+        assert.equal(response.status, 'rejected');
+        assert.equal(response.message, 'The executable is unavailable');
+    }
+    await adapter.dispose();
+    adapter = make();
+    ready = true;
+    assert.equal((await create()).status, 'accepted');
+    assert.equal((await select()).status, 'accepted');
 });
 
 test('evicts idle SQLite indexes in access order while a change subscriber retains its index', async t => {

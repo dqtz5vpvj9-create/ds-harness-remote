@@ -80,12 +80,13 @@ export class WebSource {
             const state: SocketState = { cancelled: false, queue: Promise.resolve() };
             this.sockets.set(frame.id, state);
             void this.openSocket(tunnel, frame, state).catch(() => {
+                if (this.sockets.get(frame.id) !== state) return;
                 this.sockets.delete(frame.id);
                 void tunnel.send({ type: 'ws-close', id: frame.id, code: 1011, reason: 'DSH socket unavailable' }).catch(() => {});
             });
         } else if (frame.type === 'data' && frame.lane === 'socket') {
             const socket = this.sockets.get(frame.id)?.socket;
-            if (socket?.readyState === WebSocket.OPEN) await new Promise<void>((resolve, reject) => socket.send(frame.data, { binary: frame.binary === true }, (error) => error ? reject(error) : resolve()));
+            if (socket?.readyState === WebSocket.OPEN) await new Promise<void>((resolve, reject) => socket.send(frame.data, { binary: frame.binary === true }, (error) => error ? reject(error) : resolve())).catch(() => socket.terminate());
         } else if (frame.type === 'ws-close') {
             const state = this.sockets.get(frame.id);
             this.sockets.delete(frame.id);
@@ -151,8 +152,12 @@ export class WebSource {
             }).catch(() => socket.close(1011));
         });
         socket.once('close', (code, reason) => {
-            this.sockets.delete(frame.id);
-            void tunnel.send({ type: 'ws-close', id: frame.id, code: safeSocketClose(code), reason: reason.toString('utf8') }).catch(() => {});
+            if (this.sockets.get(frame.id) !== state) return;
+            void state.queue.then(() => {
+                if (this.sockets.get(frame.id) !== state) return;
+                this.sockets.delete(frame.id);
+                return tunnel.send({ type: 'ws-close', id: frame.id, code: safeSocketClose(code), reason: reason.toString('utf8') });
+            }).catch(() => {});
         });
     }
 

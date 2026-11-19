@@ -37,7 +37,8 @@ declare module '@deepseek-ai/dsh-typert-protocol' { interface TypertResourceMap 
 function remoteError(error: unknown, reading = false): never {
     if (error instanceof RemoteError || error instanceof DOMException && error.name === 'AbortError') throw error;
     if (error instanceof SourceAccessDenied) throw new RemoteError('remote-access/denied', error.message, { action: 'hhpi/source', reason: 'no-allow' });
-    const source = error instanceof SourceError ? error : new SourceError('HISTORY_UNAVAILABLE', 'The source returned data that could not be accepted.');
+    const source = error instanceof SourceError ? error : new SourceError('HISTORY_UNAVAILABLE',
+        (error instanceof Error ? error.message.replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 512) : '') || 'The source returned data that could not be accepted.');
     throw new RemoteError('hhpi/source', source.message, { sourceCode: reading && source.code === 'UNSUPPORTED' ? 'HISTORY_UNAVAILABLE' : source.code, outcome: source.code === 'OUTCOME_UNKNOWN' ? 'indeterminate' : 'rejected' });
 }
 const addressedSession = (request: { sessionId: string }): readonly SessionId[] => [request.sessionId as SessionId];

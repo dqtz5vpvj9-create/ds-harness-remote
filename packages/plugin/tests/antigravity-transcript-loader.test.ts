@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
 import {
+  antigravitySessionCwd,
   clearTranscriptLoaderCache,
   discoverAntigravitySessions,
   discoverAntigravityWorkspaces,
@@ -367,7 +368,7 @@ describe('TranscriptLoader', () => {
     const path = await writeTranscript('conversation', [])
     expect(await loadTranscriptEvents('conversation', 'remote', base)).toEqual([])
     await expect(loadTranscriptEvents('missing', 'remote', base)).rejects.toMatchObject({ code: 'HISTORY_UNAVAILABLE' })
-    for (const broken of ['{"type":"USER_INPUT"}\n{', '{invalid}\n', 'null\n']) {
+    for (const broken of ['{', '{invalid}\n', 'null\n']) {
       await writeFile(path, broken)
       await expect(loadTranscriptEvents('conversation', 'remote', base)).rejects.toMatchObject({ code: 'HISTORY_INCOMPLETE' })
     }
@@ -397,14 +398,14 @@ describe('TranscriptLoader', () => {
     })
   })
 
-  it('reports damaged databases and truncated records without erasing existing history', async () => {
+  it('reports damaged databases and uses the compact tail while the full record is pending', async () => {
     const dbPath = join(base, 'broken.db')
     await writeFile(dbPath, 'not a database')
     await expect(discoverAntigravitySessions('', 30, base, dbPath)).rejects.toMatchObject({ code: 'HISTORY_UNAVAILABLE' })
     await writeTranscript('conversation', [{ type: 'PLANNER_RESPONSE', step_index: 1,
       created_at: createdAt, content: 'partial', truncated_fields: ['content'],
     }])
-    await expect(loadTranscriptEvents('conversation', 'remote', base)).rejects.toMatchObject({ code: 'HISTORY_INCOMPLETE' })
+    expect(JSON.stringify(await loadTranscriptEvents('conversation', 'remote', base))).toContain('partial')
   })
 
   it('keeps long first prompts in the catalog and surfaces corrupt summaries', async () => {
@@ -420,6 +421,28 @@ describe('TranscriptLoader', () => {
     await expect(discoverAntigravitySessions('', 30, base, dbPath)).rejects.toMatchObject({ code: 'HISTORY_INCOMPLETE' })
   })
 
+})
+
+it('recovers the trusted cwd of a saved session from its native workspace URI', async () => {
+  const { db, dbPath } = createDatabase()
+  const workspace = join(base, 'a b')
+  try {
+    db.prepare('INSERT INTO conversation_summaries (conversation_id,workspace_uris) VALUES(?,?)')
+      .run('saved', JSON.stringify([pathToFileURL(workspace).href]))
+  } finally { db.close() }
+  expect(await antigravitySessionCwd('saved', dbPath)).toBe(workspace)
+  expect(await antigravitySessionCwd('missing', dbPath)).toBeUndefined()
+})
+
+it('hydrates subagent opening instructions and preserves an expired image-only prompt', async () => {
+  await writeTranscript('child', [{ type: 'SYSTEM_MESSAGE', step_index: 0, content: '<USER_REQUEST>Investigate</USER_REQUEST>' },
+    { type: 'PLANNER_RESPONSE', step_index: 1, content: 'Done' }])
+  const child = await loadTranscriptEvents('child', 'child', base)
+  expect(child.find(row => row.event.type === 'user/message')?.event.data).toMatchObject({ content: [{ text: 'Investigate' }] })
+  const text = '<USER_REQUEST></USER_REQUEST>\n<AGY_REMOTE_IMAGES>\nUser attached images.\n["/expired.png"]\n</AGY_REMOTE_IMAGES>'
+  await writeTranscript('old', [{ type: 'USER_INPUT', step_index: 1, content: text }])
+  const old = await loadTranscriptEvents('old', 'old', base)
+  expect(old.find(row => row.event.type === 'user/message')?.event.data).toMatchObject({ content: [{ text: '[Image attachment unavailable]' }] })
 })
 
 it('restores truncated native records from the full companion without losing later messages', async () => {
@@ -450,7 +473,7 @@ it('restores truncated native records from the full companion without losing lat
     await expect(loadTranscriptEvents('conversation', 'remote', base)).rejects.toMatchObject({ code: 'HISTORY_INCOMPLETE' })
   }
   await writeFile(path, JSON.stringify(full) + '\n{unfinished')
-  await expect(loadTranscriptEvents('conversation', 'remote', base)).rejects.toMatchObject({ code: 'HISTORY_INCOMPLETE' })
+  expect(await loadTranscriptEvents('conversation', 'remote', base)).toEqual(events)
   await truncate(path, MAX_AGENT_ACP_TRANSFER_BYTES + 1)
   await expect(loadTranscriptEvents('conversation', 'remote', base)).rejects.toMatchObject({ code: 'HISTORY_TOO_LARGE' })
 })
@@ -509,7 +532,7 @@ it('reuses event identities and reads only validated byte ranges in both JSONL f
 
   const fullLine = JSON.stringify(second) + '\n'
   await appendFile(fullPath, fullLine.slice(0, -4))
-  await expect(load()).rejects.toMatchObject({ code: 'HISTORY_INCOMPLETE' })
+  expect(await load()).toEqual(partial)
   await appendFile(fullPath, fullLine.slice(-4))
   const complete = await load()
   expect(reads.map(read => [read.path, read.start])).toEqual(Array(2).fill([fullPath, initialSizes.get(fullPath)]))
@@ -531,7 +554,7 @@ it('recovers partial UTF-8 appends, no-newline records, rotation, truncation and
   const line = Buffer.from('\n' + JSON.stringify(user('第二')) + '\n')
   const cut = line.indexOf(Buffer.from('二')) + 1
   await appendFile(path, line.subarray(0, cut))
-  await expect(load()).rejects.toMatchObject({ code: 'HISTORY_INCOMPLETE' })
+  expect(JSON.stringify(await load())).toContain('one')
   await appendFile(path, line.subarray(cut))
   expect(JSON.stringify(await load())).toContain('第二')
   expect(reads.map(read => read.start)).toEqual([start, start + 1])

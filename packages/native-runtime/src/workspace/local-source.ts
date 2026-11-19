@@ -4,6 +4,7 @@ import TerminalController from '@deepseek-ai/dsh-api-terminal-controller';
 import LocalSubprocessRuntime from '@deepseek-ai/dsh-subprocess-local';
 import BrowseDirectoryPicker, { raceAbort } from '@deepseek-ai/dsh-host-directory-picker-browse';
 import { stat } from 'node:fs/promises';
+import { SourceError } from '../remote/errors.ts';
 import { SourceAttachments } from './source-attachments.ts';
 import { SourceUploads } from './source-uploads.ts';
 import { join } from 'node:path';
@@ -53,7 +54,7 @@ export function installLocalSourceWorkspaces(ctx: Context, gateway: SourceGatewa
                 signal.throwIfAborted();
                 const entry = await stat(root);
                 signal.throwIfAborted();
-                if (!entry.isDirectory()) throw new Error('The source workspace directory is unavailable');
+                if (!entry.isDirectory()) throw new SourceError('TARGET_UNAVAILABLE', 'The source workspace directory is unavailable.');
             },
         }, TerminalController.Config());
         const files = new LocalSourceFileOwner({ database: join(directory, 'workspaces', source.id, 'receipts.sqlite'), signal: lifetime.signal });

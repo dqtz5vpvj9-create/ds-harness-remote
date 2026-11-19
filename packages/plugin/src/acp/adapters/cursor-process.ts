@@ -1,3 +1,4 @@
+import { terminateProcess } from './terminate-process.js'
 import { AcpSessionModelState } from './session-models.js'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { Buffer } from 'node:buffer'
@@ -6,12 +7,13 @@ import { PLUGIN_VERSION } from '../../version.js'
 
 const ACP_REQUEST_TIMEOUT_MS = 60_000
 /** Full agent turns (tools + streaming) routinely exceed the short RPC budget. */
-const ACP_PROMPT_TIMEOUT_MS = 10 * 60_000
+const ACP_PROMPT_TIMEOUT_MS = 30 * 60_000
 const ACP_START_TIMEOUT_MS = 20_000
 const MAX_ACP_LINE_BYTES = 288 * 1024 * 1024
 const MAX_STDERR_CAPTURE_BYTES = 4 * 1024
 
 interface PendingRequest {
+  prompt?: { sessionId: string; approvals: Set<string | number> }
   resolve: (value: unknown) => void
   reject: (error: Error) => void
   timer: ReturnType<typeof setTimeout>
@@ -169,12 +171,18 @@ export class CursorAcpClient implements CursorAcpLike {
     return result
   }
 
+  private resumePromptAfterResponse(id: string | number): void {
+    for (const pending of this.pending.values()) if (pending.prompt?.approvals.delete(id)) pending.timer.refresh()
+  }
+
   async respond(id: string | number, result: unknown): Promise<void> {
     this.write({ jsonrpc: '2.0', id, result })
+    this.resumePromptAfterResponse(id)
   }
 
   async respondError(id: string | number, code: number, message: string): Promise<void> {
     this.write({ jsonrpc: '2.0', id, error: { code, message } })
+    this.resumePromptAfterResponse(id)
   }
 
   onInbound(handler: CursorAcpInboundHandler): () => void {
@@ -267,8 +275,10 @@ export class CursorAcpClient implements CursorAcpLike {
     } catch (error) {
       this.ready = false
       this.modelStates.clear()
-      if (this.process === child) this.process = undefined
-      child.kill('SIGTERM')
+      if (this.process === child) {
+        this.process = undefined
+        terminateProcess(child)
+      }
       if (error instanceof CursorAcpError) throw error
       throw new CursorAcpError(this.code('INITIALIZE_FAILED'), `${this.adapterLabel} ACP initialization failed.`, { cause: error })
     }
@@ -283,13 +293,17 @@ export class CursorAcpClient implements CursorAcpLike {
 
   private request(method: string, params: unknown, timeoutMs: number): Promise<unknown> {
     const id = this.nextId++
+    const prompt = method === 'session/prompt' && isRecord(params) && typeof params.sessionId === 'string'
+      ? { sessionId: params.sessionId, approvals: new Set<string | number>() } : undefined
     const result = new Promise<unknown>((resolve, reject) => {
       const timer = setTimeout(() => {
+        if (prompt?.approvals.size) { timer.refresh(); return }
         this.pending.delete(id)
+        if (prompt) void this.call('session/cancel', { sessionId: prompt.sessionId }).catch(() => undefined)
         reject(new CursorAcpError(this.code('REQUEST_TIMEOUT'), `${this.adapterLabel} ACP request timed out.`))
       }, timeoutMs)
       timer.unref?.()
-      this.pending.set(id, { resolve, reject, timer })
+      this.pending.set(id, { resolve, reject, timer, prompt })
     })
     try {
       this.write({ jsonrpc: '2.0', id, method, params })
@@ -355,6 +369,13 @@ export class CursorAcpClient implements CursorAcpLike {
       && (typeof value.id === 'string' || typeof value.id === 'number')
       ? { kind: 'request', id: value.id, method: value.method, params }
       : { kind: 'notification', method: value.method, params }
+    if (isRecord(params) && typeof params.sessionId === 'string' && (inbound.kind === 'request' || inbound.method === 'session/update')) {
+      for (const pending of this.pending.values()) {
+        if (pending.prompt?.sessionId !== params.sessionId) continue
+        pending.timer.refresh()
+        if (inbound.kind === 'request') pending.prompt.approvals.add(inbound.id)
+      }
+    }
     if (inbound.kind === 'notification' && inbound.method === 'session/update' && isRecord(params) && typeof params.sessionId === 'string') {
       this.modelStates.get(params.sessionId)?.update(params.update)
     }
@@ -367,7 +388,7 @@ export class CursorAcpClient implements CursorAcpLike {
     this.failPending(new CursorAcpError(code, `${this.adapterLabel} ACP communication failed.`, { cause }))
     const child = this.process
     this.process = undefined
-    child?.kill('SIGTERM')
+    if (child) terminateProcess(child)
     this.logger?.warn(`${this.adapterLabel} ACP communication failed`, { code })
     if (!this.closed) this.notifyUnavailable(code)
   }

@@ -104,6 +104,9 @@ function sourceError(error: unknown): never {
     if (error instanceof RemoteError || error instanceof DOMException && error.name === 'AbortError') throw error;
     if (error instanceof SourceAccessDenied) throw denial();
     if (error instanceof SourceError) throw new RemoteError('terminal/unavailable', error.message, {});
+    if (error instanceof Error && 'code' in error && (error.code === 'ENOENT' || error.code === 'ENOTDIR')) {
+        throw new RemoteError('terminal/unavailable', 'The requested source terminal path is unavailable.', {});
+    }
     throw error;
 }
 export function registerSourceTerminalContract(ctx: Context): void {

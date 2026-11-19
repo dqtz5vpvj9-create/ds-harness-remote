@@ -51,7 +51,7 @@ export async function readRange(path: string, stat: Stats, start: number): Promi
   } finally { await handle.close() }
 }
 
-export async function readDelta<T extends { type: string }>(path: string, stat: Stats, previous?: FileCursor) {
+export async function readDelta<T extends { type: string }>(path: string, stat: Stats, previous?: FileCursor): Promise<{ records: T[]; cursor: FileCursor; append: boolean }> {
   const append = previous !== undefined && previous.ino === stat.ino && stat.size > previous.byteOffset
     && (stat.size > previous.size || (stat.size === previous.size && stat.mtimeMs === previous.mtimeMs))
   const start = append ? previous.byteOffset : 0
@@ -64,11 +64,16 @@ export async function readDelta<T extends { type: string }>(path: string, stat: 
     const end = newline < 0 ? bytes.length : newline
     const line = bytes.toString('utf8', consumed, end)
     // A complete final value needs no newline until another value arrives.
-    if (needsNewline && /[^ \t\r]/.test(line)) break
+    if (needsNewline && /[^ \t\r]/.test(line)) throw new RpcError('HISTORY_INCOMPLETE', 'Adjacent transcript records lack a newline.')
     if (line.trim()) {
       let record: T
-      try { record = JSON.parse(line) } catch { break }
-      if (!record || typeof record.type !== 'string') break
+      try { record = JSON.parse(line) } catch {
+        // A growing in-place rewrite can invalidate the former append boundary.
+        if (newline >= 0 && append) return readDelta<T>(path, stat)
+        if (newline >= 0) throw new RpcError('HISTORY_INCOMPLETE', 'Invalid transcript record.')
+        break
+      }
+      if (!record || typeof record.type !== 'string') throw new RpcError('HISTORY_INCOMPLETE', 'Invalid transcript record.')
       records.push(record)
       needsNewline = true
     }

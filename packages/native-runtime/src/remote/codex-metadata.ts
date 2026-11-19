@@ -149,6 +149,7 @@ export class NativeMetadataReader {
             if (error instanceof NativeMetadataIndexMissing) throw new MissingNativeMetadataIndex();
             if (error instanceof NativeSearchError) throw new SourceError(error.code, error.message);
             if (error instanceof SourceError) throw error;
+            if (!this.config.historyMetadata && error instanceof Error) throw new SourceError('HISTORY_UNAVAILABLE', error.message);
             throw unavailable();
         }
     }

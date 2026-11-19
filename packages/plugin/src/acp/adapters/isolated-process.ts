@@ -184,7 +184,11 @@ export class IsolatedAcpClient implements CursorAcpLike {
     let bytes = 0
     let count = 0
     client.onInbound(message => {
-      if (message.kind !== 'notification' || message.method !== 'session/update' || (message.params as { sessionId?: string } | null)?.sessionId !== sessionId) return
+      if (message.kind === 'request') {
+        void client.respondError(message.id, -32601, 'History reader does not support requests.').catch(() => undefined)
+        return
+      }
+      if (message.method !== 'session/update' || (message.params as { sessionId?: string } | null)?.sessionId !== sessionId) return
       count++
       bytes += Buffer.byteLength(JSON.stringify(message))
       if (bytes <= 8 * 1024 * 1024 && count <= 10000) updates.push(message)

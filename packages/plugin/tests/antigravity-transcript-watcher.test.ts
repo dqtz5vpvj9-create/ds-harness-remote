@@ -85,6 +85,7 @@ describe('TranscriptWatcher', () => {
       type: 'PLANNER_RESPONSE',
       status: 'DONE',
       created_at: '2026-10-04T10:00:00Z',
+      thinking: 'full reasoning',
       content: 'Very long full content that was truncated in compact log',
     }
     await fs.writeFile(fullTranscriptFile, `${JSON.stringify(fullRecord)}\n`)
@@ -96,13 +97,15 @@ describe('TranscriptWatcher', () => {
       status: 'DONE',
       created_at: '2026-10-04T10:00:00Z',
       content: 'truncated...',
-      truncated_fields: ['content'],
+      truncated_fields: ['thinking', 'content'],
     }
     await fs.writeFile(transcriptFile, `${JSON.stringify(compactRecord)}\n`)
 
-    await watcher.flush()
-
-    expect(messages).toEqual(['Very long full content that was truncated in compact log'])
+    const thinking: string[] = []
+    watcher.on('thinking', e => thinking.push(e.thinking))
+    await Promise.all([watcher.flush(), watcher.flush()])
+    expect(thinking).toEqual(['full reasoning'])
+    expect(messages).toEqual(['truncated...'])
     watcher.stop()
   })
 })

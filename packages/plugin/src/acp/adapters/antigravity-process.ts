@@ -1,9 +1,10 @@
+import { terminateProcess } from './terminate-process.js'
 import { readAgyModels, cachedAgyModels, agySelectionArgs, type AgyCatalog, type AgySelection } from './antigravity/models.js'
 import { prepareAgyImageDirectory, stageAgyImages, agyImagePrompt } from './antigravity/image-store.js'
-import { parseAcpImage } from '../image-content.js'
+import { parseAcpImage, type AcpImage } from '../image-content.js'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { Buffer } from 'node:buffer'
-import { existsSync } from 'node:fs'
+import { accessSync, constants, existsSync, statSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -15,12 +16,12 @@ import type {
   CursorAcpUnavailableHandler,
 } from './cursor-process.js'
 
-import { effectiveAgySelection } from './antigravity/transcript-loader.js'
+import { effectiveAgySelection, isUninitializedAntigravityTranscript } from './antigravity/transcript-loader.js'
 import { TranscriptWatcher } from './antigravity/transcript-watcher.js'
 
 const ACP_REQUEST_TIMEOUT_MS = 60_000
 const ACP_START_TIMEOUT_MS = 20_000
-const SESSION_WORKER_IDLE_MS = 90_000
+const SESSION_WORKER_IDLE_MS = 45 * 60_000
 const MAX_STDERR_CAPTURE_BYTES = 4 * 1024
 
 export type SpawnAntigravityAcp = (binary: string, args: string[], cwd?: string) => ChildProcessWithoutNullStreams
@@ -44,14 +45,26 @@ export function antigravitySpawnEnv(baseEnv: NodeJS.ProcessEnv = process.env, ho
 }
 
 export function resolveAntigravityBinary(preferred?: string): string {
-  if (preferred && preferred.trim() !== '' && preferred !== 'agent' && preferred !== 'cursor') {
+  if (preferred && preferred.trim() !== '' && preferred !== 'agent' && preferred !== 'cursor' && preferred !== 'agy') {
     return preferred.trim()
   }
-  const defaultLocal = '/var/lib/dsh/.local/bin/agy'
-  if (existsSync(defaultLocal)) {
-    return defaultLocal
+  for (const path of [join(homedir(), '.local/bin/agy'), '/var/lib/dsh/.local/bin/agy']) {
+    try {
+      accessSync(path, constants.X_OK)
+      if (statSync(path).isFile()) return path
+    } catch { /* Try the next installation, then PATH. */ }
   }
   return 'agy'
+}
+
+interface AgyPrompt {
+  sessionId: string
+  promptText: string
+  images: AcpImage[]
+  timeoutMs?: number
+  timer?: NodeJS.Timeout
+  resolve: (value: unknown) => void
+  reject: (error: Error) => void
 }
 
 export interface AntigravityAcpClientOptions {
@@ -98,14 +111,11 @@ export class AntigravityAcpClient implements CursorAcpLike {
   private readonly brainDir?: string
   private readonly dispatchedThinkingSteps = new Set<number>()
   private readonly selections = new Map<string, AgySelection>()
+  private readonly deferredSelections = new Set<string>()
   private readonly selecting = new Set<string>()
-  private stagingPrompt = false
-  private currentPromptPending?: {
-    sessionId: string
-    resolve: (result: unknown) => void
-    reject: (error: Error) => void
-    timer: NodeJS.Timeout | undefined
-  }
+  private readonly queuedPrompts: AgyPrompt[] = []
+  private unsolicitedTurnActive = false
+  private currentPromptPending?: AgyPrompt
 
   constructor(
     private readonly binary: string = 'agy',
@@ -152,7 +162,7 @@ export class AntigravityAcpClient implements CursorAcpLike {
 
   private resetIdleTimer(): void {
     clearTimeout(this.idleTimer)
-    if (!this.onIdleClose || this.closed || this.stagingPrompt || this.currentPromptPending) return
+    if (!this.onIdleClose || this.closed || this.currentPromptPending) return
     this.idleTimer = setTimeout(() => {
       if (!this.currentPromptPending) this.onIdleClose?.()
     }, this.idleTimeoutMs)
@@ -236,7 +246,7 @@ export class AntigravityAcpClient implements CursorAcpLike {
     }
 
     if (method === 'session/new') {
-      if (this.currentPromptPending) throw new AntigravityAcpError('PROMPT_IN_PROGRESS', 'A prompt is in progress.')
+      if (this.currentPromptPending || this.unsolicitedTurnActive) throw new AntigravityAcpError('PROMPT_IN_PROGRESS', 'A prompt is in progress.')
       const cwd = typeof (params as Record<string, unknown>)?.cwd === 'string' ? (params as Record<string, unknown>).cwd as string : this.cwd
       if (!this.initialConversationClaimed && this.activeConversationId !== undefined && cwd === this.cwd) {
         this.initialConversationClaimed = true
@@ -272,7 +282,7 @@ export class AntigravityAcpClient implements CursorAcpLike {
       if (this.selecting.has(p.sessionId)) throw new AntigravityAcpError('PROMPT_IN_PROGRESS', 'A model change is already in progress.')
       const current = this.sessions.get(p.sessionId) ?? (p.sessionId === this.activeConversationId ? this : undefined)
       if (!current && !p.cwd && !this.sessionCwds.has(p.sessionId)) throw new AntigravityAcpError('SESSION_MISMATCH', 'Load the conversation before selecting its model.')
-      if (current?.currentPromptPending || current?.stagingPrompt) throw new AntigravityAcpError('PROMPT_IN_PROGRESS', 'Stop the reply before changing its model.')
+      if (current?.currentPromptPending || current?.unsolicitedTurnActive) throw new AntigravityAcpError('PROMPT_IN_PROGRESS', 'Stop the reply before changing its model.')
       this.selecting.add(p.sessionId)
       try {
         const chosen = agySelectionArgs(await this.readModels(), p.model, p.reasoningEffort)
@@ -280,14 +290,32 @@ export class AntigravityAcpClient implements CursorAcpLike {
         if (current?.isReady() && previous?.model === chosen.selection.model
           && previous.reasoningEffort === chosen.selection.reasoningEffort) return { selected: previous }
         // Resume the same conversation with real CLI flags. Keep the old process usable on startup failure.
-        const replacement = await this.prepareSession(p.sessionId, current?.cwd ?? p.cwd ?? this.sessionCwds.get(p.sessionId)!, chosen.args)
-        if (current?.currentPromptPending || current?.stagingPrompt) { await replacement.close(); throw new AntigravityAcpError('PROMPT_IN_PROGRESS', 'A reply started during model selection.') }
+        const cwd = current?.cwd ?? p.cwd ?? this.sessionCwds.get(p.sessionId)!
+        let replacement: AntigravityAcpClient
+        try {
+          replacement = await this.prepareSession(p.sessionId, cwd, chosen.args)
+        } catch (error) {
+          if (!(error instanceof AntigravityAcpError && error.code === 'SESSION_MISMATCH')
+            || !await isUninitializedAntigravityTranscript(p.sessionId, this.brainDir)) throw error
+          // AGY may mint a different id until the original worker writes its first turn.
+          // Keep that worker and resume with the selected flags once its transcript exists.
+          this.sessionCwds.set(p.sessionId, cwd)
+          this.selections.set(p.sessionId, chosen.selection)
+          this.deferredSelections.add(p.sessionId)
+          return { selected: chosen.selection }
+        }
+        this.deferredSelections.delete(p.sessionId)
+        if (current?.currentPromptPending || current?.unsolicitedTurnActive) { await replacement.close(); throw new AntigravityAcpError('PROMPT_IN_PROGRESS', 'A reply started during model selection.') }
         this.sessions.set(p.sessionId, replacement)
         this.sessionCwds.set(p.sessionId, replacement.cwd)
         this.selections.set(p.sessionId, chosen.selection)
         replacement.selections.set(p.sessionId, chosen.selection)
         if (current && current !== this) await current.close()
-        else if (current === this) await this.stopProcess()
+        else if (current === this) {
+          // The coordinator stays ready and routes this id to the replacement worker.
+          this.activeConversationId = undefined
+          await this.stopProcess()
+        }
         this.emitNotification('session/update', { sessionId: p.sessionId, update: { sessionUpdate: 'model_selection', selected: chosen.selection } })
         return { selected: chosen.selection }
       } finally { this.selecting.delete(p.sessionId) }
@@ -305,25 +333,28 @@ export class AntigravityAcpClient implements CursorAcpLike {
     if (sessionId !== undefined && this.selecting.has(sessionId)) throw new AntigravityAcpError('PROMPT_IN_PROGRESS', 'A model change is in progress.')
     if (!this.sessionWorker && sessionId !== undefined) {
       const worker = this.sessions.get(sessionId) ?? (sessionId === this.activeConversationId && this.process ? this : undefined)
-      if ((worker?.currentPromptPending || worker?.stagingPrompt) && worker !== this) return worker.call(method, params, timeoutMs)
-      if (!worker?.currentPromptPending && !worker?.stagingPrompt) {
+      if ((worker?.currentPromptPending || worker?.unsolicitedTurnActive) && worker !== this) return worker.call(method, params, timeoutMs)
+      if (!worker?.currentPromptPending && !worker?.unsolicitedTurnActive) {
         // Reserve this conversation across the stat and any replacement startup.
         this.selecting.add(sessionId)
         if (worker) clearTimeout(worker.idleTimer)
         try {
           const checkDisk = method === 'session/prompt' && worker && worker.syncedTranscriptMtimeMs > 0
           const stale = checkDisk && await worker.readTranscriptMtimeMs(sessionId) > worker.syncedTranscriptMtimeMs + 50
-          if (!worker?.isReady() || stale) {
+          const applySelection = method === 'session/prompt' && this.deferredSelections.has(sessionId)
+            && !await isUninitializedAntigravityTranscript(sessionId, this.brainDir)
+          if (!worker?.isReady() || stale || applySelection) {
             const requestedCwd = (params as { cwd?: unknown }).cwd
             const cwd = worker?.cwd ?? this.sessionCwds.get(sessionId) ?? (typeof requestedCwd === 'string' ? requestedCwd : this.cwd)
             this.sessions.delete(sessionId)
-            if (worker === this) await this.stopProcess()
+            if (worker === this) { this.activeConversationId = undefined; await this.stopProcess() }
             else await worker?.close()
             const selected = this.selections.get(sessionId)
             const args = selected && selected.model !== 'host-settings'
               ? agySelectionArgs(await this.readModels(), selected.model, selected.reasoningEffort).args : undefined
             const replacement = await this.prepareSession(sessionId, cwd, args)
             if (selected) replacement.selections.set(sessionId, selected)
+            this.deferredSelections.delete(sessionId)
             this.sessions.set(sessionId, replacement)
             this.sessionCwds.set(sessionId, cwd)
             return replacement.call(method, params, timeoutMs)
@@ -346,23 +377,11 @@ export class AntigravityAcpClient implements CursorAcpLike {
     }
 
     if (method === 'session/prompt') {
-      if (this.stagingPrompt) throw new AntigravityAcpError('PROMPT_IN_PROGRESS', 'Another prompt is already in progress.')
       const p = params as { sessionId: string; prompt: Array<{ type: string; text?: string }> }
-      let promptText = p.prompt.filter(item => item.type === 'text').map(item => item.text ?? '').join('\n')
+      const promptText = p.prompt.filter(item => item.type === 'text').map(item => item.text ?? '').join('\n')
       const images = p.prompt.filter(item => item.type === 'image').map(parseAcpImage)
-      if (images.length > 0) {
-        if (images.length > 4) throw new AntigravityAcpError('INVALID_MESSAGE', 'Too many AGY image attachments.')
-        if (this.currentPromptPending) throw new AntigravityAcpError('PROMPT_IN_PROGRESS', 'Another prompt is already in progress.')
-        this.stagingPrompt = true
-        clearTimeout(this.idleTimer)
-        try {
-          promptText = agyImagePrompt(promptText, await stageAgyImages(p.sessionId, images))
-        } finally {
-          this.stagingPrompt = false
-          this.resetIdleTimer()
-        }
-      }
-      return this.sendPrompt(p.sessionId, promptText, timeoutMs)
+      if (images.length > 4) throw new AntigravityAcpError('INVALID_MESSAGE', 'Too many AGY image attachments.')
+      return this.sendPrompt(p.sessionId, promptText, images, timeoutMs)
     }
 
     throw new AntigravityAcpError('METHOD_NOT_SUPPORTED', `Method ${method} is not supported by Antigravity ACP adapter.`)
@@ -386,7 +405,13 @@ export class AntigravityAcpClient implements CursorAcpLike {
     return () => this.unavailableHandlers.delete(handler)
   }
 
+  private rejectQueuedPrompts(error: Error): void {
+    for (const prompt of this.queuedPrompts.splice(0)) prompt.reject(error)
+  }
+
   async cancelTurn(): Promise<void> {
+    this.unsolicitedTurnActive = false
+    this.rejectQueuedPrompts(new AntigravityAcpError('ANTIGRAVITY_CANCELLED', 'Antigravity turn cancelled.'))
     if (this.currentPromptPending) {
       clearTimeout(this.currentPromptPending.timer)
       const pending = this.currentPromptPending
@@ -407,11 +432,7 @@ export class AntigravityAcpClient implements CursorAcpLike {
     if (child !== undefined && child.exitCode === null && !child.killed) {
       child.stdout.removeAllListeners('data')
       child.stderr.removeAllListeners('data')
-      child.kill('SIGINT')
-      const timer = setTimeout(() => {
-        if (child.exitCode === null && !child.killed) child.kill('SIGKILL')
-      }, 1_000)
-      timer.unref?.()
+      terminateProcess(child, 'SIGINT')
     }
 
     if (this.activeConversationId && !this.closed) {
@@ -424,6 +445,7 @@ export class AntigravityAcpClient implements CursorAcpLike {
   async close(): Promise<void> {
     if (this.closed) return
     this.closed = true
+    this.rejectQueuedPrompts(new AntigravityAcpError('ANTIGRAVITY_CLOSED', 'Antigravity ACP was closed.'))
     clearTimeout(this.idleTimer)
     const spare = this.spare
     this.spare = undefined
@@ -482,20 +504,21 @@ export class AntigravityAcpClient implements CursorAcpLike {
 
     let initResolved = false
     let rejectInit: ((error: Error) => void) | undefined
+    let initTimer: NodeJS.Timeout | undefined
     const initPromise = new Promise<void>((resolve, reject) => {
       rejectInit = reject
-      const timer = setTimeout(() => {
+      initTimer = setTimeout(() => {
         if (!initResolved) {
           reject(new AntigravityAcpError('ANTIGRAVITY_INIT_TIMEOUT', 'Timed out waiting for Antigravity init event.'))
         }
       }, ACP_START_TIMEOUT_MS)
-      timer.unref?.()
+      initTimer.unref?.()
 
       const checkInit = (chunk: Buffer) => {
         this.consumeStdout(chunk, (event) => {
           if (event.event === 'init') {
             initResolved = true
-            clearTimeout(timer)
+            clearTimeout(initTimer)
             const conversationId = (event as Record<string, unknown>).conversation_id
             if (typeof conversationId === 'string') {
               this.activeConversationId = conversationId
@@ -507,6 +530,7 @@ export class AntigravityAcpClient implements CursorAcpLike {
       }
 
       child.stdout.on('data', chunk => {
+        if (this.process !== child) return
         if (!initResolved) {
           checkInit(Buffer.from(chunk as Uint8Array))
         } else {
@@ -533,6 +557,8 @@ export class AntigravityAcpClient implements CursorAcpLike {
 
     child.on('exit', (code, signal) => {
       if (this.process !== child) return
+      this.unsolicitedTurnActive = false
+      this.rejectQueuedPrompts(new AntigravityAcpError('ANTIGRAVITY_EXITED', 'Antigravity exited unexpectedly.'))
       this.process = undefined
       this.ready = false
       if (!initResolved) {
@@ -558,38 +584,61 @@ export class AntigravityAcpClient implements CursorAcpLike {
       this.warmNextSession()
       this.logger?.info('Antigravity ACP ready', { conversationId: this.activeConversationId })
     } catch (err) {
-      child.kill('SIGTERM')
+      if (this.process === child) {
+        this.process = undefined
+        this.ready = false
+        this.watcher?.stop()
+        this.watcher = undefined
+      }
+      terminateProcess(child)
       throw err
+    } finally {
+      clearTimeout(initTimer)
     }
   }
 
-  private sendPrompt(sessionId: string, promptText: string, timeoutMs?: number): Promise<unknown> {
+  private sendPrompt(sessionId: string, promptText: string, images: AcpImage[], timeoutMs?: number): Promise<unknown> {
     if (!this.process || this.closed) throw new AntigravityAcpError('ANTIGRAVITY_UNAVAILABLE', 'Antigravity ACP is not ready.')
-    if (this.currentPromptPending) {
-      throw new AntigravityAcpError('PROMPT_IN_PROGRESS', 'Another prompt is already in progress.')
-    }
-    const selected = this.selections.get(sessionId)
-    if (selected) this.emitNotification('session/update', { sessionId, update: { sessionUpdate: 'model_selection', selected } })
+    if (this.queuedPrompts.length >= 32) throw new AntigravityAcpError('RATE_LIMITED', 'The Antigravity worker already has 32 queued prompts.')
     return new Promise((resolve, reject) => {
-      clearTimeout(this.idleTimer)
-      let timer: NodeJS.Timeout | undefined
-      if (timeoutMs !== undefined && Number.isFinite(timeoutMs)) {
-        timer = setTimeout(() => {
-          this.currentPromptPending = undefined
-          this.resetIdleTimer()
-          reject(new AntigravityAcpError('ANTIGRAVITY_REQUEST_TIMEOUT', 'Antigravity turn timed out.'))
-        }, timeoutMs)
-        timer.unref()
-      }
-      this.currentPromptPending = { sessionId, resolve, reject, timer }
-
-      const payload = {
-        event: 'user',
-        message: { content: promptText },
-      }
-      const data = Buffer.from(`${JSON.stringify(payload)}\n`, 'utf8')
-      this.process?.stdin.write(data)
+      const prompt = { sessionId, promptText, images, timeoutMs, resolve, reject }
+      if (this.currentPromptPending || this.unsolicitedTurnActive) this.queuedPrompts.push(prompt)
+      else void this.dispatchPrompt(prompt)
     })
+  }
+
+  private async dispatchPrompt(prompt: AgyPrompt): Promise<void> {
+    this.currentPromptPending = prompt
+    clearTimeout(this.idleTimer)
+    try {
+      const { sessionId, images, timeoutMs } = prompt
+      const text = images.length ? agyImagePrompt(prompt.promptText, await stageAgyImages(sessionId, images)) : prompt.promptText
+      if (this.closed || this.currentPromptPending !== prompt) return
+      const selected = this.selections.get(sessionId)
+      if (selected && !this.deferredSelections.has(sessionId)) this.emitNotification('session/update', { sessionId, update: { sessionUpdate: 'model_selection', selected } })
+      if (this.closed || this.currentPromptPending !== prompt) return
+      if (timeoutMs !== undefined && Number.isFinite(timeoutMs)) {
+        prompt.timer = setTimeout(() => {
+          prompt.reject(new AntigravityAcpError('ANTIGRAVITY_REQUEST_TIMEOUT', 'Antigravity turn timed out.'))
+          // The CLI may still emit a result for this turn. Retire it before another write.
+          void this.cancelTurn()
+        }, timeoutMs)
+        prompt.timer.unref()
+      }
+      this.process!.stdin.write(JSON.stringify({ event: 'user', message: { content: text } }) + '\n')
+    } catch (error) {
+      if (this.currentPromptPending !== prompt) return
+      clearTimeout(prompt.timer)
+      prompt.reject(error as Error)
+      this.advancePromptQueue()
+    }
+  }
+
+  private advancePromptQueue(): void {
+    this.currentPromptPending = undefined
+    const next = !this.closed && this.process ? this.queuedPrompts.shift() : undefined
+    if (next) void this.dispatchPrompt(next)
+    else this.resetIdleTimer()
   }
 
   private attachWatcher(conversationId: string): void {
@@ -601,12 +650,13 @@ export class AntigravityAcpClient implements CursorAcpLike {
     this.watcher = watcher
     this.dispatchedThinkingSteps.clear()
 
-    watcher.on('step', () => this.currentPromptPending?.timer?.refresh())
+    watcher.on('step', () => { this.resetIdleTimer(); this.currentPromptPending?.timer?.refresh() })
     watcher.on('thinking', ({ stepIndex, thinking }) => {
       if (this.dispatchedThinkingSteps.has(stepIndex)) return
       this.dispatchedThinkingSteps.add(stepIndex)
       const trimmed = thinking?.trim()
       if (!trimmed) return
+      if (!this.currentPromptPending) this.unsolicitedTurnActive = true
       const sessionId = this.currentPromptPending?.sessionId ?? this.activeConversationId ?? 'default'
       this.emitNotification('session/update', {
         sessionId,
@@ -621,6 +671,7 @@ export class AntigravityAcpClient implements CursorAcpLike {
   }
 
   private consumeStdout(chunk: Buffer, onRawEvent?: (event: Record<string, unknown>) => void): void {
+    this.resetIdleTimer()
     this.stdoutBuffer = Buffer.concat([this.stdoutBuffer, chunk])
     while (true) {
       const newlineIndex = this.stdoutBuffer.indexOf(0x0a)
@@ -636,7 +687,7 @@ export class AntigravityAcpClient implements CursorAcpLike {
           onRawEvent(parsed)
         }
         this.handleAgyEvent(parsed)
-        void this.watcher?.flush()
+        void this.watcher?.flush().catch(() => undefined)
       } catch (err) {
         this.logger?.debug('Failed to parse agy stdout line', { code: 'INVALID_AGY_STREAM_EVENT' })
       }
@@ -650,6 +701,7 @@ export class AntigravityAcpClient implements CursorAcpLike {
     const sessionId = current?.sessionId ?? this.activeConversationId ?? 'default'
 
     if (eventName === 'step_update' && typeof event.step_update === 'object' && event.step_update !== null) {
+      if (!current) this.unsolicitedTurnActive = true
       const step = event.step_update as Record<string, unknown>
       const stepType = step.step_type
 
@@ -724,22 +776,32 @@ export class AntigravityAcpClient implements CursorAcpLike {
             mtime = await this.readTranscriptMtimeMs()
           } catch (error) {
             if (this.currentPromptPending !== current) return
-            this.currentPromptPending = undefined
-            this.resetIdleTimer()
             current.reject(error as Error)
+            this.advancePromptQueue()
             return
           }
           if (this.currentPromptPending !== current) return
           this.syncedTranscriptMtimeMs = mtime
-          this.currentPromptPending = undefined
-          this.resetIdleTimer()
           if (result.status === 'ERROR') {
             current.reject(new AntigravityAcpError('ANTIGRAVITY_TURN_FAILED', String(result.error ?? 'Execution error')))
           } else {
             current.resolve({ stopReason: 'end_turn', response: result.response })
           }
+          this.advancePromptQueue()
         }
         void finish()
+      } else {
+        const child = this.process
+        void (async () => {
+          await this.watcher?.flush().catch(() => undefined)
+          if (!this.unsolicitedTurnActive || this.currentPromptPending) return
+          const mtime = await this.readTranscriptMtimeMs().catch(() => undefined)
+          if (this.closed || this.process !== child || !this.unsolicitedTurnActive) return
+          this.unsolicitedTurnActive = false
+          if (mtime !== undefined) this.syncedTranscriptMtimeMs = mtime
+          this.emitNotification('session/update', { sessionId, update: { sessionUpdate: 'prompt_completed', stopReason: 'end_turn' } })
+          if (!this.currentPromptPending) this.advancePromptQueue()
+        })()
       }
     }
   }

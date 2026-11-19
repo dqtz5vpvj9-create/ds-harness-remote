@@ -4,7 +4,7 @@ import { randomUUID, createHash } from 'node:crypto';
 /** Production native carrier/ledger; only Codex RPC is synthetic. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, rm, readFile, readdir } from 'node:fs/promises';
+import { mkdtemp, rm, readFile, readdir, mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { CodexAccessBridge } from '../src/remote/codex-access-bridge.ts';
 import { CodexQueueSteer } from '../src/remote/codex-queue-steer.ts';
@@ -62,6 +62,31 @@ test('read dispatch is not promoted to write, unsupported methods fail closed, n
     f.behave(() => { throw new CodexRpcError(-32600, 'conflict', { reason: 'readStateConflict' }); });
     const result = await f.bridge.call({ sourceId: 'source', method: 'thread/readState/update', operationId: 'conflict', params: {} });
     assert.deepEqual(result.error, { code: -32600, message: 'conflict', data: { reason: 'readStateConflict' } });
+});
+
+test('settings retries only a proven pre-dispatch failure and preserves native rejection text after restart', async t => {
+    const f = await fixture(t);
+    const request = { sourceId: 'source', method: 'thread/settings/update', operationId: 'change', params: { threadId: 'original' } };
+    f.behave(() => { throw new SourceError('TARGET_UNAVAILABLE', 'Writer is offline', 'not-dispatched'); });
+    assert.equal((await f.bridge.call(request)).retryable, true);
+    const restarted = f.make(); t.after(() => restarted.dispose());
+    assert.equal((await restarted.call(request, true)).message, 'Writer is offline');
+    f.behave(() => { throw new CodexRpcError(-32602, 'Unavailable reasoning effort'); });
+    assert.equal((await restarted.call(request)).message, 'Unavailable reasoning effort');
+    assert.equal((await f.bridge.call(request, true)).message, 'Unavailable reasoning effort');
+    assert.equal((await f.bridge.call(request)).retryable, undefined);
+    assert.equal(f.calls.length, 2);
+});
+
+test('one corrupt steer claim leaves native queue rows readable', async t => {
+    const f = await fixture(t), bridge = f.make(async () => undefined); t.after(() => bridge.dispose());
+    const dir = join(f.root, 'queue-steer-inputs');
+    await mkdir(dir);
+    await writeFile(join(dir, 'a'.repeat(64) + '.json'), '{');
+    await writeFile(join(dir, 'b'.repeat(64) + '.json'), '{"receipt":null}');
+    f.behave(() => ({ data: [originalQueuedItem()], nextCursor: null }));
+    const list = await bridge.call({ sourceId: 'source', method: 'hhpi/queue/list', params: { threadId: 'thread' } });
+    assert.deepEqual(list.result, { data: [originalQueuedItem()], nextCursor: null });
 });
 
 test('native event overflow announces a reset and stale-generation replies cannot dispatch', async t => {

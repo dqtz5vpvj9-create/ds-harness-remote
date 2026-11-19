@@ -241,6 +241,42 @@ describe('AntigravityAcpClient', () => {
     for (const process of processes) expect(process.child.kill).toHaveBeenCalled()
   })
 
+  it.each(['cancel', 'exit', 'close'] as const)('executes follow-ups in FIFO order and clears waiting prompts on %s', async action => {
+    const writes: string[] = []
+    const children: ReturnType<typeof fakeProcess>[] = []
+    const client = new AntigravityAcpClient('agy', logger(), () => {
+      const proc = fakeProcess()
+      children.push(proc)
+      proc.stdin.on('data', chunk => writes.push(JSON.parse(String(chunk)).message.content))
+      queueMicrotask(() => proc.stdout.write('{"event":"init","conversation_id":"queue"}\n'))
+      return proc.child
+    }, { sessionWorker: true })
+    try {
+      await client.start()
+      const send = (text: string) => client.call('session/prompt', { sessionId: 'queue', prompt: [{ type: 'text', text }] })
+      const [first, second, third] = ['one', 'two', 'three'].map(send)
+      const child = children[0]!
+      expect(writes).toEqual(['one'])
+      const finish = (response: string) => child.stdout.write(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response } }) + '\n')
+      finish('first result')
+      await expect(first).resolves.toMatchObject({ response: 'first result' })
+      expect(writes).toEqual(['one', 'two'])
+      finish('second result')
+      await expect(second).resolves.toMatchObject({ response: 'second result' })
+      expect(writes).toEqual(['one', 'two', 'three'])
+      const settled = Promise.allSettled([third, send('four'), send('five')])
+      if (action === 'cancel') await client.call('session/cancel', { sessionId: 'queue' })
+      if (action === 'exit') child.child.emit('exit', 1)
+      if (action === 'close') await client.close()
+      const code = { cancel: 'ANTIGRAVITY_CANCELLED', exit: 'ANTIGRAVITY_EXITED', close: 'ANTIGRAVITY_CLOSED' }[action]
+      const rejected = { status: 'rejected', reason: { code } }
+      expect(await settled).toMatchObject([
+        action === 'cancel' ? { status: 'fulfilled', value: { stopReason: 'cancelled' } } : rejected, rejected, rejected,
+      ])
+      expect(writes).toEqual(['one', 'two', 'three'])
+    } finally { await client.close() }
+  })
+
   it('cancels pending prompt cleanly', async () => {
     const fake = fakeProcess()
     const client = new AntigravityAcpClient('agy', logger(), () => {

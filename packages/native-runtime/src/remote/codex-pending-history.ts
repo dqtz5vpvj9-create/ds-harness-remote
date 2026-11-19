@@ -23,9 +23,9 @@ async function snapshot(home: string, path: string, offset?: number): Promise<Sn
     try {
         if (!isAbsolute(path) || !path.endsWith('.jsonl')) return;
         const base = await realpath(home), actual = await realpath(path), local = relative(base, actual);
-        if (actual !== path || local.startsWith(`..${sep}`) || isAbsolute(local)
+        if (local.startsWith(`..${sep}`) || isAbsolute(local)
             || !['sessions', 'archived_sessions'].includes(local.split(sep)[0]!)) return;
-        const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+        const handle = await open(actual, constants.O_RDONLY | constants.O_NOFOLLOW);
         try {
             const before = await handle.stat({ bigint: true });
             if (!before.isFile() || before.size > BigInt(Number.MAX_SAFE_INTEGER)) return;
@@ -37,8 +37,8 @@ async function snapshot(home: string, path: string, offset?: number): Promise<Sn
             const line: unknown = JSON.parse(header.subarray(0, newline).toString('utf8'));
             if (!record(line) || line.type !== 'session_meta' || !record(line.payload) || line.payload.history_mode !== 'paginated') return;
             const bytes = Buffer.alloc(size - start), read = await handle.read(bytes, 0, bytes.length, start);
-            const after = await handle.stat({ bigint: true }), named = await lstat(path, { bigint: true });
-            if (read.bytesRead !== bytes.length || !sameSnapshot(before, after) || !sameSnapshot(after, named)
+            const after = await handle.stat({ bigint: true }), named = await lstat(actual, { bigint: true });
+            if (await realpath(path) !== actual || read.bytesRead !== bytes.length || !sameSnapshot(before, after) || !sameSnapshot(after, named)
                 || fileIdentity(before) !== fileIdentity(named) || bytes.at(-1) !== 10) return;
             return { bytes, start, file: fileIdentity(before), header: line.payload };
         } finally { await handle.close(); }

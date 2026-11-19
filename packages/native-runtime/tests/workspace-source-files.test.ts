@@ -14,7 +14,7 @@ async function fixture(options: Partial<ConstructorParameters<typeof LocalSource
     const root = join(directory, 'source'), database = join(directory, 'private', 'receipts.sqlite'); await mkdir(root);
     const lifetime = new AbortController();
     const binding: WorkspaceBinding = { target: { hostId: 'source-host', sessionId: 'exact-native-session' }, machineId: 'source-machine',
-        workspaceId: 'configured-source-workspace', root, pathStyle: 'posix' };
+        workspaceId: 'configured-source-workspace', root: root + '/', pathStyle: 'posix' };
     let owner = new LocalSourceFileOwner({ database, signal: lifetime.signal, ...options });
     let services = owner.workspace(binding);
     const access: WorkspaceAccess = { scope: 'account-one', signal: new AbortController().signal, assertAllowed() {} };
@@ -52,8 +52,22 @@ test('documents preserve UTF-8 BOM/CRLF, binary original bytes, source identity,
         assert.equal((await app.services.documents.open({ kind: 'file', path: 'image.png' }, app.access)).text, null);
         assert.deepEqual([...(await app.services.documents.bytes({ kind: 'file', path: 'image.png' }, {}, app.access)).data], [137, 80, 78, 71]);
         assert.deepEqual((await app.services.documents.search('note', 10, app.access)).map(value => value.name), ['note.md']);
+        await writeFile(join(app.root, 'screen'), Buffer.from('89504e470d0a1a0a', 'hex'));
+        assert.equal((await app.services.documents.open({ kind: 'file', path: 'screen' }, app.access)).mimeType, 'image/png');
         const git = await app.services.documents.git({ kind: 'status' }, app.access); assert.notEqual(git.exitCode, 0);
         await assert.rejects(app.services.documents.open({ kind: 'artifact', id: 'unregistered' }, app.access), /registered artifact provider/);
+    } finally { await app.close(); }
+});
+
+test('filename search spends its entry budget on source directories', async () => {
+    const app = await fixture({ maxEntries: 4 });
+    try {
+        for (const dir of ['node_modules', '.git', '.pnpm', '.next', 'src/deep']) {
+            await mkdir(join(app.root, dir), { recursive: true });
+            await writeFile(join(app.root, dir, 'match.ts'), '');
+        }
+        const entries = await app.services.documents.search('match', 10, app.access);
+        assert.deepEqual(entries.map(entry => entry.absolutePath), [join(app.root, 'src/deep/match.ts')]);
     } finally { await app.close(); }
 });
 

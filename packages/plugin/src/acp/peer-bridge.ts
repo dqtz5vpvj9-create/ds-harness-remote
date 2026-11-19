@@ -66,6 +66,32 @@ const MAX_ACTIVE_TRANSFERS = 2
 const TRANSFER_IDLE_MS = 2 * 60_000
 const INLINE_TRANSFER_RESPONSE_BYTES = 2 * 1024 * 1024
 
+const LIVE_FRAME_BUDGET = 3.5 * 1024 * 1024
+type AcpFrame = AgentAcpFrameData['frame']
+
+/** Keep routing and terminal status intact even if a tool emits megabytes of output. */
+export function boundAcpFrame(frame: AcpFrame): AcpFrame {
+  if (Buffer.byteLength(JSON.stringify(frame)) <= LIVE_FRAME_BUDGET) return frame
+  if (frame.method !== 'session/update' || !isRecord(frame.params)) {
+    throw new RpcError('RESPONSE_TOO_LARGE', 'The ACP frame exceeds the secure channel limit.')
+  }
+  const params = frame.params
+  const update = isRecord(params.update) ? params.update : params
+  const marker = '[Live output truncated]'
+  const compact = JSON.parse(JSON.stringify(update, (key, value: unknown) => {
+    if (key === 'catchUp') return undefined
+    if (typeof value === 'string' && value.length > 8192) return value.slice(0, 8192) + marker
+    return value
+  })) as Record<string, unknown>
+  if (Buffer.byteLength(JSON.stringify(compact)) > LIVE_FRAME_BUDGET - 4096) {
+    for (const key of Object.keys(compact)) {
+      if (typeof compact[key] !== 'string' || !['sessionUpdate', 'type', 'toolCallId', 'callId', 'status', 'stopReason', 'code'].includes(key)) delete compact[key]
+    }
+    compact.content = { type: 'text', text: marker }
+  }
+  return { method: frame.method, params: { sessionId: params.sessionId, update: compact } }
+}
+
 /** Per-authenticated-connection state for the Cursor Remote domain. */
 export class AcpPeerBridge {
   compactHistoryEnabled = false
@@ -314,7 +340,7 @@ export class AcpPeerBridge {
     // Always address live frames by session id. Explicit stream ids are still
     // tracked for interest/backpressure, but Clients match session-scoped
     // delivery after reconnects when stream ids diverge.
-    const data: AgentAcpFrameData = { streamId: `session:${sessionId}`, frame }
+    const data: AgentAcpFrameData = { streamId: `session:${sessionId}`, frame: boundAcpFrame(frame) }
     if (new TextEncoder().encode(JSON.stringify(data)).byteLength > MAX_SECURE_MESSAGE_BYTES) {
       for (const streamId of streamIds) {
         this.streams.delete(streamId)

@@ -20,9 +20,7 @@ export function cleanUserPrompt(raw?: string): string {
   if (!raw) return ''
   raw = stripAgyImageReferences(raw)
   const match = raw.match(/<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/)
-  if (match && match[1]) {
-    return match[1].trim()
-  }
+  if (match !== null) return match[1]!.trim()
   return raw.trim()
 }
 
@@ -147,21 +145,25 @@ async function loadCachedTranscript(path: string, baseDir: string, conversationI
     }
     entry.compact = delta.cursor
     entry.dirty = true
-    requireComplete(delta.cursor)
+    if (!entry.rawRecords.length) requireComplete(delta.cursor)
   }
   if (entry.truncatedIndices.length) {
     try {
       const fullPath = await transcriptPath(baseDir, conversationId, 'transcript_full.jsonl')
-      if (!fullPath) throw new RpcError('HISTORY_INCOMPLETE', 'The full native transcript is unavailable.')
-      const fullStat = await fs.stat(fullPath)
-      checkSize(fullStat.size)
-      if (!sameFile(entry.full, fullStat)) {
-        const delta = await readDelta<StepLogRecord>(fullPath, fullStat, entry.full)
-        if (!delta.append) entry.fullByIdentity.clear()
-        for (const record of delta.records) entry.fullByIdentity.set(identity(record), record)
-        entry.full = delta.cursor
+      if (fullPath) {
+        const fullStat = await fs.stat(fullPath)
+        checkSize(fullStat.size)
+        if (!sameFile(entry.full, fullStat)) {
+          const delta = await readDelta<StepLogRecord>(fullPath, fullStat, entry.full)
+          if (!delta.append) entry.fullByIdentity.clear()
+          for (const record of delta.records) entry.fullByIdentity.set(identity(record), record)
+          entry.full = delta.cursor
+          entry.dirty = true
+        }
+      } else {
+        entry.fullByIdentity.clear()
+        entry.full = undefined
         entry.dirty = true
-        requireComplete(delta.cursor)
       }
     } catch (error) {
       if (error instanceof RpcError && error.code !== 'HISTORY_UNAVAILABLE') throw error
@@ -177,7 +179,7 @@ async function loadCachedTranscript(path: string, baseDir: string, conversationI
   for (const index of entry.truncatedIndices) {
     const record = records[index]!
     const restored = entry.fullByIdentity.get(identity(record))
-    if (!restored && index > 0 && entry.fullByIdentity.size > 0
+    if ((!restored || restored.truncated_fields?.length || record.truncated_fields!.some(field => !(field in restored)))
       && records.slice(index + 1).every(next => next.type === 'GENERIC')) {
       trailingUnflushedTruncated = true
       continue
@@ -232,7 +234,7 @@ async function hydrateRecords(conversationId: string, sessionId: string, records
     const time = record.created_at ? new Date(record.created_at).getTime() : recordTimes.get(record) ?? Date.now()
     if (!record.created_at) recordTimes.set(record, time)
 
-    if (record.type === 'USER_INPUT') {
+    if (record.type === 'USER_INPUT' || record.type === 'SYSTEM_MESSAGE' && record.step_index === 0 && recordIndex === 0 && !records.some(row => row.type === 'USER_INPUT')) {
       if (turnOpen) {
         push('step/end', { turn: currentTurn, step: currentStep }, time)
         push('turn/end', { turn: currentTurn, reason: { kind: 'completed' } }, time)
@@ -246,12 +248,13 @@ async function hydrateRecords(conversationId: string, sessionId: string, records
       push('step/start', { turn: currentTurn, step: currentStep }, time)
 
       const text = cleanUserPrompt(record.content)
-      const images = await Promise.all(agyImageReferences(record.content ?? '').map(path => readAgyImage(conversationId, path)))
-      if (images.some(image => image === undefined)) throw new RpcError('HISTORY_INCOMPLETE', 'A native transcript image is unavailable.')
+      const attachments = await Promise.all(agyImageReferences(record.content ?? '').map(path => readAgyImage(conversationId, path)))
+      const images = attachments.filter(image => image !== undefined)
+      const prompt = text || (!images.length && attachments.length ? '[Image attachment unavailable]' : '')
       push('user/message', {
         id: `user:${record.step_index}`,
         role: 'user',
-        content: [...(text ? [{ type: 'text', text }] : []), ...images],
+        content: [...(prompt ? [{ type: 'text', text: prompt }] : []), ...images],
         source: { kind: 'user' },
       }, time, true)
     } else if (record.type === 'PLANNER_RESPONSE') {
@@ -723,6 +726,17 @@ async function coalescedScanLineage(baseDir: string, needsSummary: (id: string) 
   return work
 }
 
+export async function antigravitySessionCwd(sessionId: string, dbPath = join(homedir(), '.gemini/antigravity-cli/conversation_summaries.db')): Promise<string | undefined> {
+  const dbStat = await fs.stat(dbPath).catch(error => {
+    if (error.code !== 'ENOENT') throw error
+    return undefined
+  })
+  if (!dbStat) return undefined
+  const rows = await loadCachedDbSummaries(dbPath, dbStat)
+  const paths = rows.find(row => row.conversation_id === sessionId)?.workspaces
+  return paths?.size === 1 ? paths.values().next().value : undefined
+}
+
 export async function discoverAntigravitySessions(
   workspacePath: string,
   limit: number = 30,
@@ -784,7 +798,8 @@ async function transcriptPath(baseDir: string, conversationId: string, name: 'tr
   try {
     const root = await fs.realpath(baseDir)
     const expected = join(root, conversationId, '.system_generated', 'logs', name)
-    return await fs.realpath(expected) === expected ? expected : undefined
+    if (await fs.realpath(expected) !== expected) throw new Error('Unexpected transcript path.')
+    return expected
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
     throw new RpcError('HISTORY_UNAVAILABLE', 'The native transcript path could not be read.')
