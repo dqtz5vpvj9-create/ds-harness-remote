@@ -118,6 +118,7 @@ export class HostLogStore {
   }
 
   async clear(): Promise<HostLogSnapshot> {
+    this.currentBytes = 0
     this.clearedBeforeInit = true
     this.persistedEntries = []
     this.liveEntries = []

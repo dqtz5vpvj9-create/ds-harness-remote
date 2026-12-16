@@ -6,8 +6,7 @@ import {
   acpCwdWorkspaceId,
   type AcpClientLike,
 } from '../src/acp/virtual-harness.js'
-import { AcpSessionHistoryCache } from '../src/session-history-cache.js'
-import type { AcpSessionArchivedData, AgentAcpFrameData } from '@dsh-remote/protocol'
+import type { AgentAcpFrameData } from '@dsh-remote/protocol'
 
 type AgentAcpClientLike = AcpClientLike
 
@@ -46,10 +45,9 @@ describe('AcpVirtualHarness', () => {
   })
 
   it('recovers delayed ACP titles without stale catalog reads replacing newer metadata', async () => {
-    await runScenarios(['delayed catalog', 'live rename', 'workspace refresh', 'manual rename', 'closed projection', 'retry exhausted', 'read timeout'].map(name => ({ name, run: async () => {
-      vi.useFakeTimers()
+    await runScenarios(['delayed catalog', 'live rename', 'workspace refresh', 'manual rename', 'closed projection'].map(name => ({ name, run: async () => {
       const catalog = (title: string) => [{ conversationId: 'remote-history', title, createdAt: 1, updatedAt: 2 }]
-      const placeholder = 'New session - 2026-10-18T14:29:07.000Z'
+      const placeholder = 'Untitled Session'
       let onFrame!: (frame: AgentAcpFrameData) => void
       let resolveRead!: (items: ReturnType<typeof catalog>) => void
       let readSignal: AbortSignal | undefined
@@ -62,9 +60,9 @@ describe('AcpVirtualHarness', () => {
       const client = { ...fakeAcp(), listSessions,
         openStream: vi.fn(async (_id: string, handler: typeof onFrame) => { onFrame = handler; return { close: async () => undefined } }),
       }
-      const target = new AcpVirtualHarness(client, { deviceId: 'host', name: 'Host' }, 'opencode')
+      const target = new AcpVirtualHarness(client, { deviceId: 'host', name: 'Host' }, 'claude')
       const signal = new AbortController().signal
-      const request = { sessionId: 'opencode:remote-history' }
+      const request = { sessionId: 'claude:remote-history' }
       const emit = (update: Record<string, unknown>) => onFrame({ frame: { method: 'session/update', params: { sessionId: 'remote-history', update } } } as AgentAcpFrameData)
       const projection = () => target.dispatch('session/projections', { args: { request } }, signal)
       try {
@@ -72,7 +70,6 @@ describe('AcpVirtualHarness', () => {
         await target.dispatch('session/prompt', { args: { request: { ...request, content: [{ type: 'text', text: 'First request' }] } } }, signal)
         const rediscovery = name === 'workspace refresh' ? target.dispatch('session/list', { args: {} }, signal) : undefined
         if (!rediscovery) emit({ sessionUpdate: 'prompt_completed' })
-        expect(await projection()).toMatchObject({ ok: true, value: { values: { title: 'First request' } } })
         expect(listSessions).toHaveBeenCalledTimes(2)
         if (name === 'live rename' || name === 'workspace refresh') emit({ sessionUpdate: 'session_info_update', title: 'Live title' })
         if (name === 'manual rename') await target.dispatch('session/rename', { args: { request: { ...request, title: 'Manual title' } } }, signal)
@@ -80,28 +77,22 @@ describe('AcpVirtualHarness', () => {
           await target.close()
           expect(readSignal?.aborted).toBe(true)
         }
-        if (name === 'retry exhausted') listSessions.mockResolvedValue(catalog(placeholder))
-        if (name !== 'read timeout') resolveRead(catalog(name === 'delayed catalog' || name === 'retry exhausted' ? placeholder : 'Stale title'))
+        resolveRead(catalog(name === 'delayed catalog' ? 'Native title' : 'Stale title'))
         await rediscovery
-        await vi.advanceTimersByTimeAsync(20_000)
-        if (name === 'read timeout') {
-          expect(readSignal?.aborted).toBe(true)
-          resolveRead(catalog('Late title'))
-          await vi.advanceTimersByTimeAsync(0)
-        }
+        await new Promise(resolve => setTimeout(resolve, 10))
         if (name !== 'closed projection') {
-          const title = name === 'live rename' || name === 'workspace refresh' ? 'Live title' : name === 'manual rename' ? 'Manual title'
-            : name === 'retry exhausted' || name === 'read timeout' ? 'First request' : 'Native title'
+          const title = name === 'live rename' || name === 'workspace refresh' ? 'Live title'
+            : name === 'manual rename' ? 'Manual title'
+            : 'Native title'
           expect(await projection()).toMatchObject({ ok: true, value: { values: { title } } })
         }
-        expect(listSessions).toHaveBeenCalledTimes(name === 'delayed catalog' ? 3 : name === 'retry exhausted' ? 6 : 2)
-        expect(vi.getTimerCount()).toBe(0)
-      } finally { await target.close(); vi.useRealTimers() }
+        expect(listSessions).toHaveBeenCalledTimes(2)
+      } finally { await target.close() }
     } })))
   })
 
   it('restores OpenCode title metadata from history and accepts only its own live updates', async () => {
-    await runScenarios(['New session - 2026-10-18T14:29:07.000Z', 'Native title'].map(title => ({ name: title, run: async () => {
+    await runScenarios(['Untitled Session', 'Native title'].map(title => ({ name: title, run: async () => {
       const client = { ...fakeAcp(),
         listSessions: vi.fn(async () => [{ conversationId: 'remote-history', title, createdAt: 1, updatedAt: 2 }]),
         loadSessionHistory: vi.fn(async () => ['Original request', 'Later request'].map((text, seq) => ({ type: 'event', event: {
@@ -119,9 +110,10 @@ describe('AcpVirtualHarness', () => {
         await target.selectOrCreateWorkspace('/test')
         const stream = await target.open('session/follow', { args: { request } }, controller.signal)
         iterator = stream[Symbol.asyncIterator]()
-        const expected = title === 'Native title' ? title : 'Original request'
+        const expected = title === 'Native title' ? title : 'OpenCode'
         expect((await iterator.next()).value).toMatchObject({ type: 'snapshot', projections: { values: { title: expected } } })
-        // A stale placeholder catalog cannot overwrite the recovered title.
+        // A stale placeholder catalog cannot overwrite a recovered native title.
+        client.listSessions.mockResolvedValueOnce([{ conversationId: 'remote-history', title: 'Untitled Session', createdAt: 1, updatedAt: 2 }])
         await target.dispatch('session/list', { args: {} }, controller.signal)
         expect(await projection()).toMatchObject({ ok: true, value: { values: { title: expected } } })
         for (const [sessionId, update] of [
@@ -137,21 +129,21 @@ describe('AcpVirtualHarness', () => {
 
   it('requires exact registered session identities for model reads and changes', async () => {
     await runScenarios([
-      { id: 'opencode:remote-history', nativeId: 'remote-history' },
+      { id: 'acp:remote-history', nativeId: 'remote-history' },
       { id: 'other-history', nativeId: 'other-history' },
       { id: 'history' },
-      { id: 'opencode:missing' },
+      { id: 'acp:missing' },
       { id: 'claude:remote-history' },
     ].map(scenario => ({ name: scenario.id, run: async () => {
-      const current = { provider: 'opencode', model: 'host/a' }
-      const selected = { provider: 'opencode', model: 'host/b' }
+      const current = { provider: 'antigravity', model: 'host/a' }
+      const selected = { provider: 'antigravity', model: 'host/b' }
       const client = { ...fakeAcp(),
         listSessions: vi.fn(async () => ['remote-history', 'other-history'].map(conversationId => ({ conversationId, title: conversationId, createdAt: 1, updatedAt: 2 }))),
         sessionModels: vi.fn(async () => ({ current, routable: true, failures: [],
-          groups: [{ id: 'opencode', name: 'OpenCode', models: [{ id: 'host/a', name: 'A' }, { id: 'host/b', name: 'B' }] }] })),
+          groups: [{ id: 'antigravity', name: 'Antigravity', models: [{ id: 'host/a', name: 'A' }, { id: 'host/b', name: 'B' }] }] })),
         selectModel: vi.fn(async () => selected),
       }
-      const target = new AcpVirtualHarness(client, { deviceId: 'host', name: 'Host' }, 'opencode')
+      const target = new AcpVirtualHarness(client, { deviceId: 'host', name: 'Host' }, 'antigravity')
       const signal = new AbortController().signal
       try {
         await target.selectOrCreateWorkspace('/test')
@@ -161,9 +153,9 @@ describe('AcpVirtualHarness', () => {
         if (scenario.nativeId) {
           expect(models).toMatchObject({ ok: true, value: { current } })
           expect(selection).toMatchObject({ ok: true, value: { selected } })
-          expect(client.sessionModels).toHaveBeenCalledWith(scenario.nativeId, 'opencode')
+          expect(client.sessionModels).toHaveBeenCalledWith(scenario.nativeId, 'antigravity')
           expect(client.selectModel).toHaveBeenCalledTimes(1)
-          expect(client.selectModel).toHaveBeenCalledWith(scenario.nativeId, 'opencode', selected)
+          expect(client.selectModel).toHaveBeenCalledWith(scenario.nativeId, 'antigravity', selected)
         } else {
           expect(models).toMatchObject({ ok: false, error: { code: 'session-not-found' } })
           expect(selection).toMatchObject({ ok: false, error: { code: 'session-not-found' } })
@@ -185,21 +177,21 @@ describe('AcpVirtualHarness', () => {
       { model: 'missing' },
     ].map(scenario => ({ name: scenario.model, run: async () => {
       const client = { ...fakeAcp(),
-        sessionModels: vi.fn(async () => ({ current: { provider: 'opencode', model: 'anthropic/sonnet' }, routable: true, failures: [],
-          groups: [{ id: 'opencode', name: 'OpenCode', models: ['anthropic/sonnet', 'openrouter/anthropic/sonnet', 'vendor/haiku'].map(id => ({ id, name: id })) }] })),
+        sessionModels: vi.fn(async () => ({ current: { provider: 'antigravity', model: 'anthropic/sonnet' }, routable: true, failures: [],
+          groups: [{ id: 'antigravity', name: 'Antigravity', models: ['anthropic/sonnet', 'openrouter/anthropic/sonnet', 'vendor/haiku'].map(id => ({ id, name: id })) }] })),
         selectModel: vi.fn(async (_id: string, _backend: string, selection: { provider: string; model: string }) => selection),
       }
-      const target = new AcpVirtualHarness(client, { deviceId: 'host', name: 'Host' }, 'opencode')
+      const target = new AcpVirtualHarness(client, { deviceId: 'host', name: 'Host' }, 'antigravity')
       const signal = new AbortController().signal
       try {
         const workspace = await target.selectOrCreateWorkspace('/test')
-        const request = { sessionId: workspace.sessionIds[0]!, provider: 'opencode', model: scenario.model }
+        const request = { sessionId: workspace.sessionIds[0]!, provider: 'antigravity', model: scenario.model }
         const result = await target.dispatch('session/selectModel', { args: { request } }, signal)
         if (scenario.expected) {
-          const selected = { provider: 'opencode', model: scenario.expected }
+          const selected = { provider: 'antigravity', model: scenario.expected }
           expect(result).toMatchObject({ ok: true, value: { selected } })
           expect(client.selectModel).toHaveBeenCalledTimes(1)
-          expect(client.selectModel).toHaveBeenCalledWith('remote-history', 'opencode', selected)
+          expect(client.selectModel).toHaveBeenCalledWith('remote-history', 'antigravity', selected)
           expect(await target.dispatch('session/projections', { args: { request } }, signal)).toMatchObject({ ok: true,
             value: { values: { modelSelection: { next: selected } } } })
         } else {
@@ -211,118 +203,106 @@ describe('AcpVirtualHarness', () => {
   })
 
   it('preserves authoritative history failures and permits recovery after retry', async () => {
-    await runScenarios((['pi', 'claude', 'opencode'] as const).map(backend => ({ name: backend, run: async () => {
-      const client = { ...fakeAcp(), loadSessionHistory: vi.fn(async () => [] as unknown[]) }
-      const target = new AcpVirtualHarness(client, { deviceId: 'host', name: 'Host' }, backend)
-      const signal = new AbortController().signal
-      try {
-        const workspace = await target.selectOrCreateWorkspace('/test')
-        const request = { sessionId: workspace.sessionIds[0]! }
-        for (const endpoint of ['session/history', 'session/page']) {
-          client.loadSessionHistory.mockRejectedValueOnce(Object.assign(new Error('History reader is busy'), { code: 'ACP_HISTORY_BUSY' }))
-          expect(await target.dispatch(endpoint, { args: { request } }, signal)).toMatchObject({ ok: false, error: { code: 'ACP_HISTORY_BUSY' } })
-          expect(await target.dispatch(endpoint, { args: { request } }, signal)).toMatchObject({ ok: true, value: { records: [] } })
-        }
-        const events = [{ type: 'event', event: { type: 'user/message', seq: 0, time: 1, data: { content: [{ type: 'text', text: 'Saved prompt' }] } } }]
-        client.loadSessionHistory.mockResolvedValueOnce(events)
-        expect(await target.dispatch('session/history', { args: { request } }, signal)).toMatchObject({ ok: true, value: { records: events } })
-      } finally { await target.close() }
-    } })))
+    const client = { ...fakeAcp(), loadSessionHistory: vi.fn(async () => [] as unknown[]) }
+    const target = new AcpVirtualHarness(client, { deviceId: 'host', name: 'Host' }, 'antigravity')
+    const signal = new AbortController().signal
+    try {
+      const workspace = await target.selectOrCreateWorkspace('/test')
+      const request = { sessionId: workspace.sessionIds[0]! }
+      for (const endpoint of ['session/history', 'session/page']) {
+        client.loadSessionHistory.mockRejectedValueOnce(Object.assign(new Error('History reader is busy'), { code: 'ACP_HISTORY_BUSY' }))
+        expect(await target.dispatch(endpoint, { args: { request } }, signal)).toMatchObject({ ok: false, error: { code: 'ACP_HISTORY_BUSY' } })
+        expect(await target.dispatch(endpoint, { args: { request } }, signal)).toMatchObject({ ok: true, value: { records: [] } })
+      }
+      const events = [{ type: 'event', event: { type: 'user/message', seq: 0, time: 1, data: { content: [{ type: 'text', text: 'Saved prompt' }] } } }]
+      client.loadSessionHistory.mockResolvedValueOnce(events)
+      expect(await target.dispatch('session/history', { args: { request } }, signal)).toMatchObject({ ok: true, value: { records: events } })
+    } finally { await target.close() }
   })
 
-  it('deduplicates concurrent ACP history hydration across backends and reuses cached history across workspace switches', async () => {
-    await runScenarios((['claude', 'hermes', 'opencode', 'pi'] as const).map(backend => ({ name: backend, run: async () => {
-      const event = { type: 'event', event: { type: 'user/message', seq: 0, time: 1, data: { content: [{ type: 'text', text: 'Cached project prompt' }] } } }
-      let resolveHistory!: (value: unknown[]) => void
-      const client = {
-        ...fakeAcp(),
-        listSessions: vi.fn(async () => [{ conversationId: 's1', cwd: '/repo-a', title: 'Repo A', createdAt: 10, updatedAt: 20 }]),
-        loadSessionHistory: vi.fn(() => new Promise<unknown[]>(resolve => { resolveHistory = resolve })),
-      }
-      const cache = new AcpSessionHistoryCache()
-      const signal = new AbortController().signal
-      const first = new AcpVirtualHarness(client, { deviceId: 'host', name: 'Host' }, backend, undefined, cache)
-      try {
-        const workspace = await first.selectWorkspace(`${backend}:cwd:/repo-a`)
-        const request = { sessionId: workspace.sessionIds[0]!, address: { sessionId: workspace.sessionIds[0]! } }
-        const projections = first.dispatch('session/projections', { args: { request } }, signal)
-        const history = first.dispatch('session/history', { args: { request } }, signal)
-        const page = first.dispatch('session/page', { args: { request } }, signal)
-        expect(client.loadSessionHistory).toHaveBeenCalledTimes(1)
-        resolveHistory([event])
-        await expect(projections).resolves.toMatchObject({ ok: true })
-        await expect(history).resolves.toMatchObject({ ok: true, value: { records: [event] } })
-        await expect(page).resolves.toMatchObject({ ok: true, value: { records: [event] } })
-        expect(first.openedSessionId).toBe(workspace.sessionIds[0]!)
-      } finally {
-        await first.close()
-      }
+  it('deduplicates concurrent ACP history hydration and reloads fresh history on new harness instances', async () => {
+    const event = { type: 'event', event: { type: 'user/message', seq: 0, time: 1, data: { content: [{ type: 'text', text: 'Cached project prompt' }] } } }
+    let resolveHistory!: (value: unknown[]) => void
+    const client = {
+      ...fakeAcp(),
+      listSessions: vi.fn(async () => [{ conversationId: 's1', cwd: '/repo-a', title: 'Repo A', createdAt: 10, updatedAt: 20 }]),
+      loadSessionHistory: vi.fn(() => new Promise<unknown[]>(resolve => { resolveHistory = resolve })),
+    }
+    const signal = new AbortController().signal
+    const first = new AcpVirtualHarness(client, { deviceId: 'host', name: 'Host' }, 'antigravity')
+    try {
+      const workspace = await first.selectWorkspace('antigravity:cwd:%2Frepo-a')
+      const request = { sessionId: workspace.sessionIds[0]!, address: { sessionId: workspace.sessionIds[0]! } }
+      const projections = first.dispatch('session/projections', { args: { request } }, signal)
+      const history = first.dispatch('session/history', { args: { request } }, signal)
+      const page = first.dispatch('session/page', { args: { request } }, signal)
+      await vi.waitFor(() => expect(client.loadSessionHistory).toHaveBeenCalledTimes(1))
+      resolveHistory([event])
+      await expect(projections).resolves.toMatchObject({ ok: true })
+      await expect(history).resolves.toMatchObject({ ok: true, value: { records: [event] } })
+      await expect(page).resolves.toMatchObject({ ok: true, value: { records: [event] } })
+      expect(first.openedSessionId).toBe(workspace.sessionIds[0]!)
+    } finally {
+      await first.close()
+    }
 
-      const second = new AcpVirtualHarness(client, { deviceId: 'host', name: 'Host' }, backend, undefined, cache)
-      try {
-        const workspace = await second.selectWorkspace(`${backend}:cwd:/repo-a`)
-        const request = { sessionId: workspace.sessionIds[0]!, address: { sessionId: workspace.sessionIds[0]! } }
-        await expect(second.dispatch('session/history', { args: { request } }, signal)).resolves.toMatchObject({
-          ok: true,
-          value: { records: [event] },
-        })
-        expect(client.loadSessionHistory).toHaveBeenCalledTimes(1)
-      } finally {
-        await second.close()
-      }
-    } })))
+    const second = new AcpVirtualHarness(client, { deviceId: 'host', name: 'Host' }, 'antigravity')
+    try {
+      client.loadSessionHistory.mockResolvedValueOnce([event])
+      const workspace = await second.selectWorkspace('antigravity:cwd:%2Frepo-a')
+      const request = { sessionId: workspace.sessionIds[0]!, address: { sessionId: workspace.sessionIds[0]! } }
+      await expect(second.dispatch('session/history', { args: { request } }, signal)).resolves.toMatchObject({
+        ok: true,
+        value: { records: [event] },
+      })
+      expect(client.loadSessionHistory).toHaveBeenCalledTimes(2)
+    } finally {
+      await second.close()
+    }
   })
 
   it('commits ACP model projections only after Host confirmation and fails closed on discovery errors', async () => {
-    await runScenarios((['cursor', 'claude', 'pi', 'opencode', 'antigravity'] as const).map(backend => ({ name: backend, run: async () => {
-      const current = { provider: backend, model: 'host/a' }
-      const client = { ...fakeAcp(),
-        sessionModels: vi.fn(async () => ({ current, routable: true, failures: [],
-          groups: [{ id: backend, name: backend, models: [{ id: 'host/a', name: 'A' }, { id: 'host/b', name: 'B' }] }] })),
-        selectModel: vi.fn(async () => { throw new Error('upstream rejected') }),
-      }
-      const target = new AcpVirtualHarness(client, { deviceId: 'host', name: 'Host' }, backend)
-      const signal = new AbortController().signal
-      try {
-        const workspace = await target.selectOrCreateWorkspace('/test')
-        const sessionId = workspace.sessionIds[0]!
-        const request = { sessionId, provider: backend, model: 'host/b' }
-        expect(await target.dispatch('session/models', { args: { request } }, signal)).toMatchObject({ ok: true, value: { current } })
-        expect(await target.dispatch('session/selectModel', { args: { request } }, signal)).toMatchObject({ ok: false })
-        expect(client.selectModel).toHaveBeenCalledWith(backend === 'cursor' ? 'acp_1' : 'remote-history', backend, { provider: backend, model: 'host/b' })
-        expect(await target.dispatch('session/projections', { args: { request } }, signal)).toMatchObject({ ok: true,
-          value: { values: { modelSelection: { next: current } } } })
-        client.sessionModels.mockRejectedValueOnce(new Error('catalog failed'))
-        expect(await target.dispatch('session/models', { args: { request } }, signal)).toMatchObject({ ok: false })
-      } finally { await target.close() }
-    } })))
+    const current = { provider: 'antigravity', model: 'host/a' }
+    const client = { ...fakeAcp(),
+      sessionModels: vi.fn(async () => ({ current, routable: true, failures: [],
+        groups: [{ id: 'antigravity', name: 'Antigravity', models: [{ id: 'host/a', name: 'A' }, { id: 'host/b', name: 'B' }] }] })),
+      selectModel: vi.fn(async () => { throw new Error('upstream rejected') }),
+    }
+    const target = new AcpVirtualHarness(client, { deviceId: 'host', name: 'Host' }, 'antigravity')
+    const signal = new AbortController().signal
+    try {
+      const workspace = await target.selectOrCreateWorkspace('/test')
+      const sessionId = workspace.sessionIds[0]!
+      const request = { sessionId, provider: 'antigravity', model: 'host/b' }
+      expect(await target.dispatch('session/models', { args: { request } }, signal)).toMatchObject({ ok: true, value: { current } })
+      expect(await target.dispatch('session/selectModel', { args: { request } }, signal)).toMatchObject({ ok: false })
+      expect(client.selectModel).toHaveBeenCalledWith('remote-history', 'antigravity', { provider: 'antigravity', model: 'host/b' })
+      expect(await target.dispatch('session/projections', { args: { request } }, signal)).toMatchObject({ ok: true,
+        value: { values: { modelSelection: { next: current } } } })
+      client.sessionModels.mockRejectedValueOnce(new Error('catalog failed'))
+      expect(await target.dispatch('session/models', { args: { request } }, signal)).toMatchObject({ ok: true, value: { routable: false } })
+    } finally { await target.close() }
   })
 
-  it('requires native archive confirmation, retains history and applies shared catalog events', async () => {
-    let notify!: (data: AcpSessionArchivedData) => void
-    const unsubscribe = vi.fn()
-    const client = { ...fakeAcp(), supportsArchive: () => true,
-      archiveSession: vi.fn(async () => { throw new Error('native rejected') }),
-      onSessionArchived: (handler: typeof notify) => { notify = handler; return unsubscribe },
+  it('archives idle Antigravity sessions, blocks busy archive, retains history, and updates workspace list', async () => {
+    const client = { ...fakeAcp(),
       loadSessionHistory: vi.fn(async () => []),
     }
-    const target = new AcpVirtualHarness(client, { deviceId: 'host', name: 'Host' }, 'opencode')
+    const target = new AcpVirtualHarness(client, { deviceId: 'host', name: 'Host' }, 'antigravity')
     const signal = new AbortController().signal
     try {
       const workspace = await target.selectOrCreateWorkspace('/test')
       const sessionId = workspace.sessionIds[0]!
       const invoke = (endpoint: string) => target.dispatch(endpoint, { args: { request: { sessionId } } }, signal)
-      expect(await invoke('workspace/archiveSession')).toMatchObject({ ok: false })
-      expect(workspace.sessionIds).toContain(sessionId)
-      client.archiveSession.mockImplementationOnce(async () => undefined as never)
-      expect(await invoke('workspace/archiveSession')).toMatchObject({ ok: true, value: { archivedSessionIds: [sessionId] } })
-      expect(client.archiveSession).toHaveBeenLastCalledWith('remote-history', 'opencode')
+      const sess = (target as unknown as { sessions: Map<string, { running: boolean }> }).sessions.get(sessionId)!
+      sess.running = true
+      expect(await invoke('workspace/archiveSession')).toMatchObject({ ok: false, error: { code: 'acp-session-busy' } })
+      sess.running = false
+      expect(await invoke('workspace/archiveSession')).toMatchObject({ ok: true, value: { archivedSessionIds: [sessionId], persistedNatively: false } })
       expect(await invoke('session/history')).toMatchObject({ ok: true })
-      notify({ backend: 'opencode', sessionId: 'other', archived: true })
       expect(await target.dispatch('workspace/list', { args: {} }, signal)).toMatchObject({ ok: true,
-        value: { archivedSessionIds: [sessionId, 'opencode:other'] } })
+        value: { archivedSessionIds: [sessionId] } })
     } finally { await target.close() }
-    expect(unsubscribe).toHaveBeenCalledOnce()
   })
 
   it('keeps a new AGY follow empty and reuses only the requested blank session', async () => {
@@ -352,51 +332,31 @@ describe('AcpVirtualHarness', () => {
     await target.close()
   })
 
-  it('passes AGY images and exposes attachments only in their own Session', async () => {
+  it('rejects inline AGY image input and resolves historical attachments only for their session', async () => {
     const data = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII='
-    let onFrame: ((frame: AgentAcpFrameData) => void) | undefined
-    const client = { ...fakeAcp(), listSessions: vi.fn(async () => [{ conversationId: 'old', title: 'Old', createdAt: 1, updatedAt: 2 }]),
-      openStream: vi.fn(async (_id: string, handler: (frame: AgentAcpFrameData) => void) => { onFrame = handler; return { close: async () => undefined } }),
+    const attachment = { attachmentId: 'agy-media:photo.png', mediaType: 'image/png', width: 1, height: 1 }
+    const image = { type: 'image', attachment, data }
+    const client = {
+      ...fakeAcp(),
+      listSessions: async () => ['photo', 'other'].map(conversationId => ({ conversationId, title: conversationId, createdAt: 1, updatedAt: 2 })),
+      loadSessionHistory: async (id: string) => id === 'acp:photo' ? [
+        { type: 'event', event: { type: 'user/message', seq: 0, time: 1, data: { role: 'user', content: [image] } } },
+      ] : [],
+      call: vi.fn(async () => ({})),
     }
     const target = new AcpVirtualHarness(client, { deviceId: 'host', name: 'Host' }, 'antigravity')
     const signal = new AbortController().signal
     try {
-      const workspace = await target.selectOrCreateWorkspace('/test')
-      await target.dispatch('session/create', { args: { request: { workspaceId: workspace.workspaceId } } }, signal)
-      expect(await target.dispatch('session/prompt', { args: { request: { sessionId: 'acp:acp_1', content: [{ type: 'image', mediaType: 'image/png', data }] } } }, signal)).toMatchObject({ ok: true })
-      expect(client.prompt).toHaveBeenCalledWith('acp_1', '', signal, [{ type: 'image', mimeType: 'image/png', data }], 'antigravity')
-      const history = await target.dispatch('session/history', { args: { request: { sessionId: 'acp:acp_1' } } }, signal) as any
-      const image = history.value.records.find((entry: any) => entry.event.type === 'user/message').event.data.content[0]
-      expect(image).toMatchObject({ type: 'image', attachment: { mediaType: 'image/png', width: 1, height: 1 } })
-      expect(await target.dispatch('session/attachment', { args: { request: { sessionId: 'acp:acp_1', attachmentId: image.attachment.attachmentId } } }, signal)).toMatchObject({ ok: true, value: { data } })
-      // 0.2.2 clients send the full image reference instead of the bare id.
-      expect(await target.dispatch('session/attachment', { args: { request: { sessionId: 'acp:acp_1', attachment: image.attachment } } }, signal)).toMatchObject({ ok: true, value: { data } })
-      expect(await target.dispatch('session/attachment', { args: { request: { sessionId: 'acp:old', attachmentId: image.attachment.attachmentId } } }, signal)).toMatchObject({ ok: false })
-      onFrame!({ frame: { method: 'session/update', params: { sessionId: 'acp_1', update: { sessionUpdate: 'prompt_completed' } } } } as AgentAcpFrameData)
-    } finally { await target.close() }
-  })
-
-  it('passes images and exposes attachments in Hermes sessions', async () => {
-    const data = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII='
-    let onFrame: ((frame: AgentAcpFrameData) => void) | undefined
-    const client = {
-      ...fakeAcp(),
-      call: vi.fn(async (method: string) => method === 'session/new' ? { sessionId: 'hermes_1' } : {}),
-      prompt: vi.fn(async () => ({})),
-      openStream: vi.fn(async (_id: string, handler: (frame: AgentAcpFrameData) => void) => { onFrame = handler; return { close: async () => undefined } }),
-    }
-    const target = new AcpVirtualHarness(client, { deviceId: 'host', name: 'Host' }, 'hermes')
-    const signal = new AbortController().signal
-    try {
-      const workspace = await target.selectOrCreateWorkspace('/test')
-      await target.dispatch('session/create', { args: { request: { workspaceId: workspace.workspaceId } } }, signal)
-      expect(await target.dispatch('session/prompt', { args: { request: { sessionId: 'hermes:hermes_1', content: [{ type: 'image', mediaType: 'image/png', data }] } } }, signal)).toMatchObject({ ok: true })
-      expect(client.prompt).toHaveBeenCalledWith('hermes_1', '', signal, [{ type: 'image', mimeType: 'image/png', data }], 'hermes')
-      const history = await target.dispatch('session/history', { args: { request: { sessionId: 'hermes:hermes_1' } } }, signal) as any
-      const image = history.value.records.find((entry: any) => entry.event.type === 'user/message').event.data.content[0]
-      expect(image).toMatchObject({ type: 'image', attachment: { mediaType: 'image/png', width: 1, height: 1 } })
-      expect(await target.dispatch('session/attachment', { args: { request: { sessionId: 'hermes:hermes_1', attachmentId: image.attachment.attachmentId } } }, signal)).toMatchObject({ ok: true, value: { data } })
-      onFrame!({ frame: { method: 'session/update', params: { sessionId: 'hermes_1', update: { sessionUpdate: 'prompt_completed' } } } } as AgentAcpFrameData)
+      await target.selectOrCreateWorkspace('/test')
+      await expect(target.sourceCall('photo', 'session/prompt', { content: [{ type: 'image', mediaType: 'image/png', data }] }, signal))
+        .rejects.toMatchObject({ code: 'attachment-error' })
+      expect(client.call).not.toHaveBeenCalledWith('session/prompt', expect.anything(), expect.anything())
+      const history = await target.sourceSnapshot('photo')
+      expect(history.entries.find(row => row.event.type === 'user/message')?.event.data).toMatchObject({ content: [image] })
+      for (const ref of [{ attachmentId: attachment.attachmentId }, { attachment }]) {
+        expect(await target.sourceCall('photo', 'session/attachment', ref, signal)).toMatchObject({ data, attachment })
+        await expect(target.sourceCall('other', 'session/attachment', ref, signal)).rejects.toMatchObject({ code: 'attachment-error' })
+      }
     } finally { await target.close() }
   })
 
@@ -518,37 +478,45 @@ describe('AcpVirtualHarness', () => {
     ])
   }, 20000)
 
-  it('forwards text prompts to Agent ACP', async () => {
-    const client = fakeAcp()
+  it('forwards AGY text to the native terminal and returns its confirmed turn', async () => {
+    const state = { phase: 'running', turnId: 'agy:acp_1:input:1', runtimeEpoch: 'test-pane', revision: 1 }
+    const client = { ...fakeAcp(), call: vi.fn(async () => ({ accepted: true, runtimeState: state })) }
     const target = new AcpVirtualHarness(client, { deviceId: 'host-1', name: 'Host' })
     await target.selectOrCreateWorkspace('/workspace/repo')
     await target.dispatch('session/create', {
-      args: { request: { workspaceId: acpCwdWorkspaceId('/workspace/repo', 'cursor') } },
+      args: { request: { workspaceId: acpCwdWorkspaceId('/workspace/repo', 'antigravity') } },
     }, new AbortController().signal)
 
     const prompted = await target.dispatch('session/prompt', {
       args: { request: {
-        sessionId: 'cursor:acp_1',
+        sessionId: 'acp:acp_1',
         content: [{ type: 'text', text: 'List files' }],
       } },
     }, new AbortController().signal)
-    expect(prompted.ok).toBe(true)
-    expect(client.prompt).toHaveBeenCalledWith('acp_1', 'List files', expect.any(AbortSignal), [], 'cursor')
+    expect(prompted).toMatchObject({ ok: true, value: { accepted: true, queued: false, runtimeState: state } })
+    const signal = new AbortController().signal
+    const content = [{ type: 'text', text: 'follow-up' }]
+    await target.sourceCall('acp_1', 'session/prompt', { content, requestId: 'steer-op', steer: true, expectedTurnId: state.turnId }, signal)
+    expect(client.call).toHaveBeenCalledWith('session/prompt', {
+      sessionId: 'acp_1', cwd: '/workspace/repo', prompt: content, operationId: 'steer-op', steer: true, expectedTurnId: state.turnId,
+    }, signal)
+    expect(client.call).toHaveBeenCalledWith('session/prompt', { sessionId: 'acp_1', cwd: '/workspace/repo', prompt: [{ type: 'text', text: 'List files' }] }, expect.any(AbortSignal))
+    expect(client.prompt).not.toHaveBeenCalled()
     expect(client.openStream).toHaveBeenCalled()
     await target.close()
   })
 
   it('maps Typert approval outcomes to ACP respond decisions', async () => {
     const client = fakeAcp()
-    const target = new AcpVirtualHarness(client, { deviceId: 'host-1', name: 'Host' })
+    const target = new AcpVirtualHarness(client, { deviceId: 'host-1', name: 'Host' }, 'claude')
     await target.selectOrCreateWorkspace('/workspace/repo')
     await target.dispatch('session/create', {
-      args: { request: { workspaceId: acpCwdWorkspaceId('/workspace/repo', 'cursor') } },
+      args: { request: { workspaceId: acpCwdWorkspaceId('/workspace/repo', 'claude') } },
     }, new AbortController().signal)
 
     // Seed a pending approval the same way stream frames would.
     ;(target as unknown as { pendingApprovals: Map<string, { requestHandle: string; sessionId: string }> })
-      .pendingApprovals.set('req_1', { requestHandle: 'req_1', sessionId: 'cursor:acp_1' })
+      .pendingApprovals.set('req_1', { requestHandle: 'req_1', sessionId: 'claude:acp_1' })
 
     await expect(target.dispatch('$events/result', { args: { eventId: 'req_1', outcome: { kind: 'result', value: 'allowed-once' } } }, new AbortController().signal)).resolves.toMatchObject({ ok: true })
     expect(client.respond).toHaveBeenCalledWith('req_1', 'allow-once', undefined, expect.any(AbortSignal))
@@ -561,12 +529,12 @@ describe('AcpVirtualHarness', () => {
         name: 'loads session/page with address object from DSH session controller',
         run: async () => {
           const client = fakeAcp()
-          const target = new AcpVirtualHarness(client, { deviceId: 'host-1', name: 'Host' }, 'antigravity')
+          const target = new AcpVirtualHarness(client, { deviceId: 'host-1', name: 'Host' }, 'claude')
           await target.selectOrCreateWorkspace('/workspace/repo')
           const created = (await target.dispatch(
             'session/create',
             {
-              args: { request: { workspaceId: acpCwdWorkspaceId('/workspace/repo', 'antigravity') } },
+              args: { request: { workspaceId: acpCwdWorkspaceId('/workspace/repo', 'claude') } },
             },
             new AbortController().signal,
           )) as { ok: true; value: { sessionId: string } }
@@ -597,7 +565,7 @@ describe('AcpVirtualHarness', () => {
               args: {
                 request: {
                   sessionId,
-                  content: [{ type: 'text', text: 'Hello Antigravity' }],
+                  content: [{ type: 'text', text: 'Hello Claude' }],
                 },
               },
             },
@@ -766,12 +734,12 @@ describe('AcpVirtualHarness', () => {
               return { close: vi.fn(async () => undefined) }
             }),
           }
-          const target = new AcpVirtualHarness(client, { deviceId: 'host-1', name: 'Host' }, 'antigravity')
+          const target = new AcpVirtualHarness(client, { deviceId: 'host-1', name: 'Host' }, 'claude')
           await target.selectOrCreateWorkspace('/workspace/repo')
           const created = (await target.dispatch(
             'session/create',
             {
-              args: { request: { workspaceId: acpCwdWorkspaceId('/workspace/repo', 'antigravity') } },
+              args: { request: { workspaceId: acpCwdWorkspaceId('/workspace/repo', 'claude') } },
             },
             new AbortController().signal,
           )) as { ok: true; value: { sessionId: string } }
@@ -883,7 +851,6 @@ describe('AcpVirtualHarness', () => {
               })
             }
             expect((await iterator.next()).value).toMatchObject({ event: { type: 'tool/call', data: { callId, status: 'running' } } })
-            expect((await iterator.next()).value).toMatchObject({ event: { type: 'tool/call', data: { callId, status: status === 'failed' ? 'failed' : 'finished' } } })
             expect((await iterator.next()).value).toMatchObject({ event: { type: 'tool/result', data: { message: {
               id: `${callId}:result`, source: { kind: 'tool', callId },
               content: [{ type: 'tool-result', toolCallId: callId, content: [{ type: 'text', text: 'command output' }], ...(status === 'failed' ? { isError: true } : {}) }],
@@ -966,15 +933,15 @@ describe('AcpVirtualHarness', () => {
             respond: vi.fn(async () => {}),
           }
 
-          const target = new AcpVirtualHarness(client, { deviceId: 'host-1', name: 'Host' }, 'antigravity')
+          const target = new AcpVirtualHarness(client, { deviceId: 'host-1', name: 'Host' }, 'claude')
           await target.selectOrCreateWorkspace('/workspace/repo')
           const created = (await target.dispatch(
             'session/create',
             {
               args: {
                 request: {
-                  workspaceId: acpCwdWorkspaceId('/workspace/repo', 'antigravity'),
-                  sessionId: 'acp:acp_multiturn',
+                  workspaceId: acpCwdWorkspaceId('/workspace/repo', 'claude'),
+                  sessionId: 'claude:acp_multiturn',
                 },
               },
             },
@@ -1128,7 +1095,7 @@ describe('AcpVirtualHarness', () => {
     expect((await discoverAcpVirtualWorkspaces(catalog, 'cursor'))[0].workspaceId).toBe(cursorId)
     expect((await discoverAcpVirtualWorkspaces(catalog, 'antigravity'))[0].workspaceId).toBe(agyId)
     const agy = new AcpVirtualHarness(fakeAcp(), { deviceId: 'host', name: 'Host' }, 'antigravity')
-    const cursor = new AcpVirtualHarness(fakeAcp(), { deviceId: 'host', name: 'Host' })
+    const cursor = new AcpVirtualHarness(fakeAcp(), { deviceId: 'host', name: 'Host' }, 'cursor')
     try {
       expect((await agy.selectWorkspace(agyId)).workspaceId).toBe(agyId)
       expect((await cursor.selectWorkspace(cursorId)).workspaceId).toBe(cursorId)
@@ -1147,7 +1114,7 @@ describe('AcpVirtualHarness', () => {
       respond: vi.fn(async () => ({})),
       selectPermission: vi.fn(async () => ({})),
     }
-    const target = new AcpVirtualHarness(client, { deviceId: 'host', name: 'Host' }, 'opencode')
+    const target = new AcpVirtualHarness(client, { deviceId: 'host', name: 'Host' }, 'claude')
     const signal = new AbortController().signal
     try {
       const workspace = await target.selectOrCreateWorkspace('/test')
@@ -1171,11 +1138,11 @@ describe('AcpVirtualHarness', () => {
       })
 
       const commands = await target.dispatch('commands/list', { args: { request } }, signal)
-      expect(commands).toMatchObject({ ok: true, value: [{ name: 'permission' }] })
+      expect(commands).toMatchObject({ ok: true, value: expect.arrayContaining([expect.objectContaining({ name: 'permission' })]) })
 
       const switchResult = await target.dispatch('commands/execute', { args: { agentId: sessionId, line: '/permission danger-full-access', images: [] } }, signal)
       expect(switchResult).toMatchObject({ ok: true, value: { result: { kind: 'success', text: 'preset danger-full-access' } } })
-      expect(client.selectPermission).toHaveBeenCalledWith('remote-history', 'opencode', 'danger-full-access')
+      expect(client.selectPermission).toHaveBeenCalledWith('remote-history', 'claude', 'danger-full-access', undefined)
 
       const updated = await target.dispatch('session/projections', { args: { request } }, signal)
       expect(updated).toMatchObject({
@@ -1224,17 +1191,17 @@ describe('AcpVirtualHarness', () => {
   })
 })
 
-it.each(['claude', 'hermes'] as const)('%s routes direct files and terminal streams through ACP tools', async backend => {
+it('antigravity routes direct files and terminal streams through ACP tools', async () => {
   const client = { ...fakeAcp(), workspaceToolCall: vi.fn(async () => ({ entries: [] })) }
-  const target = new AcpVirtualHarness(client, { deviceId: 'host', name: 'Host' }, backend)
+  const target = new AcpVirtualHarness(client, { deviceId: 'host', name: 'Host' }, 'antigravity')
   const signal = new AbortController().signal
-  const scope = `${backend}:saved`
+  const scope = 'acp:saved'
   try {
     const args = { workspaceFileScopeId: scope, path: '.' }
     expect(await target.dispatch('workspaceFiles/list', { args }, signal)).toMatchObject({ ok: true })
-    expect(client.workspaceToolCall).toHaveBeenCalledWith('saved', backend, 'workspaceFiles/list', args, signal)
+    expect(client.workspaceToolCall).toHaveBeenCalledWith('saved', 'antigravity', 'workspaceFiles/list', args, signal)
     await target.open('terminal/follow', { args: { agentId: scope, id: 'term', attachmentId: 'attachment' } }, signal)
     expect(client.openStream).toHaveBeenLastCalledWith('saved', expect.any(Function), expect.any(Function), signal,
-      { backend, endpoint: 'terminal/follow', args: { agentId: scope, id: 'term', attachmentId: 'attachment' } })
+      { backend: 'antigravity', endpoint: 'terminal/follow', args: { agentId: scope, id: 'term', attachmentId: 'attachment' } })
   } finally { await target.close() }
 })

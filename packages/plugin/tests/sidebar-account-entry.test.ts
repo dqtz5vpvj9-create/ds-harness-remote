@@ -6,8 +6,6 @@ import {
   findAccountRow,
   mountAccountEntry,
 } from '../src/client/account-entry.js'
-import { createRemoteWorkspaceAction } from '../src/client/workspaces.js'
-import type { ClientReact } from '../src/client/types.js'
 
 const [nativeSelector, dsBotSelector] = accountRowSelectors
 
@@ -305,114 +303,6 @@ describe('compact sidebar account entry anchoring', () => {
         rows.set(dsBotSelector, [late])
         FakeObserver.flush()
         expect(late.children).toHaveLength(0)
-      },
-    }])
-  })
-})
-
-// React shim, same shape as tests/settings-inline-signin.test.ts: the client
-// bundle receives the host renderer, so the component is driven directly.
-function createReactShim() {
-  const state: any[] = []
-  const deps: any[][] = []
-  const cleanups: Array<(() => void) | void> = []
-  let stateIndex = 0
-  let effectIndex = 0
-  const React: ClientReact = {
-    Fragment: Symbol('Fragment'),
-    createElement(type: any, props: any, ...children: any[]) {
-      return { type, props: props || {}, children }
-    },
-    useEffect(effect: any, nextDeps?: any[]) {
-      const slot = effectIndex++
-      const previous = deps[slot]
-      if (!previous || !nextDeps || nextDeps.some((value, index) => !Object.is(value, previous[index]))) {
-        if (typeof cleanups[slot] === 'function') cleanups[slot]!()
-        deps[slot] = nextDeps || []
-        cleanups[slot] = effect()
-      }
-    },
-    useCallback: (callback: any) => callback,
-    useMemo: (factory: any) => factory(),
-    useRef(initial: any) {
-      const slot = stateIndex++
-      if (state[slot] === undefined) state[slot] = { current: initial }
-      return state[slot]
-    },
-    useState(initial: any) {
-      const slot = stateIndex++
-      if (state[slot] === undefined) state[slot] = typeof initial === 'function' ? initial() : initial
-      return [state[slot], (value: any) => {
-        state[slot] = typeof value === 'function' ? value(state[slot]) : value
-      }]
-    },
-    useSyncExternalStore: (_subscribe: any, getSnapshot: any) => getSnapshot(),
-  } as ClientReact
-  return {
-    React,
-    // Slot cursors as they stand after one component render: rerunning a nested
-    // component from its own slot base keeps its hook state between passes.
-    checkpoint: () => ({ state: stateIndex, effects: effectIndex }),
-    restore: (mark: { state: number; effects: number }) => {
-      stateIndex = mark.state
-      effectIndex = mark.effects
-    },
-    unmount: () => { for (const cleanup of cleanups.splice(0)) if (typeof cleanup === 'function') cleanup() },
-  }
-}
-
-function findElement(node: any, predicate: (node: any) => boolean): any {
-  if (!node || typeof node !== 'object') return null
-  if (predicate(node)) return node
-  for (const child of Array.isArray(node) ? node : node.children ?? []) {
-    const found = findElement(child, predicate)
-    if (found) return found
-  }
-  return null
-}
-
-describe('compact sidebar entry rendering', () => {
-  it('portals the compact entry into the DS-Bot row instead of the standard footer entry', async () => {
-    await runScenarios([{
-      name: 'DS-Bot row receives the compact button and the standard entry disappears',
-      run: () => {
-        const { root, rows } = setup()
-        const row = accountRow(root, 'bt-settings-row')
-        rows.set(dsBotSelector, [row])
-        const shim = createReactShim()
-        const { React, unmount } = shim
-        const portal = vi.fn((children: unknown, container: Element) => ({ children, container }))
-        const Action = createRemoteWorkspaceAction(React, portal as any) as any
-        const props = {
-          wide: true,
-          control: vi.fn(async (endpoint: string) =>
-            endpoint === 'settings.get' ? { config: { sidebar: { entry: 'compact' } } } : {}),
-          statusFeed: { subscribe: () => () => undefined, getSnapshot: () => undefined },
-          subscribeOpen: () => () => undefined,
-          preferredQrProvider: 'github',
-          sidebarEntry: { read: () => 'compact', subscribe: () => () => undefined, publish: () => undefined },
-          portal: portal as any,
-          t: (key: string) => key,
-        }
-
-        const tree = Action(props)
-        const entry = findElement(tree, node => node?.props?.portal === portal && 'fallback' in node.props)
-        expect(entry).toBeTruthy()
-
-        // React hands children over inside props; the shim keeps them beside it.
-        const entryProps = { ...entry.props, children: entry.children[0] }
-        const mark = shim.checkpoint()
-        shim.restore(mark)
-        expect(entry.type(entryProps)).toBe(entry.props.fallback)
-        shim.restore(mark)
-        const rendered = entry.type(entryProps)
-
-        expect(portal).toHaveBeenCalledTimes(1)
-        expect(portal.mock.calls[0]![1]).toBe(row.children[0])
-        expect(portal.mock.calls[0]![0]).toMatchObject({ props: { className: 'dshRemoteAccountEntry' } })
-        expect(rendered).toEqual({ children: portal.mock.calls[0]![0], container: row.children[0] })
-        expect(findElement(tree, node => String(node?.props?.className ?? '').includes('dshRemoteSidebarEntry'))).toBeNull()
-        unmount()
       },
     }])
   })

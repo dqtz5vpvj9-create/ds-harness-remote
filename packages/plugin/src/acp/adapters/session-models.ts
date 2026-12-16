@@ -13,6 +13,8 @@ export class AcpSessionModelState {
 
   private model?: SelectOption
   private effort?: SelectOption
+  private committedModel?: string
+  private committedEffort?: string
   private legacy = false
 
   update(value: unknown): void {
@@ -20,15 +22,22 @@ export class AcpSessionModelState {
     if (Array.isArray(value.configOptions)) {
       this.model = readOption(value.configOptions.find(option => record(option) && option.id === 'model'))
       this.effort = readOption(value.configOptions.find(option => record(option) && option.id === 'effort'))
+      this.committedModel = this.model?.current
+      this.committedEffort = this.effort?.current
       this.legacy = false
-    } else if (record(value.models) && Array.isArray(value.models.availableModels) && typeof value.models.currentModelId === 'string') {
+    } else if (record(value.models) && typeof value.models.currentModelId === 'string'
+      && (this.backend === 'opencode' || Array.isArray(value.models.availableModels))) {
+      const available = Array.isArray(value.models.availableModels) ? value.models.availableModels : []
       this.model = { id: 'model', current: value.models.currentModelId,
-        options: value.models.availableModels.flatMap(model => record(model) && typeof model.modelId === 'string' && typeof model.name === 'string'
+        options: available.flatMap(model => record(model) && typeof model.modelId === 'string' && typeof model.name === 'string'
           ? [{ id: model.modelId, name: model.name }] : []) }
       this.effort = undefined
+      this.committedModel = this.model.current
+      this.committedEffort = undefined
       this.legacy = true
     } else if (value.sessionUpdate === 'current_model_update' && typeof value.currentModelId === 'string' && this.model) {
       this.model.current = value.currentModelId
+      this.committedModel = value.currentModelId
     }
   }
 
@@ -44,25 +53,63 @@ export class AcpSessionModelState {
       routable: models.length > 0, failures: [], groups: [{ id: this.backend, name: this.label, models }] }
   }
 
+  /**
+   * Validates and stages desired configuration immediately (`INV-CONFIG-ANYTIME` & `INV-READ-YOUR-WRITES`)
+   * without mutating `committedModel` / `committedEffort`, so turn-boundary flush still applies upstream.
+   */
+  stageDesired(model: unknown, effort: unknown) {
+    if (typeof model !== 'string' || !this.model?.options.some(item => item.id === model)) {
+      throw new Error(`The selected ${this.label} model is unavailable on this Host.`)
+    }
+    if (this.legacy && effort !== undefined) throw new Error(`The ${this.label} effort level is unavailable.`)
+    if (effort !== undefined && !this.effort?.options.some(item => item.id === effort)) {
+      throw new Error(`The ${this.label} effort level is unavailable.`)
+    }
+    this.model.current = model
+    if (typeof effort === 'string' && this.effort) {
+      this.effort.current = effort
+    }
+    return this.catalog().current
+  }
+
   async select(sessionId: string, model: unknown, effort: unknown, request: (method: string, params: unknown) => Promise<unknown>) {
     if (typeof model !== 'string' || !this.model?.options.some(item => item.id === model)) {
       throw new Error(`The selected ${this.label} model is unavailable on this Host.`)
     }
     if (this.legacy && effort !== undefined) throw new Error(`The ${this.label} effort level is unavailable.`)
-    if (this.legacy && model !== this.model.current) {
-      await request('session/set_model', { sessionId, modelId: model })
-      // A successful standard set_model response acknowledges the change.
-      this.model.current = model
-    } else if (model !== this.model.current) {
-      this.update(await request('session/set_config_option', { sessionId, configId: 'model', value: model }))
-      if (this.model?.current !== model) throw new Error(`${this.label} did not confirm the model change.`)
+    const prevModel = this.committedModel ?? this.model.current
+    const prevEffort = this.committedEffort ?? this.effort?.current
+    try {
+      if (this.legacy && model !== prevModel) {
+        await request('session/set_model', { sessionId, modelId: model })
+        // A successful standard set_model response acknowledges the change.
+        this.model.current = model
+        this.committedModel = model
+      } else if (model !== prevModel) {
+        this.update(await request('session/set_config_option', { sessionId, configId: 'model', value: model }))
+        if (this.model?.current !== model) throw new Error(`${this.label} did not confirm the model change.`)
+        this.committedModel = model
+      } else {
+        this.model.current = model
+      }
+      if (effort !== undefined) {
+        if (!this.effort?.options.some(item => item.id === effort)) throw new Error(`The ${this.label} effort level is unavailable.`)
+        if (effort !== prevEffort || model !== prevModel) {
+          this.update(await request('session/set_config_option', { sessionId, configId: 'effort', value: effort }))
+          if (this.effort?.current !== effort) throw new Error(`${this.label} did not confirm the effort change.`)
+          this.committedEffort = String(effort)
+        } else if (this.effort) {
+          this.effort.current = String(effort)
+        }
+      }
+      return { selected: this.catalog().current }
+    } catch (error) {
+      const rollbackModel = this.committedModel ?? prevModel
+      const rollbackEffort = this.committedEffort ?? prevEffort
+      if (this.model && rollbackModel !== undefined) this.model.current = rollbackModel
+      if (this.effort && rollbackEffort !== undefined) this.effort.current = rollbackEffort
+      throw error
     }
-    if (effort !== undefined) {
-      if (!this.effort?.options.some(item => item.id === effort)) throw new Error(`The ${this.label} effort level is unavailable.`)
-      this.update(await request('session/set_config_option', { sessionId, configId: 'effort', value: effort }))
-      if (this.effort?.current !== effort) throw new Error(`${this.label} did not confirm the effort change.`)
-    }
-    return { selected: this.catalog().current }
   }
 }
 

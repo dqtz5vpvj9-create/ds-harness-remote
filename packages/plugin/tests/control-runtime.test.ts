@@ -125,14 +125,20 @@ describe('PluginControlRuntime settings setup', () => {
 
   it('applies backend settings to the running Host after persistence', async () => {
     const directory = await temporaryDirectory()
-    const settings = settingsBinding({ acp: { enabled: true, backends: [{ id: 'codex', enabled: false }] } })
+    const settings = settingsBinding({ acp: { enabled: true, backends: [{ id: 'antigravity', enabled: false }] } })
     const apply = vi.fn(async (config: ReturnType<typeof resolveConfig>) => {
-      expect(resolveConfig(settings.get()).codex.enabled).toBe(config.codex.enabled)
+      const persisted = resolveConfig(settings.get()).acp?.backends.find(item => item.id === 'antigravity')?.enabled
+      const live = config.acp?.backends.find(item => item.id === 'antigravity')?.enabled
+      expect(persisted).toBe(live)
     })
     const handler = register(new PluginControlRuntime(resolveConfig(settings.get()), directory, settings, undefined, { setAgentBackends: apply } as unknown as HostAuthorizationControl))
-    await expect(handler('settings.acp.set', { backend: 'codex', enabled: true }, signal())).resolves.toMatchObject({ ok: true, value: { applies: 'live' } })
+    await expect(handler('settings.acp.set', { backend: 'antigravity', enabled: true }, signal())).resolves.toMatchObject({ ok: true, value: { applies: 'live' } })
     expect(apply).toHaveBeenCalledTimes(1)
-    expect(apply.mock.calls[0]?.[0].codex.enabled).toBe(true)
+    expect(apply.mock.calls[0]?.[0].acp?.backends.find(item => item.id === 'antigravity')?.enabled).toBe(true)
+    await expect(handler('settings.acp.set', { backend: 'codex', enabled: true }, signal())).resolves.toMatchObject({
+      ok: false,
+      error: { details: { remoteCode: 'METHOD_NOT_ALLOWED' } },
+    })
   })
 
   it('coexists with a Remote Web UI that already owns /remote', async () => {
@@ -212,31 +218,36 @@ describe('PluginControlRuntime settings setup', () => {
     })
 
     await expect(handler('settings.codex.set', { enabled: false }, signal())).resolves.toMatchObject({
-      ok: true,
-      value: { config: { codex: { enabled: false, binary: '/opt/codex' } } },
+      ok: false,
+      error: { details: { remoteCode: 'METHOD_NOT_ALLOWED' } },
     })
-    expect(settings.get()).toMatchObject({ codex: { enabled: false, binary: '/opt/codex' } })
-
-    await expect(handler('settings.acp.set', { backend: 'codex', enabled: true }, signal())).resolves.toMatchObject({ ok: true })
-    expect(resolveConfig(settings.get()).codex.enabled).toBe(true)
-    await handler('settings.acp.set', { backend: 'codex', enabled: false }, signal())
-    expect(resolveConfig(settings.get()).codex.enabled).toBe(false)
-
     await expect(handler('settings.cursor.set', { enabled: true }, signal())).resolves.toMatchObject({
-      ok: true,
-      value: { config: { cursor: { enabled: true, binary: 'agent' } } },
+      ok: false,
+      error: { details: { remoteCode: 'METHOD_NOT_ALLOWED' } },
     })
-    expect(settings.get()).toMatchObject({ cursor: { enabled: true, binary: 'agent' } })
-    expect(resolveConfig(settings.get()).acp?.backends.find(item => item.id === 'cursor')?.enabled).toBe(true)
-    await expect(handler('settings.acp.set', { backend: 'cursor', enabled: false }, signal())).resolves.toMatchObject({ ok: true })
+    await expect(handler('settings.acp.set', { backend: 'codex', enabled: true }, signal())).resolves.toMatchObject({
+      ok: false,
+      error: { details: { remoteCode: 'METHOD_NOT_ALLOWED' } },
+    })
+    await expect(handler('settings.acp.set', { backend: 'cursor', enabled: false }, signal())).resolves.toMatchObject({
+      ok: false,
+      error: { details: { remoteCode: 'METHOD_NOT_ALLOWED' } },
+    })
+
     const before = resolveConfig(settings.get()).acp!
     const seed = structuredClone(settings.get()) as Config
-    await settings.replace({ ...seed, acp: { ...before, enabled: false } })
+    await settings.replace({
+      ...seed,
+      acp: {
+        ...before,
+        enabled: false,
+        backends: before.backends.map(item => ({ ...item, enabled: false })),
+      },
+    })
     await expect(handler('settings.acp.set', { backend: 'antigravity', enabled: true }, signal())).resolves.toMatchObject({ ok: true })
     const after = resolveConfig(settings.get()).acp!
     expect(after.enabled).toBe(true)
     expect(after.backends.find(item => item.id === 'antigravity')?.enabled).toBe(true)
-    expect(after.backends.find(item => item.id === 'cursor')?.enabled).toBe(false)
     await expect(handler('settings.acp.set', { backend: 'unknown-backend', enabled: true }, signal())).resolves.toMatchObject({ ok: false })
 
   })

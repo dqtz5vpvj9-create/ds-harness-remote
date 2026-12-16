@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createRemotePluginOptions } from '../src/client/settings.js'
-import { createRemoteWorkspaceAction } from '../src/client/workspaces.js'
 import type { ClientReact, PluginSettingsView } from '../src/client/types.js'
 
 function createTestHarness() {
@@ -88,7 +87,7 @@ const waitForElement = async (renderFn: () => any, predicate: (n: any) => boolea
   return { tree, el: findElement(tree, predicate) }
 }
 
-describe.each(['settings', 'workspace'] as const)('%s provider fallback', entrance => {
+describe.each(['settings'] as const)('%s provider fallback', entrance => {
   const cleanups: Array<() => void> = []
   afterEach(() => {
     cleanups.splice(0).forEach(cleanup => cleanup())
@@ -138,7 +137,7 @@ describe.each(['settings', 'workspace'] as const)('%s provider fallback', entran
       subscribeOpen: () => () => {},
       sidebarEntry: { read: () => 'standard', subscribe: () => () => {}, publish: () => {} },
     }
-    const Component = (entrance === 'settings' ? createRemotePluginOptions(React) : createRemoteWorkspaceAction(React)) as any
+    const Component = createRemotePluginOptions(React) as any
     const render = () => { resetRender(); return Component(props) }
     const settle = async () => { await new Promise(resolve => setTimeout(resolve, 0)); return render() }
     render()

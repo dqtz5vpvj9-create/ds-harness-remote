@@ -18,8 +18,6 @@ import {
 } from '../src/client-runtime.js'
 import type { ResolvedConfig } from '../src/config.js'
 import { CONTROL_RPC_PREFIX } from '../src/control-route.js'
-import { AcpVirtualHarness } from '../src/acp/virtual-harness.js'
-import { CodexVirtualHarness, paginateCodexNativeHistory, projectCodexNativeHistory } from '../src/codex/virtual-harness.js'
 import { IdentityStore } from '../src/identity-store.js'
 import type { SafeLogger } from '../src/logging.js'
 import type { ClientServerApi } from '../src/server-api.js'
@@ -39,7 +37,7 @@ describe('ClientModeRuntime Host account control', () => {
     const create = vi.spyOn(identities, 'loadOrCreate')
     const server = { bindIdentity: vi.fn(), authenticate: vi.fn(), clearAuthorization: vi.fn(async () => {}) } as unknown as ClientServerApi
     const host = { hostStatus: () => ({ pairingHostOnly: true }) } as HostAuthorizationControl
-    const runtime = new ClientModeRuntime(config(), identities, server, gatewayWithCarrier(), logger(), host)
+    const runtime = new ClientModeRuntime(config(), identities, server, logger(), host)
     await runtime.start()
     try {
       expect(create).not.toHaveBeenCalled()
@@ -51,83 +49,100 @@ describe('ClientModeRuntime Host account control', () => {
     } finally { await runtime.close() }
   })
 
-  it('reuses the prepared device connection for tools without replacing or closing it', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'dsh-client-shared-'))
-    directories.push(directory)
-    const runtime = new ClientModeRuntime(config(), new IdentityStore({ directory }),
-      { bindIdentity: vi.fn() } as unknown as ClientServerApi, gatewayWithCarrier(), logger())
+  it('reuses the prepared Host link across webForHost calls and enforces multiHost requirements', async () => {
+    const singleDir = await mkdtemp(join(tmpdir(), 'dsh-client-single-'))
+    const multiDir = await mkdtemp(join(tmpdir(), 'dsh-client-shared-'))
+    directories.push(singleDir, multiDir)
+
+    const singleRuntime = new ClientModeRuntime(config(), new IdentityStore({ directory: singleDir }),
+      { bindIdentity: vi.fn() } as unknown as ClientServerApi, logger())
+    await singleRuntime.start()
+    await expect(singleRuntime.disconnectHost('host-1')).rejects.toMatchObject({ code: 'FEATURE_NOT_SUPPORTED' })
+    await expect(singleRuntime.webForHost('host-1', 'pub-1')).rejects.toMatchObject({ code: 'CANCELLED' })
+    await singleRuntime.close()
+
+    const runtime = new ClientModeRuntime({ ...config(), multiHost: true }, new IdentityStore({ directory: multiDir }),
+      { bindIdentity: vi.fn() } as unknown as ClientServerApi, logger())
     await runtime.start()
     const state = runtime as any
     const close = vi.fn(async () => undefined)
-    const remote = { target: { deviceId: 'host-1' }, client: { close } }
-    state.connected = remote
-    const connect = vi.spyOn(state.connection, 'connect')
+    const rpc = vi.fn(async (_method: string, input: unknown) => ({ echoed: input }))
+    const remote = {
+      target: { deviceId: 'host-1', publicKey: 'pub-host-1' },
+      client: { close, rpc, onClose: vi.fn(() => () => undefined) },
+    }
+    const connect = vi.spyOn(state.connection, 'connect').mockResolvedValue(remote)
     try {
-      expect(await state.withToolRemote('host-1', new AbortController().signal,
-        async (value: unknown) => { expect(value).toBe(remote); return 'accepted' })).toBe('accepted')
-      await expect(state.withToolRemote('host-1', new AbortController().signal,
-        async () => { throw new Error('request failed') })).rejects.toThrow('request failed')
-      expect(connect).not.toHaveBeenCalled()
+      const link1 = await runtime.webForHost('host-1', 'pub-host-1')
+      const link2 = await runtime.webForHost('host-1', 'pub-host-1')
+      expect(await link1.call({ op: 'ping' })).toEqual({ echoed: { op: 'ping' } })
+      expect(await link2.call({ op: 'pong' })).toEqual({ echoed: { op: 'pong' } })
+      expect(connect).toHaveBeenCalledOnce()
       expect(close).not.toHaveBeenCalled()
-      await expect(state.withToolRemote('host-1', new AbortController().signal,
-        async () => { state.connected = undefined; return 'late'; })).rejects.toMatchObject({ code: 'CANCELLED' })
-    } finally { state.connected = undefined; await runtime.close() }
+      await runtime.disconnectHost('host-1')
+      expect(close).toHaveBeenCalledOnce()
+    } finally {
+      await runtime.close()
+    }
   })
 
-  it('retires pending connections on explicit exit, account sign-out and runtime shutdown', async () => {
-    await runScenarios((['exit', 'sign-out', 'shutdown'] as const).flatMap(action =>
-      (['mode', 'directory'] as const).map(request => ({ name: `${action}: pending ${request}`, run: async () => {
+  it('retires pending connections on explicit disconnectHost, account sign-out and runtime shutdown', async () => {
+    await runScenarios((['disconnect', 'sign-out', 'shutdown'] as const).map(action => ({
+      name: action,
+      run: async () => {
         const directory = await mkdtemp(join(tmpdir(), 'dsh-client-exit-'))
         directories.push(directory)
-        const runtime = new ClientModeRuntime(config(), new IdentityStore({ directory }),
+        const runtime = new ClientModeRuntime({ ...config(), multiHost: true }, new IdentityStore({ directory }),
           { bindIdentity: vi.fn(), revokeCurrentDevice: vi.fn(async () => undefined) } as unknown as ClientServerApi,
-          gatewayWithCarrier(), logger())
+          logger())
         await runtime.start()
         let resolve!: (remote: unknown) => void
         const state = runtime as unknown as { connection: { connect: (id: string) => Promise<unknown> } }
         vi.spyOn(state.connection, 'connect').mockImplementation(() => new Promise(yes => { resolve = yes }))
-        const client = { close: vi.fn(async () => undefined), getStats: () => ({ mode: 'Relay', connected: true }) }
-        const pending = request === 'mode' ? runtime.setMode('remote', 'host-1') : runtime.listRemoteDirectory('host-1')
+        const client = {
+          close: vi.fn(async () => undefined),
+          onClose: vi.fn(() => () => undefined),
+          getStats: () => ({ mode: 'Relay', connected: true }),
+        }
+        const pending = runtime.webForHost('host-1', 'pub-host-1')
         const rejected = expect(pending).rejects.toMatchObject({ code: 'CANCELLED' })
-        if (action === 'exit') await runtime.setMode('local')
-        else if (action === 'sign-out') await runtime.clearClientAuthorization()
-        else await runtime.close()
-        resolve({ client, target: { deviceId: 'host-1', name: 'Host' }, features: {}, progressRunId: 1 })
+        let teardown: Promise<void>
+        if (action === 'disconnect') teardown = runtime.disconnectHost('host-1')
+        else if (action === 'sign-out') teardown = runtime.clearClientAuthorization()
+        else teardown = runtime.close()
+        resolve({ client, target: { deviceId: 'host-1', name: 'Host', publicKey: 'pub-host-1' }, features: { web: true, capabilities: ['harness.web.v1'] }, progressRunId: -1 })
+        await teardown
         await rejected
         expect(client.close).toHaveBeenCalledOnce()
         expect(runtime.status()).toMatchObject({ mode: 'local', connected: false })
         await runtime.close()
-      } }))), cleanupScenario1)
+      },
+    })), cleanupScenario1)
   })
 
   it('completes carrier teardown and local sign-out when an independent cleanup fails', async () => {
-    await runScenarios((['stream', 'preview', 'carrier', 'revocation'] as const).map(failure => ({ name: failure, run: async () => {
+    await runScenarios((['carrier', 'revocation'] as const).map(failure => ({ name: failure, run: async () => {
       const directory = await mkdtemp(join(tmpdir(), 'dsh-client-exit-failure-'))
       directories.push(directory)
       const revoke = vi.fn(async () => { if (failure === 'revocation') throw new Error('revocation failed') })
-      const runtime = new ClientModeRuntime(config(), new IdentityStore({ directory }),
+      const runtime = new ClientModeRuntime({ ...config(), multiHost: true }, new IdentityStore({ directory }),
         { bindIdentity: vi.fn(), revokeCurrentDevice: revoke } as unknown as ClientServerApi,
-        gatewayWithCarrier(), logger())
+        logger())
       await runtime.start()
       const previousIdentity = runtime.status().deviceId
       const close = vi.fn(async () => { if (failure === 'carrier') throw new Error('carrier failed') })
-      const client = { close, getStats: () => ({ mode: 'Relay', connected: true }) }
-      const streamClose = vi.fn(async () => { if (failure === 'stream') throw new Error('stream failed') })
-      const previewClose = vi.fn(async () => { if (failure === 'preview') throw new Error('preview failed') })
-      const state = runtime as unknown as {
-        connected: unknown; preview: unknown; codexStreams: Map<string, unknown>
-      }
-      state.connected = { client, target: { deviceId: 'host-1', name: 'Host' }, features: {} }
-      state.preview = { close: previewClose }
-      state.codexStreams.set('stream', {
-        target: { kind: 'remote', client }, close: streamClose, unsubscribe: vi.fn(), wake: vi.fn(),
+      const client = { close, onClose: vi.fn(() => () => undefined), getStats: () => ({ mode: 'Relay', connected: true }) }
+      const state = runtime as unknown as { connection: { connect: () => Promise<unknown> } }
+      vi.spyOn(state.connection, 'connect').mockResolvedValue({
+        client,
+        target: { deviceId: 'host-1', name: 'Host', publicKey: 'pub-host-1' },
+        features: { web: true, capabilities: ['harness.web.v1'] },
+        progressRunId: -1,
       })
+      await runtime.webForHost('host-1', 'pub-host-1')
       await expect(runtime.clearClientAuthorization()).rejects.toThrow(`${failure} failed`)
       expect(close).toHaveBeenCalledOnce()
-      expect(streamClose).toHaveBeenCalledOnce()
-      expect(previewClose).toHaveBeenCalledOnce()
       expect(revoke).toHaveBeenCalledOnce()
-      expect(state.codexStreams.size).toBe(0)
       expect(runtime.status()).toMatchObject({ mode: 'local', connected: false })
       expect(runtime.status().deviceId).not.toBe(previousIdentity)
       await runtime.close()
@@ -189,13 +204,18 @@ describe('ClientModeRuntime Host account control', () => {
       deviceFor: async () => host, presenceFor: async () => ({ online: true }),
       authenticate: async () => ({ accessToken: 'test-token' }), turnCredentials: async () => [],
     } as unknown as ClientServerApi
-    vi.spyOn(RemoteClientCore.prototype, 'rpc').mockResolvedValue({ capabilities: ['harness.remote.v3'] })
-    const runtime = new ClientModeRuntime(config(), identities, server, gateway(), logger(), undefined,
+    vi.spyOn(RemoteClientCore.prototype, 'rpc').mockResolvedValue({ capabilities: ['harness.web.v1'] })
+    const runtime = new ClientModeRuntime(config(), identities, server, logger(), undefined,
       async () => ({ create }) as unknown as RtcPeerConnectionFactory)
     let connected: { client: RemoteClientCore } | undefined
     try {
       await runtime.start()
-      const connecting = (runtime as unknown as { connect(id: string): Promise<{ client: RemoteClientCore }> }).connect('host-1')
+      const state = runtime as unknown as {
+        connection: import('../src/client-connection.js').ClientConnection
+        connectionProgress: unknown
+        connectionProgressRun: number
+      }
+      const connecting = state.connection.connect('host-1')
       await vi.advanceTimersByTimeAsync(41000)
       connected = await connecting
       expect(sockets).toHaveLength(3)
@@ -205,15 +225,8 @@ describe('ClientModeRuntime Host account control', () => {
       expect(create).toHaveBeenCalledTimes(2)
       expect(sockets.slice(0, 2).every(socket => socket.readyState === 3)).toBe(true)
       expect(connected.client.getStats().mode).toBe('Relay')
-      // Agent discovery uses the same real handshake/fallback path without
-      // replacing the UI's connection or its progress state.
-      const state = runtime as unknown as {
-        connection: import('../src/client-connection.js').ClientConnection
-        connected: unknown
-        connectionProgress: unknown
-        connectionProgressRun: number
-      }
-      state.connected = connected
+      // Background connection discovery uses the same real handshake/fallback path
+      // without replacing the foreground connectionProgress state.
       const progress = state.connectionProgress
       const run = state.connectionProgressRun
       const background = state.connection.connect('host-1', undefined, { background: true })
@@ -221,11 +234,8 @@ describe('ClientModeRuntime Host account control', () => {
       const candidate = await background
       expect(state.connectionProgress).toBe(progress)
       expect(state.connectionProgressRun).toBe(run)
-      expect(state.connected).toBe(connected)
       await candidate.client.close()
-      expect(state.connected).toBe(connected)
       expect(connected.client.getStats().mode).toBe('Relay')
-      state.connected = undefined
     } finally {
       await connected?.client.close()
       await runtime.close()
@@ -233,178 +243,41 @@ describe('ClientModeRuntime Host account control', () => {
     }
   })
 
-  it('discovers Host capabilities conservatively without inferring backend readiness', async () => {
-    await runScenarios(
-      [
-        {
-          name: 'uses a conservative compatibility profile for legacy and unknown Hosts',
-          run: () => {
-            expect(remoteHostFeatures()).toEqual({
-              commandList: false,
-              fileViewer: false,
-              terminal: false,
+  it('discovers Host Web carrier capabilities conservatively and rejects malformed responses', async () => {
+    expect(remoteHostFeatures()).toEqual({
+      web: false,
+      capabilities: [],
+    })
 
-              remoteGateway: false,
-              codex: false,
-              pluginRoute: false,
-              cursor: false,
-              antigravity: false,
-              opencode: false,
-            })
+    const webClient = {
+      rpc: vi.fn(async () => ({
+        capabilities: ['transport.relay', 'harness.web.v1', 'harness.web.v1'],
+      })),
+    }
+    await expect(probeRemoteHostFeatures(webClient as never)).resolves.toEqual({
+      web: true,
+      capabilities: ['transport.relay', 'harness.web.v1'],
+    })
 
+    webClient.rpc.mockResolvedValueOnce({
+      capabilities: ['transport.relay'],
+    })
+    await expect(probeRemoteHostFeatures(webClient as never)).resolves.toEqual({
+      web: false,
+      capabilities: ['transport.relay'],
+    })
 
-
-
-
-          },
-        },
-        {
-          name: 'requires authenticated capability discovery',
-          run: async () => {
-            const alphaClient = {
-              rpc: vi.fn(async () => ({
-                capabilities: [
-                  'transport.relay',
-                  'harness.remote.v1',
-                  'harness.remote.transfer.v1',
-                  'codex.appserver.v1',
-                ],
-              })),
-            }
-            await expect(probeRemoteHostFeatures(alphaClient as never, '0.3.15')).resolves.toEqual({
-              commandList: true,
-              fileViewer: false,
-              terminal: false,
-
-              remoteGateway: true,
-              codex: true,
-              pluginRoute: false,
-              cursor: false,
-              antigravity: false,
-              opencode: false,
-              claude: false,
-            })
-
-            alphaClient.rpc.mockResolvedValueOnce({
-              capabilities: ['transport.relay', 'harness.remote.v3', 'harness.remote.transfer.v1'],
-            })
-            await expect(probeRemoteHostFeatures(alphaClient as never, '0.4.11')).resolves.toEqual({
-              commandList: true,
-              fileViewer: false,
-              terminal: false,
-
-              remoteGateway: true,
-              sessionFormat: 3,
-              codex: false,
-              pluginRoute: false,
-              cursor: false,
-              antigravity: false,
-              opencode: false,
-              claude: false,
-            })
-
-            alphaClient.rpc.mockResolvedValueOnce({
-              capabilities: ['transport.relay', 'codex.appserver.v1', 'codex.appserver.transfer.v1'],
-            })
-            await expect(probeRemoteHostFeatures(alphaClient as never, '0.4.19')).resolves.toEqual({
-              commandList: false,
-              fileViewer: false,
-              terminal: false,
-
-              remoteGateway: false,
-              codex: true,
-              pluginRoute: false,
-              cursor: false,
-              antigravity: false,
-              opencode: false,
-              claude: false,
-            })
-
-            const legacyClient = {
-              rpc: vi.fn(async () => {
-                throw Object.assign(new Error('unknown method'), { code: 'METHOD_NOT_FOUND' })
-              }),
-            }
-            await expect(probeRemoteHostFeatures(legacyClient as never, '0.3.17')).rejects.toMatchObject({ code: 'FEATURE_NOT_SUPPORTED' })
-          },
-        },
-        {
-          name: 'does not infer a backend from the legacy generic ACP capability',
-          run: async () => {
-            const client = { rpc: vi.fn(async () => ({ capabilities: ['agent.acp.v1'] })) }
-            await expect(probeRemoteHostFeatures(client as never)).rejects.toMatchObject({
-              code: 'FEATURE_NOT_SUPPORTED',
-            })
-            client.rpc.mockResolvedValueOnce({ capabilities: ['agent.acp.v1', 'agent.acp.antigravity.v1'] })
-            expect(await probeRemoteHostFeatures(client as never)).toMatchObject({
-              cursor: false,
-              antigravity: true,
-              opencode: false,
-            })
-            client.rpc.mockResolvedValueOnce({ capabilities: ['agent.acp.v1', 'agent.acp.opencode.v1'] })
-            expect(await probeRemoteHostFeatures(client as never)).toMatchObject({
-              cursor: false,
-              antigravity: false,
-              opencode: true,
-            })
-          },
-        },
-        {
-          name: 'probes workspaceTypes from remote Host and safely tolerates malformed values',
-          run: async () => {
-            const client = {
-              rpc: vi.fn(async () => ({
-                capabilities: ['transport.relay', 'codex.appserver.v1'],
-                workspaceTypes: [
-                  { id: 'codex', name: 'CodeX', capability: 'codex.appserver.v1', available: true },
-                  { id: 456, invalid: true },
-                ],
-              })),
-            }
-            await expect(probeRemoteHostFeatures(client as never, '0.4.19')).resolves.toMatchObject({
-              codex: true,
-              pluginRoute: false,
-              workspaceTypes: [
-                { id: 'codex', name: 'CodeX', capability: 'codex.appserver.v1', available: true },
-              ],
-            })
-          },
-        },
-      ],
-      async () => {
-        await cleanupScenario1()
-      },
-    )
-  }, 20000)
-
-  it('requires workspace readiness alongside each independent backend capability', async () => {
-    const rows = ['cursor', 'antigravity', 'claude'] as const
-    await runScenarios(
-      rows.map((row, index) => {
-        const backend = row
-        return {
-          name: scenarioName('uses %s workspace readiness alongside its independent capability', row, index),
-          run: async () => {
-            const capability = `agent.acp.${backend}.v1`
-            const client = {
-              rpc: vi.fn(async () => ({
-                capabilities: ['harness.remote.v1', capability],
-                workspaceTypes: [{ id: backend, name: backend, capability, available: false }],
-              })),
-            }
-            expect(await probeRemoteHostFeatures(client as never)).toMatchObject({ [backend]: false })
-            client.rpc.mockResolvedValueOnce({
-              capabilities: ['harness.remote.v1', capability],
-              workspaceTypes: [{ id: backend, name: backend, capability, available: true }],
-            })
-            expect(await probeRemoteHostFeatures(client as never)).toMatchObject({ [backend]: true })
-          },
-        }
+    const legacyClient = {
+      rpc: vi.fn(async () => {
+        throw Object.assign(new Error('unknown method'), { code: 'METHOD_NOT_FOUND' })
       }),
-      async () => {
-        await cleanupScenario1()
-      },
-    )
+    }
+    await expect(probeRemoteHostFeatures(legacyClient as never)).rejects.toMatchObject({ code: 'FEATURE_NOT_SUPPORTED' })
+
+    const malformedClient = {
+      rpc: vi.fn(async () => ({ capabilities: [123] })),
+    }
+    await expect(probeRemoteHostFeatures(malformedClient as never)).rejects.toMatchObject({ code: 'INVALID_MESSAGE' })
   })
 
   it('forwards opaque QR provider IDs and rejects malformed control input', async () => {
@@ -419,7 +292,6 @@ describe('ClientModeRuntime Host account control', () => {
       config(),
       new IdentityStore({ directory }),
       { bindIdentity: vi.fn(), startOAuthQrLogin } as unknown as ClientServerApi,
-      gateway(),
       logger(),
     )
     await runtime.start()
@@ -450,767 +322,68 @@ describe('ClientModeRuntime Host account control', () => {
     await runtime.close()
   })
 
-  it('keeps the selected remote Workspace until the browser opens it', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'dsh-client-workspace-selection-'))
+  it('rejects retired legacy workspace, Codex, ACP workspace, FileViewer, and plugin.route control endpoints with METHOD_NOT_ALLOWED', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'dsh-client-retired-endpoints-'))
     directories.push(directory)
     const runtime = new ClientModeRuntime(
       config(),
       new IdentityStore({ directory }),
       { bindIdentity: vi.fn() } as unknown as ClientServerApi,
-      gatewayWithCarrier(),
       logger(),
     )
     await runtime.start()
-    const rpc = vi.fn(async () => ({
-      ok: true, value: { workspace: { workspaceId: 'workspace-remote-1', path: '/srv/project', title: 'project', sessionIds: [] }, created: false },
-    }))
-    const close = vi.fn(async () => undefined)
-    ;(runtime as unknown as { connected: unknown }).connected = {
-      client: { rpc, close, getStats: () => ({ mode: 'Relay', connected: true }) },
-      target: {
-        deviceId: 'host-device-1',
-        name: 'Workstation',
-        platform: 'linux',
-        publicKey: 'peer-key',
-        fingerprint: 'PEER',
-        trustedAt: 1,
-      },
-      transport: {},
-      features: { commandList: true, fileViewer: true, remoteGateway: true, codex: false },
-    }
-
-    await expect(runtime.openRemoteWorkspace('host-device-1', '/srv/project')).resolves.toMatchObject({
-      workspaceSelection: { targetDeviceId: 'host-device-1', workspaceId: 'workspace-remote-1' },
-    })
-    expect(runtime.status()).toMatchObject({
-      workspaceSelection: { targetDeviceId: 'host-device-1', workspaceId: 'workspace-remote-1' },
-    })
-
-    const signal = new AbortController().signal
-    await runtime.handleControl('workspace.selection.consume', {
-      targetDeviceId: 'host-device-1', workspaceId: 'another-workspace',
-    }, signal)
-    expect(runtime.status()).toHaveProperty('workspaceSelection')
-
-    await runtime.handleControl('workspace.selection.consume', {
-      targetDeviceId: 'host-device-1', workspaceId: 'workspace-remote-1',
-    }, signal)
-    expect(runtime.status()).not.toHaveProperty('workspaceSelection')
-    await runtime.close()
-  })
-
-  it('restores Codex navigation across detached connections without leaking Host or workspace memory', async () => {
-    await runScenarios([
-      { name: 'replacement connection on the same Host and workspace', host: 'host-1', workspace: 'repo', expected: 'codex:older' },
-      { name: 'another Host with identical workspace and thread IDs', host: 'host-2', workspace: 'repo', expected: 'codex:latest' },
-      { name: 'another workspace on the same Host', host: 'host-1', workspace: 'other', expected: 'codex:other-latest' },
-      { name: 'remembered thread no longer in the Host catalog', host: 'host-1', workspace: 'repo', missing: true, expected: 'codex:latest' },
-      { name: 'native navigation remembers each actual workspace', host: 'host-1', workspace: 'other', nativeNavigation: true, expected: 'codex:other-older' },
-      { name: 'account sign-out clears all navigation memory', host: 'host-1', workspace: 'repo', signOut: true, expected: 'codex:latest' },
-      { name: 'late catalog cannot overwrite a newer workspace open', host: 'host-1', workspace: 'other', race: 'newer', expected: 'codex:other-latest' },
-      { name: 'late catalog cannot reinstall a disconnected carrier', host: 'host-1', workspace: 'repo', race: 'disconnect', expected: 'codex:older' },
-      { name: 'late catalog after sign-out cannot restore old memory', host: 'host-1', workspace: 'repo', race: 'logout', expected: 'codex:latest' },
-      { name: 'late old Host connection cannot close the newer Host', host: 'host-new', workspace: 'repo', race: 'connect-newer', expected: 'codex:latest' },
-      { name: 'late Host connection after sign-out never regains authority', host: 'host-1', workspace: 'repo', race: 'connect-logout', expected: 'codex:latest' },
-      { name: 'late CodeX teardown preserves the successor Cursor carrier', host: 'host-1', workspace: 'repo', successor: 'cursor' as const, expected: 'codex:older' },
-      { name: 'late CodeX teardown preserves the successor AGY carrier', host: 'host-1', workspace: 'repo', successor: 'antigravity' as const, expected: 'codex:older' },
-    ].map(scenario => ({
-      name: scenario.name,
-      run: async () => {
-        const directory = await mkdtemp(join(tmpdir(), 'dsh-client-codex-recovery-'))
-        directories.push(directory)
-        const runtime = new ClientModeRuntime(config(), new IdentityStore({ directory }),
-          { bindIdentity: vi.fn(), revokeCurrentDevice: vi.fn(async () => undefined) } as unknown as ClientServerApi, gatewayWithCarrier(), logger())
-        const threads = [
-          { id: 'latest', cwd: '/srv/repo', name: 'Latest', updatedAt: 30, turns: [] },
-          { id: 'older', cwd: '/srv/repo', name: 'Older', updatedAt: 10, turns: [] },
-          { id: 'other-latest', cwd: '/srv/other', name: 'Other', updatedAt: 40, turns: [] },
-          { id: 'other-older', cwd: '/srv/other', name: 'Older other', updatedAt: 5, turns: [] },
-        ]
-        let releaseCatalog!: () => void
-        let catalogStarted!: () => void
-        const catalogGate = new Promise<void>(resolve => { releaseCatalog = resolve })
-        const catalogWaiting = new Promise<void>(resolve => { catalogStarted = resolve })
-        let deferCatalog = false
-        let deferStreamClose = false
-        let acpRemoteSpy: { mockRestore(): void } | undefined
-        let missing = false
-        const transfers = new Map<string, Buffer[]>()
-        const rpc = vi.fn(async (method: string, params: unknown): Promise<unknown> => {
-          if (method === 'codex.app.transfer.open') {
-            transfers.set((params as { transferId: string }).transferId, [])
-            return { opened: true }
-          }
-          if (method === 'codex.app.transfer.chunk') {
-            const chunk = params as { transferId: string; data: string }
-            transfers.get(chunk.transferId)!.push(Buffer.from(chunk.data, 'base64'))
-            return { accepted: true }
-          }
-          if (method === 'codex.app.transfer.commit') {
-            const id = (params as { transferId: string }).transferId
-            return { kind: 'inline', response: await rpc('codex.app.call', JSON.parse(Buffer.concat(transfers.get(id)!).toString())) }
-          }
-          if (method === 'codex.app.transfer.close') {
-            transfers.delete((params as { transferId: string }).transferId)
-            return { closed: true }
-          }
-          if (method === 'harness.transport.describe') return { capabilities: ['harness.remote.v1', 'codex.appserver.v1',
-            ...(scenario.successor === undefined ? [] : [`agent.acp.${scenario.successor}.v1`]),
-          ] }
-          if (method === 'codex.app.call') {
-            const call = params as { method: string; params: Record<string, unknown> }
-            if (call.method === 'project/list') return { data: [
-              { id: 'repo', name: 'Repo', roots: [{ path: '/srv/repo' }] },
-              { id: 'other', name: 'Other', roots: [{ path: '/srv/other' }] },
-            ] }
-            if (call.method === 'thread/list') {
-              if (deferCatalog) {
-                deferCatalog = false
-                catalogStarted()
-                await catalogGate
-              }
-              return { data: threads.filter(thread => !missing || thread.id !== 'older') }
-            }
-            if (call.method === 'model/list') return { data: [] }
-            if (call.method === 'dsh/sessionHistory') {
-              const thread = threads.find(thread => thread.id === call.params.threadId)!
-              return paginateCodexNativeHistory(projectCodexNativeHistory(thread, `codex:${thread.id}`), {})
-            }
-          }
-          if (method === 'codex.app.stream.open') return { opened: true }
-          if (method === 'codex.app.stream.close') {
-            if (deferStreamClose) {
-              deferStreamClose = false
-              catalogStarted()
-              await catalogGate
-            }
-            return { closed: true }
-          }
-          throw new Error(`unexpected method: ${method}`)
-        })
-        const state = runtime as unknown as { connected: unknown; codexVirtual: CodexVirtualHarness; closeCodexVirtual(): Promise<void> }
-        const makeConnection = (host: string) => ({
-          client: { rpc, close: vi.fn(async () => undefined), getStats: () => ({ mode: 'Relay', connected: true }), onEvent: () => () => undefined },
-          target: { deviceId: host, name: 'Host', platform: 'linux', publicKey: 'peer-key', fingerprint: 'PEER', trustedAt: 1 },
-          transport: {}, features: remoteHostFeatures(),
-        })
-        const connect = (host: string) => { state.connected = makeConnection(host) }
-        try {
-          await runtime.start()
-          connect('host-1')
-          const workspaces = await runtime.listCodexWorkspaces('host-1')
-          const repo = workspaces.find(workspace => workspace.path === '/srv/repo')!
-          await runtime.openCodexWorkspace('host-1', repo.workspaceId)
-          const history = await state.codexVirtual.dispatch('session/history', { args: { request: { sessionId: 'codex:older' as never } } }, new AbortController().signal)
-          expect(history.ok).toBe(true)
-          await state.codexVirtual.open('session/follow', { args: { request: { address: { kind: 'session', sessionId: 'codex:older' } } } }, new AbortController().signal)
-          if (scenario.nativeNavigation) {
-            const otherHistory = await state.codexVirtual.dispatch('session/history', { args: { request: { sessionId: 'codex:other-older' as never } } }, new AbortController().signal)
-            expect(otherHistory.ok).toBe(true)
-          }
-          if (scenario.successor !== undefined) {
-            const workspace = { workspaceId: `${scenario.successor}:cwd:/srv/repo`, path: '/srv/repo', title: 'Repo', sessionIds: ['acp-successor'] }
-            const successor = {
-              close: vi.fn(async () => undefined),
-              selectWorkspace: vi.fn(async () => workspace),
-              preferredSessionId: vi.fn(async () => 'acp-successor'),
-            }
-            acpRemoteSpy = vi.spyOn(AcpVirtualHarness, 'remote').mockReturnValue(successor as unknown as AcpVirtualHarness)
-            deferStreamClose = true
-            const lateOpen = runtime.openCodexWorkspace('host-1', repo.workspaceId)
-            const rejected = expect(lateOpen).rejects.toMatchObject({ code: 'CANCELLED' })
-            await catalogWaiting
-            const selection = { targetDeviceId: 'host-1', workspaceId: workspace.workspaceId, backend: scenario.successor, sessionId: 'acp-successor' }
-            await expect(runtime.openCursorWorkspace('host-1', workspace.workspaceId, undefined, scenario.successor)).resolves.toMatchObject({ workspaceSelection: selection })
-            expect(successor.close).not.toHaveBeenCalled()
-            releaseCatalog()
-            await rejected
-            expect(successor.close).not.toHaveBeenCalled()
-            expect((runtime as unknown as { cursorVirtual: unknown }).cursorVirtual).toBe(successor)
-            expect(runtime.status()).toMatchObject({ workspaceSelection: selection })
-          } else if (scenario.race?.startsWith('connect-')) {
-            state.connected = undefined
-            await state.closeCodexVirtual()
-            const staleConnection = makeConnection('host-stale')
-            const newerConnection = makeConnection('host-new')
-            vi.spyOn(runtime as unknown as { connect(host: string): Promise<unknown> }, 'connect').mockImplementation(async host => {
-              if (host === 'host-stale') {
-                catalogStarted()
-                await catalogGate
-                return staleConnection
-              }
-              return newerConnection
-            })
-            const lateOpen = runtime.openCodexWorkspace('host-stale', repo.workspaceId)
-            const rejected = expect(lateOpen).rejects.toMatchObject({ code: 'CANCELLED' })
-            await catalogWaiting
-            if (scenario.race === 'connect-newer') {
-              await runtime.openCodexWorkspace('host-new', repo.workspaceId)
-            } else {
-              await runtime.clearClientAuthorization()
-            }
-            releaseCatalog()
-            await rejected
-            expect(staleConnection.client.close).toHaveBeenCalledTimes(1)
-            if (scenario.race === 'connect-newer') {
-              expect(state.connected).toBe(newerConnection)
-              expect(newerConnection.client.close).not.toHaveBeenCalled()
-              expect(runtime.status()).toMatchObject({ workspaceSelection: { targetDeviceId: 'host-new', sessionId: 'codex:latest' } })
-            } else {
-              expect(state.connected).toBeUndefined()
-              expect(state.codexVirtual).toBeUndefined()
-            }
-          } else if (scenario.race) {
-            deferCatalog = true
-            const lateOpen = runtime.openCodexWorkspace('host-1', repo.workspaceId)
-            const rejected = expect(lateOpen).rejects.toMatchObject({ code: 'CANCELLED' })
-            await catalogWaiting
-            if (scenario.race === 'newer') {
-              const other = workspaces.find(workspace => workspace.path === '/srv/other')!
-              await runtime.openCodexWorkspace('host-1', other.workspaceId)
-            } else if (scenario.race === 'logout') {
-              await runtime.clearClientAuthorization()
-            } else {
-              state.connected = undefined
-              await state.closeCodexVirtual()
-            }
-            releaseCatalog()
-            await rejected
-            if (scenario.race === 'newer') {
-              expect(runtime.status()).toMatchObject({ workspaceSelection: { sessionId: 'codex:other-latest' } })
-            } else {
-              expect(state.codexVirtual).toBeUndefined()
-            }
-          }
-          if (scenario.signOut) await runtime.clearClientAuthorization()
-          // Mirror transport-close ordering: authority is detached before the
-          // virtual carrier closes, so recovery must not depend on connected.
-          state.connected = undefined
-          await state.closeCodexVirtual()
-          missing = scenario.missing === true
-          connect(scenario.host)
-          const workspace = workspaces.find(item => item.path === `/srv/${scenario.workspace}`)!
-          await expect(runtime.openCodexWorkspace(scenario.host, workspace.workspaceId)).resolves.toMatchObject({
-            workspaceSelection: { targetDeviceId: scenario.host, workspaceId: workspace.workspaceId, backend: 'codex', sessionId: scenario.expected },
-          })
-          if (scenario.nativeNavigation) {
-            await expect(runtime.openCodexWorkspace(scenario.host, repo.workspaceId)).resolves.toMatchObject({
-              workspaceSelection: { sessionId: 'codex:older' },
-            })
-          }
-          expect(rpc.mock.calls.some(([method, params]) => method === 'codex.app.call'
-            && ['thread/start', 'thread/resume', 'turn/start'].includes((params as { method: string }).method))).toBe(false)
-        } finally {
-          releaseCatalog()
-          try { await runtime.close() } finally { acpRemoteSpy?.mockRestore() }
-        }
-      },
-    })), cleanupScenario1)
-  }, 10000)
-
-  it('exposes the independent Codex domain to Web through bounded loopback calls and event polling', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'dsh-client-codex-loopback-'))
-    directories.push(directory)
-    const runtime = new ClientModeRuntime(
-      config(),
-      new IdentityStore({ directory }),
-      { bindIdentity: vi.fn() } as unknown as ClientServerApi,
-      gateway(),
-      logger(),
-    )
-    await runtime.start()
-    let eventHandler: ((event: { event: string; data: unknown }) => void) | undefined
-    const rpc = vi.fn(async (method: string, params: unknown) => {
-      if (method === 'harness.transport.describe') return {
-        capabilities: ['harness.api.v1', 'harness.api.transfer.v1', 'codex.appserver.v1'],
-      }
-      if (method === 'codex.app.call') return { data: [{ id: 'thr_1', cwd: '/srv/project' }] }
-      if (method === 'codex.app.stream.open') {
-        const streamId = (params as { streamId: string }).streamId
-        eventHandler?.({
-          event: 'codex.app.frame',
-          data: { streamId, frame: { method: 'item/agentMessage/delta', params: { delta: 'hello' } } },
-        })
-        return { opened: true }
-      }
-      if (method === 'codex.app.respond') return { resolved: true }
-      if (method === 'codex.app.stream.close') return { closed: true }
-      throw new Error(`unexpected method: ${method} ${JSON.stringify(params)}`)
-    })
-    const client = {
-      rpc,
-      close: vi.fn(async () => undefined),
-      getStats: () => ({ mode: 'Relay', connected: true }),
-      onEvent: (handler: typeof eventHandler) => { eventHandler = handler; return () => { eventHandler = undefined } },
-    }
-    ;(runtime as unknown as { connected: unknown }).connected = {
-      client,
-      target: {
-        deviceId: 'host-device-1', name: 'Workstation', platform: 'linux', publicKey: 'peer-key', fingerprint: 'PEER', trustedAt: 1,
-      },
-      transport: {},
-      features: { commandList: true, fileViewer: false, remoteGateway: false, codex: false },
-    }
     const signal = new AbortController().signal
 
-    await expect(runtime.handleControl('codex.probe', {}, signal)).resolves.toMatchObject({
+    await expect(runtime.handleControl('mode.set', { mode: 'local' }, signal)).resolves.toMatchObject({
       ok: true,
-      value: { supported: true },
+      value: { mode: 'local' },
     })
-    expect(runtime.status()).toMatchObject({ remoteFeatures: { codex: true } })
-    await expect(runtime.handleControl('codex.call', {
-      method: 'thread/list', params: {},
-    }, signal)).resolves.toMatchObject({ ok: true, value: { data: [{ id: 'thr_1' }] } })
-    await expect(runtime.handleControl('codex.stream.open', {
-      streamId: 'web-stream-1', threadId: 'thr_1',
-    }, signal)).resolves.toMatchObject({ ok: true, value: { opened: true, streamId: 'web-stream-1' } })
-    await expect(runtime.handleControl('codex.stream.next', {
-      streamId: 'web-stream-1',
-    }, signal)).resolves.toMatchObject({
-      ok: true,
-      value: { frames: [{ method: 'item/agentMessage/delta', params: { delta: 'hello' } }], closed: false },
+    await expect(runtime.handleControl('mode.set', { mode: 'remote', targetDeviceId: 'host-1' }, signal)).resolves.toMatchObject({
+      ok: false,
+      error: { code: 'internal', details: { remoteCode: 'METHOD_NOT_ALLOWED' } },
     })
-    await runtime.handleControl('codex.respond', { requestHandle: 'handle-1', decision: 'decline' }, signal)
-    expect(rpc).toHaveBeenCalledWith('codex.app.respond', { requestHandle: 'handle-1', decision: 'decline' }, signal)
-    await runtime.handleControl('codex.stream.close', { streamId: 'web-stream-1' }, signal)
+
+    const retiredEndpoints = [
+      'preview.open',
+      'directory.list',
+      'workspaces.list',
+      'workspace.open',
+      'workspace.selection.consume',
+      'fileviewer.stat',
+      'fileviewer.readRange',
+      'fileviewer.list',
+      'plugin.route',
+      'codex.workspaces.list',
+      'codex.workspace.open',
+      'codex.workspace.create',
+      'codex.call',
+      'codex.probe',
+      'codex.respond',
+      'codex.stream.open',
+      'codex.stream.next',
+      'codex.stream.close',
+      'antigravity.workspaces.list',
+      'antigravity.workspace.open',
+      'antigravity.workspace.create',
+      'cursor.workspace.open',
+      'claude.workspace.open',
+      'pi.workspace.open',
+      'opencode.workspace.open',
+      'hermes.workspace.open',
+    ]
+    for (const endpoint of retiredEndpoints) {
+      await expect(runtime.handleControl(endpoint, {}, signal)).resolves.toMatchObject({
+        ok: false,
+        error: { code: 'internal', details: { remoteCode: 'METHOD_NOT_ALLOWED' } },
+      })
+    }
+
+    await expect(runtime.handleControl('unknown.endpoint', {}, signal)).resolves.toMatchObject({
+      ok: false,
+      error: { code: 'internal', details: { remoteCode: 'METHOD_NOT_FOUND' } },
+    })
     await runtime.close()
   })
-
-  it('creates a CodeX project and selects its virtual Workspace', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'dsh-client-codex-project-'))
-    directories.push(directory)
-    const runtime = new ClientModeRuntime(
-      config(),
-      new IdentityStore({ directory }),
-      { bindIdentity: vi.fn() } as unknown as ClientServerApi,
-      gatewayWithCarrier(),
-      logger(),
-    )
-    await runtime.start()
-    const project = {
-      id: 'created-project',
-      name: 'project',
-      roots: [{ path: '/srv/project' }],
-      position: 0,
-      createdAt: 1,
-      updatedAt: 1,
-    }
-    const rpc = vi.fn(async (method: string, params: unknown) => {
-      if (method === 'harness.transport.describe') return {
-        capabilities: ['codex.appserver.v1', 'codex.appserver.transfer.v1'],
-      }
-      if (method === 'codex.app.call') {
-        const request = params as { method: string; params: Record<string, unknown> }
-        if (request.method === 'project/create') return { project }
-        if (request.method === 'project/list') return { data: [project], nextCursor: null }
-        if (request.method === 'thread/list') return { data: [], nextCursor: null }
-      }
-      throw new Error(`unexpected method: ${method} ${JSON.stringify(params)}`)
-    })
-    const client = {
-      rpc,
-      close: vi.fn(async () => undefined),
-      getStats: () => ({ mode: 'Relay', connected: true }),
-      onEvent: () => () => undefined,
-    }
-    ;(runtime as unknown as { connected: unknown }).connected = {
-      client,
-      target: {
-        deviceId: 'host-device-1', name: 'Workstation', platform: 'linux', publicKey: 'peer-key', fingerprint: 'PEER', trustedAt: 1,
-      },
-      transport: {},
-      features: { commandList: false, fileViewer: false, remoteGateway: false, codex: true },
-    }
-
-    await expect(runtime.createCodexWorkspace('host-device-1', '/srv/project')).resolves.toMatchObject({
-      mode: 'remote',
-      backend: 'codex',
-      workspaceSelection: {
-        targetDeviceId: 'host-device-1',
-        workspaceId: 'codex-workspace:project:created-project',
-        backend: 'codex',
-      },
-      workspace: {
-        workspaceId: 'codex-workspace:project:created-project',
-        path: '/srv/project',
-        title: 'project',
-      },
-    })
-    expect(rpc).toHaveBeenCalledWith('codex.app.call', {
-      method: 'project/create',
-      params: {
-        name: 'project',
-        roots: [{ path: '/srv/project' }],
-        idempotencyKey: expect.stringMatching(/^[0-9a-f-]{36}$/u),
-      },
-    }, undefined)
-    await runtime.close()
-  })
-
-  it('uses alpha Gateway directory and Workspace contracts before switching the native UI', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'dsh-client-alpha-workspace-'))
-    directories.push(directory)
-    const runtime = new ClientModeRuntime(
-      config(),
-      new IdentityStore({ directory }),
-      { bindIdentity: vi.fn() } as unknown as ClientServerApi,
-      gatewayWithCarrier(),
-      logger(),
-    )
-    await runtime.start()
-    let eventHandler: ((event: { event: string; data: unknown }) => void) | undefined
-    const rpc = vi.fn(async (method: string, params: unknown) => {
-      if (method === 'harness.remote.call') {
-        const request = params as { endpoint: string; payload: unknown }
-        if (request.endpoint === 'directoryPicker/list') {
-          return { ok: true, value: { path: '/srv', home: '/home/remote', crumbs: [], entries: [], truncated: false } }
-        }
-        if (request.endpoint === 'workspace/create') {
-          return {
-            ok: true,
-            value: {
-              workspace: { workspaceId: 'workspace-alpha-1', path: '/srv/project', title: 'project' },
-              created: true,
-            },
-          }
-        }
-      }
-      if (method === 'harness.remote.stream.open') {
-        const streamId = (params as { streamId: string }).streamId
-        queueMicrotask(() => {
-          eventHandler?.({
-            event: 'harness.remote.frame',
-            data: {
-              streamId,
-              hasValue: true,
-              value: {
-                type: 'baseline',
-                value: { items: [{ workspaceId: 'workspace-alpha-1', path: '/srv/project', title: 'project' }] },
-              },
-            },
-          })
-          eventHandler?.({ event: 'harness.remote.stream.closed', data: { streamId, reason: 'completed' } })
-        })
-        return { opened: true, streamId }
-      }
-      return { closed: true }
-    })
-    const client = {
-      rpc,
-      close: vi.fn(async () => undefined),
-      getStats: () => ({ mode: 'Relay', connected: true }),
-      onEvent: (handler: typeof eventHandler) => { eventHandler = handler; return () => undefined },
-      onClose: () => () => undefined,
-    }
-    ;(runtime as unknown as { connected: unknown }).connected = {
-      client,
-      target: {
-        deviceId: 'host-device-1', name: 'Workstation', platform: 'linux', publicKey: 'peer-key', fingerprint: 'PEER', trustedAt: 1,
-      },
-      transport: {},
-      features: { commandList: true, fileViewer: false, remoteGateway: true, codex: false },
-    }
-
-    await expect(runtime.listRemoteDirectory('host-device-1', '/srv')).resolves.toMatchObject({ path: '/srv' })
-    await expect(runtime.listRemoteWorkspaces('host-device-1')).resolves.toEqual([
-      { workspaceId: 'workspace-alpha-1', path: '/srv/project', title: 'project' },
-    ])
-    await expect(runtime.openRemoteWorkspace('host-device-1', '/srv/project')).resolves.toMatchObject({
-      mode: 'remote',
-      workspace: { created: true, workspace: { workspaceId: 'workspace-alpha-1' } },
-    })
-    expect(rpc).toHaveBeenCalledWith('harness.remote.call', {
-      endpoint: 'directoryPicker/list',
-      payload: { args: { path: '/srv' } },
-    }, expect.any(AbortSignal))
-    expect(rpc).toHaveBeenCalledWith('harness.remote.stream.open', expect.objectContaining({
-      endpoint: 'workspace/follow', payload: { args: {} },
-    }), expect.any(AbortSignal))
-    expect(rpc).toHaveBeenCalledWith('harness.remote.call', {
-      endpoint: 'workspace/create',
-      payload: { args: { request: { path: '/srv/project' } } },
-    }, expect.any(AbortSignal))
-    await runtime.close()
-  })
-
-  it('rejects incompatible carriers and selects compatible session generations', async () => {
-    await runScenarios(
-      [
-        {
-          name: 'rejects Hosts without a transport compatible with the local Harness carrier',
-          run: async () => {
-            const alphaDirectory = await mkdtemp(join(tmpdir(), 'dsh-client-alpha-mismatch-'))
-            const legacyDirectory = await mkdtemp(join(tmpdir(), 'dsh-client-legacy-mismatch-'))
-            directories.push(alphaDirectory, legacyDirectory)
-            const alphaGateway = gatewayWithCarrier()
-            const alphaRuntime = new ClientModeRuntime(
-              config(),
-              new IdentityStore({ directory: alphaDirectory }),
-              { bindIdentity: vi.fn() } as unknown as ClientServerApi,
-              alphaGateway,
-              logger(),
-            )
-            const legacyRuntime = new ClientModeRuntime(
-              config(),
-              new IdentityStore({ directory: legacyDirectory }),
-              { bindIdentity: vi.fn() } as unknown as ClientServerApi,
-              gateway(),
-              logger(),
-            )
-            await alphaRuntime.start()
-            await legacyRuntime.start()
-            const alphaClient = {
-              rpc: vi.fn(),
-              close: vi.fn(async () => undefined),
-              getStats: () => ({ mode: 'Relay', connected: true }),
-            }
-            const legacyClient = {
-              rpc: vi.fn(),
-              close: vi.fn(async () => undefined),
-              getStats: () => ({ mode: 'Relay', connected: true }),
-            }
-            const target = {
-              deviceId: 'host-device-1',
-              name: 'Workstation',
-              platform: 'linux',
-              publicKey: 'peer-key',
-              fingerprint: 'PEER',
-              trustedAt: 1,
-            }
-            ;(alphaRuntime as unknown as { connected: unknown }).connected = {
-              client: alphaClient,
-              target,
-              transport: {},
-              features: {
-                commandList: true,
-                fileViewer: false,
-
-                remoteGateway: false,
-                codex: false,
-                pluginRoute: false,
-              },
-            }
-            ;(legacyRuntime as unknown as { connected: unknown }).connected = {
-              client: legacyClient,
-              target,
-              transport: {},
-              features: {
-                commandList: true,
-                fileViewer: false,
-
-                remoteGateway: true,
-                codex: false,
-                pluginRoute: false,
-              },
-            }
-
-            await expect(
-              alphaRuntime.openRemoteWorkspace('host-device-1', '/srv/project'),
-            ).rejects.toMatchObject({ code: 'HARNESS_VERSION_INCOMPATIBLE' })
-            await expect(
-              legacyRuntime.openRemoteWorkspace('host-device-1', '/srv/project'),
-            ).rejects.toMatchObject({ code: 'HARNESS_VERSION_INCOMPATIBLE' })
-            expect(alphaClient.rpc).not.toHaveBeenCalled()
-            expect(legacyClient.rpc).not.toHaveBeenCalled()
-            expect(alphaRuntime.status()).toMatchObject({ mode: 'local' })
-            expect(legacyRuntime.status()).toMatchObject({ mode: 'local' })
-            await alphaRuntime.close()
-            await legacyRuntime.close()
-          },
-        },
-        {
-          name: 'rejects Session V3 Hosts when the local Typert carrier still uses the legacy session format',
-          run: async () => {
-            const directory = await mkdtemp(join(tmpdir(), 'dsh-client-v3-mismatch-'))
-            directories.push(directory)
-            const runtime = new ClientModeRuntime(
-              config(),
-              new IdentityStore({ directory }),
-              { bindIdentity: vi.fn() } as unknown as ClientServerApi,
-              gatewayWithCarrier(),
-              logger(),
-              {
-                localHarnessVersion: () => '0.1.2-rc.1',
-                hostStatus: () => ({
-                  configured: true,
-                  online: false,
-                  reconnecting: false,
-                  authorized: false,
-                  accountRequired: false,
-                }),
-              } as unknown as HostAuthorizationControl,
-            )
-            await runtime.start()
-            const rpc = vi.fn()
-            ;(runtime as unknown as { connected: unknown }).connected = {
-              client: {
-                rpc,
-                close: vi.fn(async () => undefined),
-                getStats: () => ({ mode: 'Relay', connected: true }),
-              },
-              target: {
-                deviceId: 'host-device-v3',
-                name: 'V3 Host',
-                platform: 'linux',
-                publicKey: 'peer-key',
-                fingerprint: 'PEER',
-                trustedAt: 1,
-              },
-              transport: {},
-              features: {
-                commandList: true,
-                fileViewer: false,
-
-                remoteGateway: true,
-                sessionFormat: 3,
-                codex: false,
-                pluginRoute: false,
-              },
-            }
-
-            await expect(runtime.openRemoteWorkspace('host-device-v3', '/srv/project')).rejects.toMatchObject({
-              code: 'HARNESS_VERSION_INCOMPATIBLE',
-            })
-            expect(rpc).not.toHaveBeenCalled()
-            await runtime.close()
-          },
-        },
-        {
-          name: 'rejects rc.2 Hosts even when the local Typert carrier exists',
-          run: async () => {
-            const directory = await mkdtemp(join(tmpdir(), 'dsh-client-dual-carrier-'))
-            directories.push(directory)
-            const runtime = new ClientModeRuntime(
-              config(),
-              new IdentityStore({ directory }),
-              { bindIdentity: vi.fn() } as unknown as ClientServerApi,
-              gatewayWithCarrier(),
-              logger(),
-            )
-            await runtime.start()
-            const rpc = vi.fn(async (method: string, params: unknown) => {
-              if (
-                method === 'harness.api.call' &&
-                (params as { method?: string }).method === 'workspace.create'
-              ) {
-                return {
-                  rpcId: (params as { rpcId: string }).rpcId,
-                  result: {
-                    ok: true,
-                    value: { workspace: { workspaceId: 'workspace-rc2-1' }, created: true },
-                  },
-                }
-              }
-              throw new Error(`unexpected method: ${method} ${JSON.stringify(params)}`)
-            })
-            ;(runtime as unknown as { connected: unknown }).connected = {
-              client: {
-                rpc,
-                close: vi.fn(async () => undefined),
-                getStats: () => ({ mode: 'Relay', connected: true }),
-              },
-              target: {
-                deviceId: 'host-device-rc2',
-                name: 'RC2 Host',
-                platform: 'linux',
-                publicKey: 'peer-key',
-                fingerprint: 'PEER',
-                trustedAt: 1,
-              },
-              transport: {},
-              features: {
-                commandList: true,
-                fileViewer: false,
-
-                remoteGateway: false,
-                codex: false,
-                pluginRoute: false,
-              },
-            }
-
-            await expect(runtime.openRemoteWorkspace('host-device-rc2', '/srv/project')).rejects.toMatchObject({ code: 'HARNESS_VERSION_INCOMPATIBLE' })
-            expect(rpc).not.toHaveBeenCalled()
-            await runtime.close()
-          },
-        },
-        {
-          name: 'allows Session V3 clients to open legacy Typert Remote Host workspaces',
-          run: async () => {
-            const directory = await mkdtemp(join(tmpdir(), 'dsh-client-v3-legacy-remote-'))
-            directories.push(directory)
-            const runtime = new ClientModeRuntime(
-              config(),
-              new IdentityStore({ directory }),
-              { bindIdentity: vi.fn() } as unknown as ClientServerApi,
-              gatewayWithCarrier(),
-              logger(),
-              {
-                localHarnessVersion: () => '0.1.5-rc.1',
-                hostStatus: () => ({
-                  configured: true,
-                  online: false,
-                  reconnecting: false,
-                  authorized: false,
-                  accountRequired: false,
-                }),
-              } as unknown as HostAuthorizationControl,
-            )
-            await runtime.start()
-            const rpc = vi.fn(async (method: string, params: unknown) => {
-              if (
-                method === 'harness.remote.call' &&
-                (params as { endpoint?: string }).endpoint === 'workspace/create'
-              ) {
-                return { ok: true, value: { workspace: { workspaceId: 'workspace-v2-1' }, created: true } }
-              }
-              return { ok: true, value: undefined }
-            })
-            ;(runtime as unknown as { connected: unknown }).connected = {
-              client: {
-                rpc,
-                close: vi.fn(async () => undefined),
-                getStats: () => ({ mode: 'Relay', connected: true }),
-              },
-              target: {
-                deviceId: 'host-device-v2',
-                name: 'V2 Host',
-                platform: 'linux',
-                publicKey: 'peer-key',
-                fingerprint: 'PEER',
-                trustedAt: 1,
-              },
-              transport: {},
-              features: {
-                commandList: true,
-                fileViewer: false,
-
-                remoteGateway: true,
-                codex: false,
-                pluginRoute: false,
-              },
-            }
-
-            await expect(runtime.openRemoteWorkspace('host-device-v2', '/srv/project')).resolves.toMatchObject({
-              mode: 'remote',
-              workspace: { created: true, workspace: { workspaceId: 'workspace-v2-1' } },
-            })
-            expect(rpc).toHaveBeenCalledWith(
-              'harness.remote.call',
-              {
-                endpoint: 'workspace/create',
-                payload: { args: { request: { path: '/srv/project' } } },
-              },
-              expect.any(AbortSignal),
-            )
-            await runtime.close()
-          },
-        },
-      ],
-      async () => {
-        await cleanupScenario1()
-      },
-    )
-  }, 20000)
 
   it('exposes Host authorization status and forwards login only through loopback control', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'dsh-client-runtime-'))
@@ -1240,7 +413,6 @@ describe('ClientModeRuntime Host account control', () => {
         hasStoredAuthorization,
         authenticate,
       } as unknown as ClientServerApi,
-      gateway(),
       logger(),
       host,
     )
@@ -1324,7 +496,6 @@ describe('ClientModeRuntime Host account control', () => {
         authenticate,
         pollOAuthQrLogin: vi.fn(async () => ({ status: 'complete' })),
       } as unknown as ClientServerApi,
-      gateway(),
       logger(),
       host,
     )
@@ -1366,7 +537,6 @@ describe('ClientModeRuntime Host account control', () => {
         authenticate,
         pollOAuthQrLogin: vi.fn(async () => ({ status: 'complete' })),
       } as unknown as ClientServerApi,
-      gateway(),
       logger(),
       host,
     )
@@ -1404,7 +574,6 @@ describe('ClientModeRuntime Host account control', () => {
               config(),
               new IdentityStore({ directory }),
               { bindIdentity: vi.fn(), listDevices } as unknown as ClientServerApi,
-              gateway(),
               logger(),
               host,
             )
@@ -1453,7 +622,7 @@ describe('ClientModeRuntime Host account control', () => {
         async presenceFor() { completed++; return { online: true } },
       } as unknown as ClientServerApi
       const identities = new IdentityStore({ directory })
-      const runtime = new ClientModeRuntime(config(), identities, server, gateway(), logger())
+      const runtime = new ClientModeRuntime(config(), identities, server, logger())
       await runtime.start()
       try {
         const devices = await runtime.devices()
@@ -1487,7 +656,7 @@ describe('ClientModeRuntime Host account control', () => {
       }, presenceFor,
     } as unknown as ClientServerApi
     const identities = new IdentityStore({ directory })
-    const runtime = new ClientModeRuntime(config(), identities, server, gateway(), logger())
+    const runtime = new ClientModeRuntime(config(), identities, server, logger())
     await runtime.start()
     const controller = new AbortController()
     const rejected = expect(runtime.devices(controller.signal)).rejects.toThrow('cancel discovery')
@@ -1528,7 +697,7 @@ describe('ClientModeRuntime Host account control', () => {
       })),
       presenceFor: vi.fn(async () => ({ online: true })),
     } as unknown as ClientServerApi
-    const runtime = new ClientModeRuntime(config(), identities, server, gateway(), logger())
+    const runtime = new ClientModeRuntime(config(), identities, server, logger())
     await runtime.start()
 
     await expect(runtime.devices()).resolves.toMatchObject([{ deviceId: 'host-device-1', online: true }])
@@ -1540,34 +709,6 @@ describe('ClientModeRuntime Host account control', () => {
     identityKey = replacement.publicKey
     await expect(runtime.devices()).rejects.toMatchObject({ code: 'PEER_IDENTITY_MISMATCH' })
     expect(identities.trustedPeer('host-device-1')?.publicKey).toBe(first.publicKey)
-    await runtime.close()
-  })
-
-  it('fails plugin.route control calls closed when no Remote Host is connected', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'dsh-client-plugin-route-'))
-    directories.push(directory)
-    const runtime = new ClientModeRuntime(
-      config(),
-      new IdentityStore({ directory }),
-      { bindIdentity: vi.fn() } as unknown as ClientServerApi,
-      gateway(),
-      logger(),
-    )
-    await runtime.start()
-    const signal = new AbortController().signal
-
-    await expect(runtime.handleControl('plugin.route', { route: 'api/bot', body: {} }, signal)).resolves.toMatchObject({
-      ok: false,
-      error: { code: 'internal', details: { remoteCode: 'REMOTE_NOT_CONNECTED' } },
-    })
-    await expect(runtime.handleControl('plugin.route', { route: 'http://evil', body: {} }, signal)).resolves.toMatchObject({
-      ok: false,
-      error: { code: 'internal', details: { remoteCode: 'INVALID_MESSAGE' } },
-    })
-    await expect(runtime.handleControl('plugin.route', { route: 'api/bot', body: 'not-an-object' }, signal)).resolves.toMatchObject({
-      ok: false,
-      error: { code: 'internal', details: { remoteCode: 'INVALID_MESSAGE' } },
-    })
     await runtime.close()
   })
 })
@@ -1593,22 +734,4 @@ function config(): ResolvedConfig {
 
 function logger(): SafeLogger {
   return { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } as unknown as SafeLogger
-}
-
-function gateway(): { invoke(request: unknown): Promise<unknown> } {
-  return { invoke: vi.fn(async () => undefined) }
-}
-
-function gatewayWithCarrier() {
-  const open = vi.fn(async () => (async function* () {})())
-  return {
-    invoke: vi.fn(async () => undefined),
-    stream: vi.fn(async () => (async function* () {})()),
-    dispatchRpc: vi.fn(async () => ({ ok: true as const })),
-    openWireStream: open,
-    wireStream: {
-      open,
-      failure: () => ({ code: 'internal', message: 'failed', details: {} }),
-    },
-  }
 }

@@ -84,19 +84,19 @@ it('keeps host-bound source operations isolated through selection, lost receipts
       const link = links.get(p.connectionId)!
       const bytes = link.incoming.decode(link.noise!.decrypt(fromBase64Url(p.ciphertext)))
       if (!bytes) return
-      const request = decodeMessage(bytes), payload = request.payload as { method: string; params: { endpoint: string; payload: { args: { request: { operationId?: string } } } } }
-      let result: unknown = { capabilities: ['harness.remote.v1'] }
-      if (payload.method === 'harness.remote.call') {
-        const endpoint = payload.params.endpoint, operationId = payload.params.payload.args.request?.operationId
+      const request = decodeMessage(bytes), payload = request.payload as { method: string; params: { endpoint: string; operationId?: string } }
+      let result: unknown = { capabilities: ['harness.web.v1'] }
+      if (payload.method === 'harness.web.call') {
+        const endpoint = payload.params.endpoint, operationId = payload.params.operationId
         calls.push({ host: link.host, endpoint, operationId })
-        result = { ok: true, value: { host: link.host } }
+        result = { host: link.host }
         if (endpoint === 'hhpi/operate') {
           receipts.set(`${link.host}:${operationId}`, { status: 'accepted' })
           // Source commits; only its response channel fails. B remains live.
           this.receive('error', { code: 'TRANSPORT_CLOSED', message: 'Link lost', retryable: true, connectionId: p.connectionId })
           return
         }
-        if (endpoint === 'hhpi/receipt') result = { ok: true, value: receipts.get(`${link.host}:${operationId}`) }
+        if (endpoint === 'hhpi/receipt') result = receipts.get(`${link.host}:${operationId}`)
       }
       for (const part of link.outgoing.encode(encodeMessage(createRpcResponse(request.id, result)))) {
         this.receive('relay', { connectionId: p.connectionId, targetDeviceId: 'client', counter: link.counter++, ciphertext: toBase64Url(link.noise!.encrypt(part)) })
@@ -111,45 +111,36 @@ it('keeps host-bound source operations isolated through selection, lost receipts
   }
   const identities = { loadOrCreate: async () => identity, trustedPeer: (id: string) => ({ deviceId: id, name: id,
     platform: 'linux', membershipId: 'member', publicKey: keys.get(id)!.publicKey }) } as unknown as IdentityStore
-  const localInvoke = vi.fn()
-  const gateway = { invoke: localInvoke, dispatchRpc: async () => ({ ok: true }), wireStream: {
-    open: async () => (async function* () {})(), failure: () => ({ code: 'internal', message: '', details: {} }),
-  } }
   const runtime = new ClientModeRuntime(resolveConfig({ multiHost: true, forceRelay: true,
-    reconnect: { initialDelayMs: 100, maxDelayMs: 1000 } }), identities, server as unknown as ClientServerApi, gateway,
+    reconnect: { initialDelayMs: 100, maxDelayMs: 1000 } }), identities, server as unknown as ClientServerApi,
     { info() {}, warn() {}, debug() {}, error() {} } as unknown as SafeLogger)
   try {
     await runtime.start()
-    const a = runtime.gatewayForHost('a'), b = runtime.gatewayForHost('b')
-    const read = { namespace: 'hhpi', method: 'read', args: { request: { sessionId: 'same-native-id' } } }
-    expect(await Promise.all([a.invoke(read), b.invoke(read)])).toEqual([{ host: 'a' }, { host: 'b' }])
-    const pinned = runtime.gatewayForHost('a', keys.get('a')!.publicKey)
-    expect(await pinned.invoke(read)).toEqual({ host: 'a' })
+    const keyA = keys.get('a')!.publicKey
+    const keyB = keys.get('b')!.publicKey
+    const callHost = async (id: string, key: string, input: unknown) => (await runtime.webForHost(id, key)).call(input)
+    const read = { endpoint: 'hhpi/read', sessionId: 'same-native-id' }
+    expect(await Promise.all([callHost('a', keyA, read), callHost('b', keyB, read)])).toEqual([{ host: 'a' }, { host: 'b' }])
+    expect(await callHost('a', keyA, read)).toEqual({ host: 'a' })
     const beforeMismatch = calls.length
-    await expect(runtime.gatewayForHost('a', keys.get('b')!.publicKey).invoke(read))
+    await expect(runtime.webForHost('a', keyB))
       .rejects.toMatchObject({ code: 'PEER_IDENTITY_MISMATCH' })
     expect(calls).toHaveLength(beforeMismatch)
     expect(sockets).toHaveLength(1)
     expect(links.size).toBe(2)
-    await runtime.setMode('remote', 'b')
-    expect(await a.invoke(read)).toEqual({ host: 'a' })
-    await expect(a.invoke({ namespace: 'hhpi', method: 'operate', args: { request: { operationId: 'stable-id' } } })).rejects.toThrow()
-    expect(await b.invoke(read)).toEqual({ host: 'b' })
-    await vi.waitFor(async () => expect(await a.invoke(read)).toEqual({ host: 'a' }), { timeout: 2500 })
-    expect(await pinned.invoke(read)).toEqual({ host: 'a' })
-    expect(await a.invoke({ namespace: 'hhpi', method: 'receipt', args: { request: { operationId: 'stable-id' } } })).toEqual({ status: 'accepted' })
+
+    await expect(callHost('a', keyA, { endpoint: 'hhpi/operate', operationId: 'stable-id' })).rejects.toThrow()
+    expect(await callHost('b', keyB, read)).toEqual({ host: 'b' })
+    await vi.waitFor(async () => expect(await callHost('a', keyA, read)).toEqual({ host: 'a' }), { timeout: 2500 })
+    expect(runtime.status()).toMatchObject({ recoveryGeneration: 1 })
+    expect(await callHost('a', keyA, { endpoint: 'hhpi/receipt', operationId: 'stable-id' })).toEqual({ status: 'accepted' })
     expect(calls.filter(call => call.endpoint === 'hhpi/operate')).toEqual([{ host: 'a', endpoint: 'hhpi/operate', operationId: 'stable-id' }])
     expect(sockets).toHaveLength(1)
-    expect(runtime.status()).toMatchObject({ connectedTargetDeviceId: 'b', connected: true })
-    await runtime.setMode('local')
-    expect(await a.invoke(read)).toEqual({ host: 'a' })
-    expect(await b.invoke(read)).toEqual({ host: 'b' })
-    expect(sockets).toHaveLength(1)
     expect(links.size).toBe(2)
+
     await runtime.disconnectHost('a')
     expect(links.size).toBe(1)
-    expect(await b.invoke(read)).toEqual({ host: 'b' })
-    expect(localInvoke).not.toHaveBeenCalled()
+    expect(await callHost('b', keyB, read)).toEqual({ host: 'b' })
   } finally {
     await runtime.close()
     for (const link of links.values()) link.noise?.destroy()
@@ -169,7 +160,7 @@ it('shares owner enrollment and rejects late credentials after runtime disposal 
   const host = { registerOwnedClient, hostStatus: () => ({ configured: true, authorized: true }) }
   const runtime = new ClientModeRuntime(resolveConfig({ multiHost: true, hostControl: { enabled: false } }),
     { loadOrCreate: async () => identity } as unknown as IdentityStore,
-    server as unknown as ClientServerApi, { invoke: async () => ({}) },
+    server as unknown as ClientServerApi,
     { info() {}, warn() {}, debug() {}, error() {} } as unknown as SafeLogger,
     host as unknown as import('../src/client-runtime-contract.js').HostAuthorizationControl)
   await runtime.start()

@@ -1,10 +1,12 @@
 import { ACP_TOOL_CALL_ENDPOINTS, ACP_TOOL_STREAM_ENDPOINTS } from '@dsh-remote/protocol'
 export { ACP_TOOL_CALL_ENDPOINTS, ACP_TOOL_STREAM_ENDPOINTS } from '@dsh-remote/protocol'
-import { parseAcpImage } from './image-content.js'
+import { AGY_MAX_IMAGES, parseAcpImage } from './image-content.js'
 import { z } from 'zod'
 import { RpcError } from '../safe-error.js'
 
 const id = z.string().min(1).max(256)
+// Derived executor keys append suffixes like `:start` / `:pause` / `queue:` to a valid 1..256 public operationId.
+const derivedId = z.string().min(1).max(320)
 const cwd = z.string().min(1).max(4096)
 const mode = z.enum(['agent', 'plan', 'ask'])
 const textBlock = z.object({
@@ -15,14 +17,22 @@ const textBlock = z.object({
 const imageBlock = z.object({ type: z.literal('image'), mimeType: z.enum(['image/png', 'image/jpeg', 'image/webp', 'image/gif']), data: z.string().min(4).max(Math.ceil(8 * 1024 * 1024 / 3) * 4) }).strict().refine(value => {
   try { parseAcpImage(value); return true } catch { return false }
 })
-const promptBlock = z.union([textBlock, imageBlock])
+const imageRefBlock = z.object({
+  type: z.literal('image_ref'),
+  path: z.string().min(1).max(4096),
+  mimeType: z.enum(['image/png', 'image/jpeg', 'image/webp', 'image/gif']),
+  attachmentId: z.string().min(1).max(256).optional(),
+  bytes: z.number().int().nonnegative().optional(),
+  sha256: z.string().min(1).max(128).optional(),
+}).strict()
+const promptBlock = z.union([textBlock, imageBlock, imageRefBlock])
 
 export const acpToolStreamSchema = z.object({
   backend: z.enum(['cursor', 'claude', 'antigravity', 'pi', 'opencode', 'hermes']), endpoint: z.enum(ACP_TOOL_STREAM_ENDPOINTS), args: z.record(z.string(), z.unknown()),
 }).strict()
 
 const schemas = {
-  'dsh/sessionArchive': z.object({ sessionId: id.regex(/^[A-Za-z0-9_-]+$/), backend: z.literal('opencode') }).strict(),
+  'dsh/sessionArchive': z.object({ sessionId: id.regex(/^[A-Za-z0-9_-]+$/), backend: z.literal('opencode'), archived: z.boolean().optional() }).strict(),
   'dsh/toolCall': z.object({ sessionId: id, backend: z.enum(['cursor', 'claude', 'antigravity', 'pi', 'opencode', 'hermes']),
     endpoint: z.enum(ACP_TOOL_CALL_ENDPOINTS), args: z.record(z.string(), z.unknown()) }).strict(),
   'dsh/sessionModels': z.object({ sessionId: id, backend: z.enum(['cursor', 'claude', 'antigravity', 'pi', 'opencode', 'hermes']) }).strict(),
@@ -30,6 +40,8 @@ const schemas = {
     model: id, reasoningEffort: id.optional() }).strict(),
   'dsh/selectPermission': z.object({ sessionId: id, backend: z.enum(['cursor', 'claude', 'antigravity', 'pi', 'opencode', 'hermes']).optional(),
     preset: z.enum(['workspace-write', 'danger-full-access']) }).strict(),
+  'session/set_mode': z.object({ sessionId: id, backend: z.enum(['cursor', 'claude', 'antigravity', 'pi', 'opencode', 'hermes']).optional(),
+    modeId: id }).strict(),
   'initialize': z.object({
     protocolVersion: z.number().int().positive().optional(),
     backend: z.string().min(1).max(64).optional(),
@@ -48,20 +60,52 @@ const schemas = {
     sessionId: id,
     backend: z.string().min(1).max(64).optional(),
   }).strict(),
+  'session/resume': z.object({
+    sessionId: id,
+    backend: z.string().min(1).max(64).optional(),
+  }).strict(),
+  'session/close': z.object({
+    sessionId: id,
+    backend: z.string().min(1).max(64).optional(),
+  }).strict(),
   'session/prompt': z.object({
     sessionId: id,
     backend: z.enum(['cursor', 'antigravity', 'pi', 'claude', 'opencode', 'hermes']).optional(),
-    prompt: z.array(promptBlock).min(1).max(16).refine(parts => parts.filter(part => part.type === 'image').length <= 4),
+    _brokerTurn: z.number().int().nonnegative().optional(),
+    _brokerOperationId: z.string().min(1).max(256).optional(),
+    prompt: z.array(promptBlock).min(1).max(16).refine(parts => parts.filter(part => part.type === 'image' || part.type === 'image_ref').length <= AGY_MAX_IMAGES),
   }).strict(),
   'session/cancel': z.object({
     sessionId: id,
+    expectedOperationId: z.string().min(1).max(256).optional(),
+    expectedRunId: z.string().min(1).max(256).optional(),
   }).strict(),
   'dsh/directoryList': z.object({
     path: z.string().min(1).max(4096),
   }).strict(),
   'dsh/workspaceList': z.object({
     backend: z.string().min(1).max(64).optional(),
+    knownRuns: z.array(z.object({
+      sourceSessionId: id.optional(),
+      runId: z.string().min(1).max(256).optional(),
+      operationId: z.string().min(1).max(256).optional(),
+    }).strict()).max(10000).optional(),
   }).strict().optional(),
+  'dsh/syncKnownRuns': z.object({
+    backend: z.string().min(1).max(64).optional(),
+    replace: z.boolean().optional(),
+    publisherId: z.string().min(1).max(128).optional(),
+    publisherEpoch: z.number().int().positive().optional(),
+    syncId: z.string().min(1).max(128).optional(),
+    syncSeq: z.number().int().positive().optional(),
+    chunkIndex: z.number().int().nonnegative().max(1000).optional(),
+    totalChunks: z.number().int().positive().max(1000).optional(),
+    knownRuns: z.array(z.object({
+      sourceSessionId: id.optional(),
+      runId: z.string().min(1).max(256).optional(),
+      operationId: z.string().min(1).max(256).optional(),
+    }).strict()).max(10000),
+  }).strict(),
   'dsh/sessionList': z.object({
     path: z.string().min(1).max(4096).or(z.literal('')),
     backend: z.string().min(1).max(64).optional(),
@@ -69,9 +113,51 @@ const schemas = {
     offset: z.number().int().nonnegative().max(100000).optional(),
     prewarm: z.boolean().optional(),
   }).strict(),
+  'dsh/sessionResolve': z.object({ sessionId: id, backend: z.string().min(1).max(64).optional() }).strict(),
   'dsh/sessionHistory': z.object({
     sessionId: id,
     backend: z.string().min(1).max(64).optional(),
+    knownSettledCount: z.number().int().nonnegative().optional(),
+    operationBindings: z.record(z.string(), z.string()).optional(),
+    beforeSeq: z.number().int().optional(),
+    throughSeq: z.number().int().optional(),
+    limit: z.number().int().positive().max(10000).optional(),
+  }).strict(),
+  'dsh/executorSnapshot': z.object({
+    sessionId: id,
+    backend: z.string().min(1).max(64).optional(),
+    engineKey: z.string().min(1).max(320).optional(),
+    lookupOperationId: derivedId.optional(),
+    lookupRunId: derivedId.optional(),
+  }).strict(),
+  'dsh/executorEnqueue': z.object({
+    sessionId: id,
+    operationId: derivedId,
+    itemId: derivedId.optional(),
+    backend: z.string().min(1).max(64).optional(),
+    engineKey: z.string().min(1).max(320).optional(),
+    holdInQueue: z.boolean().optional(),
+    seedUnverified: z.boolean().optional(),
+    payload: z.record(z.string(), z.unknown()),
+  }).strict(),
+  'dsh/executorOperate': z.object({
+    sessionId: id,
+    operationId: derivedId,
+    backend: z.string().min(1).max(64).optional(),
+    engineKey: z.string().min(1).max(320).optional(),
+    action: z.enum(['edit', 'remove', 'priority_next', 'reorder', 'pause', 'resume', 'cancel_run', 'start_item', 'steer_item', 'enqueue_and_steer', 'resolve_unverified']),
+    itemId: derivedId.optional(),
+    expectedVersion: z.number().int().nonnegative().optional(),
+    expectedRevision: z.number().int().nonnegative().optional(),
+    expectedRunId: derivedId.optional(),
+    expectedOperationId: derivedId.optional(),
+    patch: z.record(z.string(), z.unknown()).optional(),
+    payload: z.record(z.string(), z.unknown()).optional(),
+    orderedItemIds: z.array(derivedId).max(128).optional(),
+    choice: z.enum(['skip_and_continue', 'resend_copy']).optional(),
+    resendOperationId: derivedId.optional(),
+    resendItemId: derivedId.optional(),
+    steerResume: z.boolean().optional(),
   }).strict(),
 } as const
 
@@ -100,7 +186,9 @@ export function sessionIdFromParams(method: AllowedAcpMethod, params: Record<str
     || method === 'session/new'
     || method === 'dsh/directoryList'
     || method === 'dsh/workspaceList'
+    || method === 'dsh/syncKnownRuns'
     || method === 'dsh/sessionList'
+    || method === 'dsh/sessionResolve'
     || method === 'dsh/sessionHistory'
   ) return undefined
   if (typeof params.sessionId === 'string') return params.sessionId
@@ -108,5 +196,13 @@ export function sessionIdFromParams(method: AllowedAcpMethod, params: Record<str
 }
 
 export function isSessionMutation(method: AllowedAcpMethod): boolean {
-  return method === 'session/prompt' || method === 'session/cancel' || method === 'dsh/selectModel' || method === 'dsh/selectPermission' || method === 'dsh/toolCall'
+  return method === 'session/prompt'
+    || method === 'session/cancel'
+    || method === 'session/close'
+    || method === 'dsh/selectModel'
+    || method === 'dsh/selectPermission'
+    || method === 'session/set_mode'
+    || method === 'dsh/toolCall'
+    || method === 'dsh/executorEnqueue'
+    || method === 'dsh/executorOperate'
 }

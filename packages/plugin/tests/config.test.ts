@@ -35,18 +35,23 @@ describe('plugin config', () => {
     expect(() => resolveConfig({ codex: { enabled: true, allowedRoots: ['/workspace'] } } as never)).toThrow()
   })
 
-  it('preserves independent ACP launch options and scopes legacy Cursor configuration to Cursor', () => {
+  it('filters ACP backends strictly to Antigravity while preserving independent launch options and legacy Cursor settings', () => {
     const legacy = resolveConfig({ cursor: { enabled: true, binary: '/custom/cursor' } }, {})
-    expect(legacy.acp?.backends.find(item => item.id === 'cursor')).toMatchObject({ enabled: true, command: '/custom/cursor' })
-    expect(legacy.acp?.backends.find(item => item.id === 'antigravity')?.enabled).toBe(false)
+    expect(legacy.cursor).toEqual({ enabled: true, binary: '/custom/cursor' })
+    expect(legacy.acp?.backends).toEqual([{
+      id: 'antigravity',
+      enabled: true,
+      command: 'agy',
+      args: ['--input-format', 'stream-json', '--output-format', 'stream-json'],
+    }])
     const config = resolveConfig({ acp: { enabled: false, backends: [
-      { id: 'cursor', enabled: false },
+      { id: 'cursor', enabled: true },
       { id: 'antigravity', enabled: true, command: '/custom/agy', args: ['--custom'], cwd: '/host' },
     ] } }, {})
     expect(config.acp?.enabled).toBe(false)
-    expect(config.acp?.backends.find(item => item.id === 'antigravity')).toEqual({
+    expect(config.acp?.backends).toEqual([{
       id: 'antigravity', enabled: true, command: '/custom/agy', args: ['--custom'], cwd: '/host',
-    })
+    }])
   })
 
   it('uses one CodeX backend setting and drops unimplemented Kimi', () => {
@@ -58,15 +63,35 @@ describe('plugin config', () => {
     expect(resolveConfig({ acp: { enabled: false, backends: [{ id: 'codex', enabled: true }] } }, {}).codex.enabled).toBe(false)
   })
 
-  it('registers the Hermes backend as an explicitly enabled standard ACP backend', () => {
-    const off = resolveConfig({}, {})
-    expect(off.acp?.backends.find(item => item.id === 'hermes')).toMatchObject({ enabled: false, command: 'hermes', args: ['acp'] })
-    const on = resolveConfig({ acp: { enabled: true, backends: [{ id: 'hermes', enabled: true }] } }, {})
-    expect(on.acp?.backends.find(item => item.id === 'hermes')).toMatchObject({ enabled: true, command: 'hermes', args: ['acp'] })
-    const custom = resolveConfig({ acp: { enabled: true, backends: [{ id: 'hermes', enabled: true, command: '/opt/hermes/bin/hermes-acp', args: [], cwd: '/srv/repo' }] } }, {})
-    expect(custom.acp?.backends.find(item => item.id === 'hermes')).toEqual({
-      id: 'hermes', enabled: true, command: '/opt/hermes/bin/hermes-acp', args: [], cwd: '/srv/repo',
-    })
+  it('drops non-Antigravity ACP backends (hermes, claude, pi, opencode) and supports legacy flat Antigravity config', () => {
+    const mixed = resolveConfig({
+      acp: {
+        enabled: true,
+        backends: [
+          { id: 'hermes', enabled: true, command: '/opt/hermes/bin/hermes-acp', args: [], cwd: '/srv/repo' },
+          { id: 'claude', enabled: true },
+          { id: 'pi', enabled: true },
+          { id: 'opencode', enabled: true },
+        ],
+      },
+    }, {})
+    expect(mixed.acp?.backends.map(item => item.id)).toEqual(['antigravity'])
+    const legacyAgy = resolveConfig({
+      acp: {
+        enabled: true,
+        backend: 'antigravity',
+        command: '/opt/agy/bin/agy',
+        args: ['--stream'],
+        cwd: '/srv/agy',
+      },
+    }, {})
+    expect(legacyAgy.acp?.backends).toEqual([{
+      id: 'antigravity',
+      enabled: true,
+      command: '/opt/agy/bin/agy',
+      args: ['--stream'],
+      cwd: '/srv/agy',
+    }])
   })
 
   it('allows HTTP on private networks while rejecting insecure public servers and embedded credentials', () => {

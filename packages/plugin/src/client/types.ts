@@ -1,5 +1,4 @@
 import type { LocaleKey } from '../client-locale.js'
-import type { RemoteFileContentProvider } from '../remote-file-content-provider.js'
 
 export interface ControlResult<T = unknown> {
   ok: boolean
@@ -7,17 +6,11 @@ export interface ControlResult<T = unknown> {
   error?: { code?: string; message?: string; details?: Record<string, unknown> }
 }
 
-export interface FileViewerClientServiceLike {
-  registerContentProvider(provider: RemoteFileContentProvider): () => void
-}
-
 export type RemoteTransportPreference = 'lan' | 'p2p' | 'turn' | 'relay'
 
 export interface RemoteStatus {
   mode: 'local' | 'remote'
-  backend?: 'harness' | 'codex' | 'cursor' | 'antigravity' | 'pi' | 'opencode' | 'claude' | 'hermes'
   target?: { deviceId: string; name: string }
-  workspaceSelection?: RemoteWorkspaceSelection
   available: boolean
   controlUnavailable?: boolean
   startupError?: {
@@ -39,18 +32,8 @@ export interface RemoteStatus {
     activeTransports?: RemoteTransportPreference[]
   }
   remoteFeatures?: {
-    commandList: boolean
-    fileViewer: boolean
-    terminal?: boolean
-    pluginRoute?: boolean
-    codex?: boolean
-    cursor?: boolean
-    antigravity?: boolean
-    pi?: boolean
-    opencode?: boolean
-    claude?: boolean
-    hermes?: boolean
-    workspaceTypes?: ReadonlyArray<{ id: string; name: string; capability: string; available: boolean }>
+    web?: boolean
+    capabilities?: readonly string[]
   }
   network?: RemoteNetworkDetails
   /** npm dist-tags lookup result; present after the plugin's first successful registry check. */
@@ -133,70 +116,6 @@ export interface OAuthQrPollResult {
   status: 'pending' | 'expired' | 'complete'
 }
 
-interface RemoteDirectoryEntry {
-  name: string
-  path: string
-  hidden: boolean
-}
-
-export interface RemoteDirectoryListing {
-  path: string
-  home: string
-  crumbs: RemoteDirectoryEntry[]
-  entries: RemoteDirectoryEntry[]
-  truncated: boolean
-}
-
-export interface RemoteWorkspaceView {
-  workspaceId: string
-  path: string
-  title: string
-}
-
-export interface CodexWorkspaceView extends RemoteWorkspaceView {
-  sessionCount: number
-}
-
-export interface CursorWorkspaceView extends RemoteWorkspaceView {
-  sessionCount: number
-}
-
-export interface RemoteWorkspaceSelection {
-  targetDeviceId: string
-  workspaceId: string
-  backend?: 'harness' | 'codex' | 'cursor' | 'antigravity' | 'pi' | 'opencode' | 'claude' | 'hermes'
-  sessionId?: string
-}
-
-export interface WorkspacesClientServiceLike {
-  list: {
-    getSnapshot(): {
-      items: ReadonlyArray<{ workspaceId: string }>
-      baselinesReady?: boolean
-      phase?: string
-    }
-    subscribe(listener: () => void): () => void
-  }
-  connectWorkspace(workspaceId: string): Promise<string>
-  /** Harness 0.2 owns the main Session retain/release lifecycle here. */
-  openSession?(sessionId: string): void
-}
-
-export interface SessionsClientServiceLike {
-  list: {
-    getSnapshot(): { ids: ReadonlyArray<string>; phase: string }
-    subscribe(listener: () => void): () => void
-  }
-  refresh?(): Promise<void>
-  open?(sessionId: string): void
-  retain?(target: string, options: { source: string }): { sessionId: string; ready?: Promise<unknown>; release(): void }
-}
-
-export interface UiWorkspaceClientServiceLike {
-  connectWorkspace(workspaceId: string): Promise<string>
-  openSession(sessionId: string): void
-}
-
 interface PluginSettings {
   enabled?: boolean
   role?: 'host' | 'client' | 'both'
@@ -225,23 +144,14 @@ interface PluginSettings {
   sidebar?: { entry?: SidebarEntryStyle }
 }
 
-/**
- * Where the Remote entry lives in the Desktop sidebar: among the footer actions
- * (Standard) or as an icon at the end of the account row (Compact).
- */
 export type SidebarEntryStyle = 'standard' | 'compact'
 
-/**
- * The entry style shared between the settings page and the sidebar entry, so a
- * toggle takes effect without a reload. Owned by the client entry point.
- */
 export interface SidebarEntryPreference {
   read: () => SidebarEntryStyle
   subscribe: (listener: () => void) => () => void
   publish: (style: SidebarEntryStyle) => void
 }
 
-/** `ReactDOM.createPortal`, resolved once by the ModuleLoader factory. */
 export type PortalRenderer = (children: unknown, container: Element) => unknown
 
 export interface PluginSettingsView {
@@ -252,11 +162,6 @@ export interface PluginSettingsView {
   association?: PluginAssociation
   associations?: Partial<Record<'host' | 'client', PluginAssociation>>
   acpAvailability?: Record<string, boolean>
-  acpInstallResult?: {
-    backend: string
-    action: 'configured' | 'installed' | 'download_required'
-    downloadUrl?: string
-  }
   startupError?: {
     code: string
     message: string
@@ -280,6 +185,7 @@ export interface PluginLogView {
   filePath?: string
   fileError?: string
 }
+
 export interface PluginAssociation {
   method: 'account' | 'host_registration_code' | 'owned_device' | 'device_pairing'
   account?: string

@@ -94,13 +94,21 @@ export class AcpEventCarrier {
     if (eventId === undefined) throw new Error(`The ${this.context.backendLabel()} approval result is missing its event id.`)
     const pending = this.context.pendingApprovals.get(eventId)
     if (pending === undefined) return undefined
-    this.context.pendingApprovals.delete(eventId)
-    const decision = outcome.kind === 'result' && outcome.value === 'allowed-once'
-      ? 'allow-once'
-      : outcome.kind === 'result' && outcome.value === 'cancelled'
-        ? 'cancel'
-        : 'reject-once'
-    await this.context.client.respond(pending.requestHandle, decision, undefined, signal)
+    const value = outcome.kind === 'result' ? outcome.value : undefined
+    const decision = value === 'allowed-always' || value === 'acceptForSession'
+      ? 'allow-always'
+      : value === 'allowed-once' || value === 'accept'
+        ? 'allow-once'
+        : value === 'rejected-always'
+          ? 'reject-always'
+          : value === 'cancelled' || value === 'canceled' || value === 'cancel'
+            ? 'cancel'
+            : 'reject-once'
+    const result = outcome.kind === 'result' && 'result' in outcome ? outcome.result : undefined
+    await this.context.client.respond(pending.requestHandle, decision, result, signal)
+    if (this.context.pendingApprovals.get(eventId) === pending) {
+      this.context.pendingApprovals.delete(eventId)
+    }
     return undefined
   }
 

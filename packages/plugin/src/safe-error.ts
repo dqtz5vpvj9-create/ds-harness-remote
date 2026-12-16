@@ -1,7 +1,7 @@
 import { z } from 'zod'
 
 export class RpcError extends Error {
-  constructor(readonly code: string, message: string, readonly details?: unknown, readonly retryable = false) { super(message) }
+  constructor(readonly code: string, message: string, readonly details?: unknown, readonly retryable = false, options?: ErrorOptions) { super(message, options) }
 }
 
 export function safeErrorCode(error: unknown): string {

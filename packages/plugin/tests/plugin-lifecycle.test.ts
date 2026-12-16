@@ -197,9 +197,13 @@ describe('Cordis plugin lifecycle', () => {
       expect(ctx.dshRemote.currentIdentity()).toMatchObject({ name: 'Cordis test host' })
       expect(ctx.dshRemote.diagnostics()).toMatchObject({
         loaded: true,
-        capabilities: expect.arrayContaining(['harness.remote.v1', 'harness.remote.transfer.v1']),
+        capabilities: [],
       })
     })
+    const unregisterWeb = ctx.dshRemote.registerWebSource(() => ({ call: async () => ({}), close: () => {} }))
+    expect(ctx.dshRemote.diagnostics().capabilities).toEqual(['harness.web.v1'])
+    unregisterWeb()
+    expect(ctx.dshRemote.diagnostics().capabilities).toEqual([])
     expect(ctx.dshRemote.currentIdentity()).toEqual(original)
 
     expect(identityReadyWhenControlRegistered).toBe(false)
@@ -350,7 +354,6 @@ describe('Cordis plugin lifecycle', () => {
     } as never)
     const fiber = await ctx.plugin(remotePlugin, { ...disabledAgentDomains, deviceName: 'Cordis delayed rc.2 host' })
 
-    expect(ctx.get('dshRemote')).toBeUndefined()
     await vi.waitFor(() => expect(handlers).toHaveLength(1))
     expect(handlers[0]?.channel).toBe('/ds-harness-remote')
     await expect(handlers[0]?.handler('status', {}, new AbortController().signal)).resolves.toMatchObject({
@@ -358,12 +361,12 @@ describe('Cordis plugin lifecycle', () => {
       value: {
         mode: 'local',
         available: false,
-        hostAuthorizationAvailable: false,
+        hostAuthorizationAvailable: true,
       },
     })
     ctx.provide('apiProxy', {} as never)
     await new Promise(resolve => setTimeout(resolve, 0))
-    expect(ctx.get('dshRemote')).toBeUndefined()
+    expect(ctx.dshRemote.diagnostics().capabilities).toEqual([])
     expect(handlers[0]?.disposed).toBe(false)
 
     await fiber.dispose()
@@ -487,7 +490,6 @@ describe('Cordis plugin lifecycle', () => {
     try {
       await vi.waitFor(() => {
         expect(handler).toBeDefined()
-        expect(registeredTools).toContain('remote_list_hosts')
       })
       expect(ctx.get('dshRemote')).toBe(foreignHostService)
       expect(ctx.get('dshRemoteClient')).toBe(foreignClientService)

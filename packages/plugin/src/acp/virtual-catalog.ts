@@ -106,9 +106,8 @@ export async function discoverAcpVirtualWorkspaces(
             return view
           })
       }
-    } catch (error) {
-      if (backend === 'pi' || backend === 'claude' || backend === 'hermes') throw error
-      // Discovery is optional for legacy backends; an unavailable Host returns no workspaces.
+    } catch {
+      // Discovery is optional when Host is offline; an unavailable Host returns no workspaces.
     }
   }
   return []
@@ -153,7 +152,7 @@ export interface AcpModelView {
   }
 }
 
-export function modelCatalog(backend: AcpCatalogBackend = "cursor"): {
+export function modelCatalog(backend: AcpCatalogBackend = 'antigravity', _offline = false): {
   default: AcpModelSelection
   routableProviders: string[]
   groups: Array<{ id: string; name: string; models: AcpModelView[] }>
@@ -161,15 +160,13 @@ export function modelCatalog(backend: AcpCatalogBackend = "cursor"): {
 } {
   const provider = acpBackendProvider(backend)
   const name = acpBackendLabel(backend)
-  const models: AcpModelView[] = []
-  const defaultModel = models[0]?.id ?? 'host-settings'
   return {
-    default: { provider, model: defaultModel },
+    default: { provider, model: 'host-settings' },
     routableProviders: [],
     groups: [{
       id: provider,
       name,
-      models,
+      models: [],
     }],
     failures: [],
   }

@@ -1,5 +1,10 @@
 export type StepType = 'USER_INPUT' | 'PLANNER_RESPONSE' | 'SYSTEM' | 'SYSTEM_MESSAGE' | 'GENERIC' | 'ERROR_MESSAGE' | 'CHECKPOINT'
-export type StepStatus = 'RUNNING' | 'DONE' | 'ERROR'
+export type StepStatus = 'RUNNING' | 'DONE' | 'ERROR' | 'INVALID'
+
+export interface StepMediaAttachment {
+  mime_type?: string
+  uri?: string
+}
 
 export interface ToolCallPayload {
   name: string
@@ -21,9 +26,16 @@ export interface StepLogRecord {
   status: StepStatus
   created_at: string
   content?: string
+  error?: string
   thinking?: string
   model?: string
+  input_tokens?: number
+  output_tokens?: number
+  cache_read_tokens?: number
+  cache_write_tokens?: number
+  reasoning_tokens?: number
   tool_calls?: ToolCallPayload[]
+  media?: StepMediaAttachment[]
   truncated_fields?: string[]
 }
 

@@ -1,7 +1,3 @@
-import type { Translate } from '../client-locale.js'
-import type { StatusFeed } from '../status-stream.js'
-import type { RemoteStatus } from './types.js'
-
 export function installStyle(clientModuleId: string): () => void {
   const style = document.createElement('style')
   style.dataset.plugin = clientModuleId
@@ -144,32 +140,4 @@ export function installStyle(clientModuleId: string): () => void {
   ].join('')
   document.head.append(style)
   return () => style.remove()
-}
-
-export function installTerminalAvailabilityNotice(
-  feed: StatusFeed<RemoteStatus>,
-  t: Translate,
-): () => void {
-  let latest: RemoteStatus | undefined
-  let notice: HTMLElement | undefined
-  const update = (): void => {
-    const terminal = document.querySelector<HTMLElement>('[data-sidebar-terminal]')
-    const unavailable = latest?.mode === 'remote' && latest.remoteFeatures?.terminal !== true
-    if (!terminal || !unavailable) {
-      notice?.remove()
-      notice = undefined
-      return
-    }
-    if (notice !== undefined && notice.isConnected) return
-    notice = document.createElement('div')
-    notice.className = 'dshRemoteTerminalUnavailable'
-    notice.setAttribute('role', 'alert')
-    notice.textContent = t('terminalRemoteUnavailable')
-    terminal.prepend(notice)
-  }
-  const unsubscribe = feed.subscribe(status => { latest = status; update() })
-  const observer = new MutationObserver(update)
-  observer.observe(document.body, { childList: true, subtree: true })
-  update()
-  return () => { unsubscribe(); observer.disconnect(); notice?.remove() }
 }

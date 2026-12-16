@@ -142,8 +142,8 @@ export class ConnectionController {
   }
 
   connectionMode(): 'LAN' | 'P2P' | 'TURN' | 'Relay' | 'Disconnected' {
-    const connection = this.active.values().next().value as ActiveConnection | undefined
-    return connection?.channel.mode ?? (connection === undefined ? 'Disconnected' : 'Relay')
+    const modes = new Set(Array.from(this.active.values(), connection => connection.channel.mode ?? 'Relay'))
+    return (['LAN', 'P2P', 'TURN', 'Relay'] as const).find(mode => modes.has(mode)) ?? 'Disconnected'
   }
 
   async send(message: RemoteMessage): Promise<void> {

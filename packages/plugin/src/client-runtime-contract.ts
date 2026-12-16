@@ -1,9 +1,8 @@
-import type { ControlResult } from './control-result.js'
 import { RemoteClientCore } from '@dsh-remote/client-core'
-import type { CodexAppFrameData, CodexAppStreamClosedData, RemoteWorkspaceTypeDescription } from '@dsh-remote/protocol'
 import type { RtcConnectionDiagnostics, RtcIceServer } from '@dsh-remote/webrtc'
 import { AdaptiveTransport, stunOnlyIceServers } from '@dsh-remote/webrtc'
 import type { ResolvedConfig } from './config.js'
+import type { ControlResult } from './control-result.js'
 import type { TrustedPeer } from './identity-store.js'
 import type { AuthorizedPeerDevice, ServerHostDevice } from './server-api.js'
 
@@ -18,30 +17,8 @@ export interface ConnectedRemote {
 }
 
 export interface RemoteHostFeatures {
-  commandList: boolean
-  fileViewer: boolean
-  terminal: boolean
-  remoteGateway: boolean
-  sessionFormat?: 3
-  codex: boolean
-  cursor: boolean
-  antigravity: boolean
-  pi?: boolean
-  opencode: boolean
-  claude?: boolean
-  hermes?: boolean
-  acpModelLoadsSession?: boolean
-  workspaceTypes?: readonly RemoteWorkspaceTypeDescription[]
-  pluginRoute: boolean
-}
-
-export interface CodexLoopbackStream {
-  target: { kind: 'remote'; client: RemoteClientCore } | { kind: 'local' }
-  frames: Array<{ method: string; params: unknown }>
-  closed?: string
-  unsubscribe: () => void
-  close: () => Promise<void>
-  wake: () => void
+  web: boolean
+  capabilities: readonly string[]
 }
 
 export const DIRECT_WEBRTC_NEGOTIATE_TIMEOUT_MS = 12_000
@@ -63,33 +40,6 @@ export interface ConnectionProgressState {
   targetDeviceId: string
   phase: 'checking-host' | 'authorizing-peer' | 'probing' | 'connected'
   activeTransports?: Array<'lan' | 'p2p' | 'turn' | 'relay'>
-}
-
-export interface RemoteDirectoryEntry {
-  name: string
-  path: string
-  hidden: boolean
-}
-
-export interface RemoteDirectoryListing {
-  path: string
-  home: string
-  crumbs: RemoteDirectoryEntry[]
-  entries: RemoteDirectoryEntry[]
-  truncated: boolean
-}
-
-export interface RemoteWorkspaceView {
-  workspaceId: string
-  path: string
-  title: string
-}
-
-export interface RemoteWorkspaceSelection {
-  targetDeviceId: string
-  workspaceId: string
-  backend?: 'harness' | 'codex' | 'cursor' | 'antigravity' | 'pi' | 'opencode' | 'claude' | 'hermes'
-  sessionId?: string
 }
 
 export interface RemoteDeviceView {
@@ -121,8 +71,6 @@ export interface HostAuthorizationControl {
     serverUrl: string; deviceId: string; identityKey: string; account: string; tokens: unknown;
   }>
   setAgentBackends?(config: ResolvedConfig): Promise<void>
-  setTerminalEnabled?(enabled: boolean): void
-  setLoopbackPorts?(ports: readonly number[]): void
   pairingControl?(action: 'start' | 'status' | 'confirm' | 'cancel', input: { sessionId?: string; verificationCode?: string }): Promise<import('./pairing-contract.js').HostPairingView | undefined>
   hostStatus(): {
     deviceId?: string
@@ -150,15 +98,6 @@ export interface HostAuthorizationControl {
   authorizeHostAsOwned(accessToken: string, account?: string): Promise<unknown>
   authorizeHostWithAccount(email: string, password: string): Promise<unknown>
   authorizeHostWithCode(code: string): Promise<unknown>
-  codexStatus?(): { available: boolean }
-  codexCall?(input: unknown, signal?: AbortSignal): Promise<unknown>
-  codexRespond?(input: unknown, signal?: AbortSignal): Promise<{ resolved: true }>
-  codexOpenStream?(
-    input: unknown,
-    publish: (event: 'codex.app.frame' | 'codex.app.stream.closed', data: CodexAppFrameData | CodexAppStreamClosedData) => Promise<void>,
-    signal?: AbortSignal,
-  ): Promise<unknown>
-  codexCloseStream?(input: unknown): Promise<unknown>
 }
 
 export class ClientModeError extends Error {
@@ -226,32 +165,6 @@ export function fail(error: unknown): ControlResult<unknown> {
 }
 
 export function shortId(value: string): string { return value.length <= 12 ? value : `${value.slice(0, 8)}…${value.slice(-4)}` }
-
-export async function waitForCodexFrames(stream: CodexLoopbackStream, signal?: AbortSignal): Promise<void> {
-  if (signal?.aborted) throw new ClientModeError('RPC_ABORTED', 'The Codex event poll was cancelled.')
-  await new Promise<void>((resolve, reject) => {
-    const previousWake = stream.wake
-    const timer = setTimeout(done, 25_000)
-    const onAbort = () => {
-      cleanup()
-      reject(new ClientModeError('RPC_ABORTED', 'The Codex event poll was cancelled.'))
-    }
-    function cleanup() {
-      clearTimeout(timer)
-      stream.wake = previousWake
-      signal?.removeEventListener('abort', onAbort)
-    }
-    function done() {
-      cleanup()
-      resolve()
-    }
-    stream.wake = () => {
-      previousWake()
-      done()
-    }
-    signal?.addEventListener('abort', onAbort, { once: true })
-  })
-}
 
 export function diagnosticReason(error: Error): string {
   const code = 'code' in error && typeof error.code === 'string' ? error.code : undefined

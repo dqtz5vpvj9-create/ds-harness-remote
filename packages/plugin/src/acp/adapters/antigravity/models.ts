@@ -53,11 +53,14 @@ export function resolveAgyDisplayModel(catalog: AgyCatalog | undefined, rawLabel
   const label = rawLabelOrId?.trim()
   if (!label || label.toLowerCase() === 'host-settings') return undefined
   const lower = label.toLowerCase()
+  const orchestratorVariant = /^orchestrator\s*·\s*.+?\s+([a-z0-9-]+)$/i.exec(label)?.[1]?.toLowerCase()
+  const orchestratorAlias = orchestratorVariant ? `orchestrator (${orchestratorVariant})` : undefined
   for (const model of catalog?.groups[0]?.models ?? []) {
     const efforts = model.reasoning?.efforts.map(item => item.id) ?? []
     const effort = efforts.find(id => catalog?.variants.get(model.id + '/' + id)?.toLowerCase() === lower
       || (model.name + ' (' + id + ')').toLowerCase() === lower)
     if (effort || model.id.toLowerCase() === lower || model.name.toLowerCase() === lower
+      || (orchestratorAlias !== undefined && model.name.toLowerCase() === orchestratorAlias)
       || catalog?.variants.get(model.id + '/')?.toLowerCase() === lower) {
       const reasoningEffort = effort ?? model.reasoning?.defaultEffort
       return { provider: 'antigravity', model: model.id, ...(reasoningEffort && { reasoningEffort }) }

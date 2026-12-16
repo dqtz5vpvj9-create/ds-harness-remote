@@ -5,26 +5,45 @@ import type {
   AgentAcpStreamOpenParams,
 } from '@dsh-remote/protocol'
 import { ACP_TOOL_CALL_ENDPOINTS } from '@dsh-remote/protocol'
-import type { TypertRpcResult } from '../typert-gateway-contract.js'
 import type { AcpImage } from './image-content.js'
 import type { AcpCatalogBackend, AcpModelSelection } from './virtual-catalog.js'
 
-const CURSOR_SESSION_PREFIX = 'cursor:'
-
-const ACP_SESSION_PREFIX = 'acp:'
-
-const OPENCODE_SESSION_PREFIX = 'opencode:'
-
-const SESSION_PREFIXES: Record<AcpCatalogBackend, string> = {
-  cursor: CURSOR_SESSION_PREFIX,
-  antigravity: ACP_SESSION_PREFIX,
-  pi: 'pi:',
-  opencode: OPENCODE_SESSION_PREFIX,
-  claude: 'claude:',
-  hermes: 'hermes:',
+export interface TypertGatewayRequest {
+  namespace: string
+  method: string
+  args: Readonly<Record<string, unknown>>
+  signal?: AbortSignal
+  peer?: unknown
+  uplink?: AsyncIterable<unknown>
 }
 
+export type TypertRpcResult =
+  | { ok: true; value?: unknown; attachments?: readonly { path: readonly (string | number)[]; bytes: Uint8Array }[] }
+  | { ok: false; error: { code: string; message: string; details: Record<string, unknown> } }
+
+export interface RemoteTypertGatewayTarget {
+  invoke(request: TypertGatewayRequest): Promise<unknown>
+  dispatch(endpoint: string, payload: unknown, signal: AbortSignal): Promise<TypertRpcResult>
+  open(endpoint: string, payload: unknown, signal: AbortSignal, uplink?: AsyncIterable<unknown>): Promise<AsyncIterable<unknown>>
+}
+
+export type AcpTurnPhase =
+  | { kind: 'idle' }
+  | { kind: 'running'; turnId?: string; runId?: string; operationId?: string }
+  | { kind: 'waiting_background'; turnId?: string; runId?: string; operationId?: string }
+  | { kind: 'waiting_approval'; requestId: string; turnId?: string; runId?: string }
+
+export { nativeAcpId, sessionPrefix, formatBackendSessionId, parseAcpSessionId, toNativeSessionId, toAcpSessionKey } from './session-id-codec.js'
+
 export type JsonRecord = Record<string, unknown>
+
+export interface AcpTurnOutcomeRecord {
+  kind: 'completed' | 'interrupted' | 'aborted' | 'error'
+  reason: JsonRecord
+  outcome?: PiTurnOutcome
+  completed?: boolean
+  updatedAt: number
+}
 
 export type PiTurnOutcome = { kind: 'completed' } | { kind: 'max-tokens' }
   | { kind: 'aborted'; reason: { kind: 'user' | 'disposed' } }
@@ -37,12 +56,26 @@ export function piStreamOutcome(reason: AgentAcpStreamClosedData['reason'], labe
 }
 
 export function piPromptOutcome(kind: string, update: JsonRecord, label = 'Pi'): PiTurnOutcome {
-  if (update.stopReason === 'cancelled') return { kind: 'aborted', reason: { kind: 'user' } }
+  if (update.stopReason === 'cancelled' || update.stopReason === 'canceled') return { kind: 'aborted', reason: { kind: 'user' } }
   if (kind === 'prompt_failed' || update.stopReason === 'error') return {
     kind: 'error', error: { code: string(update.code) ?? `${label.toUpperCase()}_PROMPT_FAILED`, message: string(update.message) ?? `${label} reply failed.` },
   }
   if (update.stopReason === 'max_tokens') return { kind: 'max-tokens' }
   return { kind: 'completed' }
+}
+
+/** Shared authoritative turn/end classification across cold restore, Broker settlement, and live wire completion. */
+export function classifyTurnEndEvent(data: JsonRecord): { kind: string; isNonCompleted: boolean } {
+  const reasonKind = string(record(data.reason).kind) ?? ''
+  const stopReason = string(data.stopReason) ?? ''
+  const kind = reasonKind || stopReason || 'completed'
+  const isNonCompleted = kind === 'interrupted'
+    || kind === 'error'
+    || kind === 'aborted'
+    || kind === 'failed'
+    || kind === 'cancelled'
+    || kind === 'canceled'
+  return { kind, isNonCompleted }
 }
 
 export interface AcpDiscoveredSession {
@@ -52,6 +85,8 @@ export interface AcpDiscoveredSession {
   updatedAt: number
   parentNativeId?: string
   agentRole?: string
+  cwd?: string
+  workspaces?: string[]
 }
 
 export interface AcpPromptSubmission {
@@ -60,34 +95,135 @@ export interface AcpPromptSubmission {
   images: AcpImage[]
   imageBlocks: JsonRecord[]
   requestId?: string
+  structuredInput?: JsonRecord[]
 }
 
 export type AcpGoalStatus = 'active' | 'paused' | 'blocked' | 'usageLimited' | 'budgetLimited' | 'complete'
 
 export interface AcpGoalState {
+  revision: number
+  usageAfterSeq?: number
+  /** Auxiliary optimistic expiry while waiting for native `/goal` transcript confirmation. */
+  optimisticUntil?: number
   threadId: string
   objective: string
   status: AcpGoalStatus
   tokenBudget: number | null
   tokensUsed: number
+  tokensEstimated?: boolean
   timeUsedSeconds: number
   startedAt: number
+  roundsStarted?: number
+  maxGoalRounds?: number
+}
+
+export interface AcpLastTurnError {
+  promptText?: string
+  rpcId?: string
+  startedAt: number
+  failedAt: number
+  code: string
+  message: string
+}
+
+export interface AcpBackgroundWaitTask {
+  processId: string
+  kind: 'command' | 'subagent' | 'timer' | 'workflow' | 'swarm'
+  turn?: number
+  title: string | null
+  command: string
+  startedAt: number | null
+  endedAt?: number | null
+  autoWakeup?: boolean
+  reason?: 'engine_restarted' | 'server_restart' | 'user_force_cancellation' | 'task_canceled' | 'provider_error'
+}
+
+export interface AcpBackgroundWaitLedger {
+  turn: number
+  engineKey?: string
+  engineGeneration?: string
+  enginePid?: number | null
+  updatedAt: number
+  tasks: AcpBackgroundWaitTask[]
+}
+
+export interface AcpInterruptedBackgroundState {
+  turn: number
+  interruptedAt: number
+  updatedAt?: number
+  interruptionId?: string
+  cause: 'engine_restarted' | 'user_canceled' | 'task_canceled' | 'provider_error'
+  dismissed?: boolean
+  dismissedUpTo?: number
+  dismissedIds?: string[]
+  tasks: Array<AcpBackgroundWaitTask & {
+    endedAt: number | null
+    reason: 'engine_restarted' | 'server_restart' | 'user_force_cancellation' | 'task_canceled' | 'provider_error'
+  }>
+}
+
+export interface AcpBackgroundActivity {
+  state: 'running' | 'interrupted'
+  runningCount: number
+  interruptedCount: number
+  awaitingWakeup: boolean
+  cause?: 'engine_restarted' | 'user_canceled' | 'task_canceled' | 'provider_error'
+  interruptionId?: string
+  summary?: string
+  updatedAt: number
+}
+
+export interface CanceledTurnTarget {
+  /** 1-based turn number captured before calling client.cancel(). */
+  turn: number
+  /** Captured active turnId (e.g. `turn:196`) if known. */
+  turnId?: string
+  /** Unique per-run token for the canceled prompt submission, if started locally. */
+  runId?: string
+  /** Request rpcId of the canceled prompt submission, if known. */
+  requestId?: string
+  /** Native user/message id (e.g. `user:16123`) anchoring external Desktop/disk turns. */
+  userMessageId?: string
+  /** Timestamp when cancel was initiated (used only as endTime floor for this exact turn). */
+  canceledAt: number
+  /** True while an upstream cancel receipt for this target has not yet been observed. */
+  receiptPending: boolean
 }
 
 export interface AcpSessionState {
-  queuedPrompts?: AcpPromptSubmission[]
-  submittedPrompts?: Array<{ rpcId: string; text: string; occurrence: number }>
+  goal?: AcpGoalState | null
+  goalRevisionCounter?: number
+  goalClearedAtSeq?: number
+  goalClearedAt?: number
+  autoDrainPaused?: boolean
   promptBaseLength?: number
   failedTail?: { baseLength: number; entries: AcpSessionState['events'] }
-  goal?: AcpGoalState | null
+  lastTurnError?: AcpLastTurnError
   metadata?: JsonRecord
-  memoryMode?: string
   collaborationMode?: { mode: 'default' | 'plan'; settings?: JsonRecord }
+  acpMode?: string
+  pendingCollaborationMode?: { mode: 'default' | 'plan'; settings?: JsonRecord }
+  pendingAcpMode?: string
+  pendingModel?: AcpModelSelection
+  contextPressure?: { pressureTokens?: number; contextWindow?: number }
+  /** Internal monotonicity / compaction-epoch trackers (not persisted or emitted on wire). */
+  lastTranscriptPressure?: number
+  lastTranscriptPressureSeq?: number
+  compactedInCurrentTurn?: boolean
+  availableCommands?: Array<{ name: string; description?: string }>
   sessionId: string
   acpSessionId: string
   cwd: string
   title?: string
   parentNativeId?: string
+  forkedFromNativeId?: string
+  forkBoundaryTurn?: number
+  forkContextPrelude?: string
+  forkedEvents?: Array<{ type: 'event'; event: NativeEvent }>
+  forkedEventsExternal?: boolean
+  forkedEventsTruncated?: boolean
+  forkedEventsTotalCount?: number
+  forkedFirstEventSeq?: number
   agentRole?: string
   titleOverridden?: boolean
   titleFromPrompt?: boolean
@@ -95,10 +231,77 @@ export interface AcpSessionState {
   staleHistory?: boolean
   blank: boolean
   running: boolean
+  turnPhase?: AcpTurnPhase
+  activeTurnId?: string
+  /** Unique runtime token for the currently active prompt submission on this session. */
+  activeRunId?: string
+  /** Authoritative Broker SessionExecutor runId (distinct from Host's internal `activeRunId`). */
+  activeExecutorRunId?: string
+  /** Highest applied Broker SessionExecutor per-session revision (prevents out-of-order snapshots resurrecting finished runs). */
+  lastExecutorRevision?: number
+  /** Bounded set of already-settled Broker SessionExecutor runIds (belt-and-suspenders guard against stale snapshot resurrection). */
+  settledExecutorRunIds?: string[]
+  /** Set when an early terminal `run_settled(false)` arrived before this Host learned the run's `runId`, triggering durable SQLite recovery from SessionExecutor. */
+  hadUnmatchedBrokerSettlement?: boolean
+  /** Exact `runId` awaiting durable SQLite outcome recovery; cleared ONLY when that run's terminal settlement is applied. */
+  pendingRecoveryRunId?: string
+  /** Request rpcId for the currently active prompt submission on this session. */
+  activeRequestId?: string
+  /** Stable idempotency operationId passed to Engine Broker for the active prompt. */
+  activeOperationId?: string
+  /** Transient marker when Broker `run_settled(completed)` arrived right before local `prompt_completed`. */
+  brokerCompletedOperationId?: string
+  /** Authoritative Broker waiting_background state for the active turn. */
+  brokerWaitingBackground?: boolean
+  /** Pending steer target awaiting real engine cancel confirmation before draining. */
+  pendingSteerAfterCancel?: { itemId?: string; expectedOperationId?: string; expectedTurn?: number }
+  /** Strict turn-bound cancel targets replacing clock watermarks and numeric abortedTurns counters. */
+  canceledTurnTargets?: CanceledTurnTarget[]
+  turnCounter?: number
+  brokerInFlight?: boolean
+  pendingEndTurnOnBackgroundDrain?: boolean
+  liveWireUpdatedAt?: number
+  liveWireTimeByIndex?: Record<number, number>
+  liveWireTimeBySlot?: Record<string, number>
+  historyRevision?: number
+  committedRevision?: number
+  committedDiskCount?: number
+  committedDiskAnchor?: NativeEvent
+  recentCommittedOffset?: number
+  recentCommittedEvents?: Array<{ type: 'event'; event: NativeEvent }>
+  unsettledDiskCount?: number
+  committedTurnMax?: number
+  committedSeqMax?: number
+  committedLastEventTime?: number
+  committedHasUserPrompt?: boolean
+  catalogUpdatedAt?: number
+  committedLatestTurnId?: string
+  committedInFlightTurn?: {
+    inFlight: boolean
+    activeTurnId?: string
+    turn?: number
+    userMessageId?: string
+  }
+  committedLatestTurnEnd?: {
+    turn: number
+    kind: string
+    isNonCompleted: boolean
+    reason?: JsonRecord
+  }
+  queuedPromptTexts?: Map<string, string>
+  lastPromptStartedAt?: number
+  dbNotFullyIdle?: boolean
+  backgroundWait?: AcpBackgroundWaitLedger
+  interruptedBackground?: AcpInterruptedBackgroundState
+  /** Turn zero holds a Broker settlement until a write binds its native turn number. */
+  turnOutcomes?: Record<number, AcpTurnOutcomeRecord>
   createdAt: number
   updatedAt: number
+  auxiliaryFaults?: Record<string, { stage: string; errorName: string; message: string; at: number }>
   events: Array<{ type: 'event'; event: NativeEvent }>
 }
+
+export const LIVE_WIRE_EVENT_TIME = Symbol('dsh.liveWireEventTime')
 
 export interface NativeEvent {
   type: string
@@ -106,6 +309,7 @@ export interface NativeEvent {
   time: number
   data: unknown
   surfaceOp?: 'append' | { op: 'replace'; start: number; end: number }
+  [LIVE_WIRE_EVENT_TIME]?: number
 }
 
 interface AssistantStreamAttempt {
@@ -124,32 +328,40 @@ export interface FollowState {
   turn: number
   stepOpen: boolean
   streamActive: boolean
+  turnHasLiveContent?: boolean
   blockIndex?: number
   reasoningBlockIndex?: number
   assistantStreamRevision: number
   assistantAttempt?: AssistantStreamAttempt
   accumulatedText: string
   activeToolCalls: Map<string, number>
+  activeToolMeta?: Map<string, { name: string; args: JsonRecord }>
+  recentToolCalls?: Map<string, { turn: number; step: number; name: string; args: JsonRecord }>
   piToolOutputs: Map<string, { text: string; overflow: boolean }>
   piToolCalls: Map<string, { name: string; input?: unknown }>
   step?: number
   afterTools?: boolean
   reasoning?: string
-  abortedTurns?: number
+  /** Runtime token of the active prompt submission bound to this follow stream. */
+  activeRunId?: string
   close?: () => Promise<void>
 }
 
 export interface PendingApproval {
   requestHandle: string
   sessionId: string
+  method?: string
+  params?: JsonRecord
 }
 
 export interface AcpClientLike {
+  readonly isDirectHostClient?: boolean
+  call?(method: string, params?: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>
   supportsArchive?(backend: string): boolean
   archiveSession?(sessionId: string, backend: string, signal?: AbortSignal): Promise<unknown>
   onSessionArchived?(handler: (data: { backend: 'opencode'; sessionId: string; archived: true }) => void): () => void
   sessionModels?(sessionId: string, backend: AcpCatalogBackend, signal?: AbortSignal): Promise<AcpSessionModels>
-  selectModel?(sessionId: string, backend: AcpCatalogBackend, selection: AcpModelSelection, signal?: AbortSignal): Promise<AcpModelSelection>
+  selectModel?(sessionId: string, backend: AcpCatalogBackend, selection: AcpModelSelection, signal?: AbortSignal): Promise<AcpModelSelection & { deferred?: boolean; applied?: AcpModelSelection }>
   selectPermission?(sessionId: string, backend: AcpCatalogBackend, preset: string, signal?: AbortSignal): Promise<unknown>
   workspaceToolCall?(sessionId: string, backend: AcpCatalogBackend, endpoint: typeof ACP_TOOL_CALL_ENDPOINTS[number], args: JsonRecord, signal?: AbortSignal): Promise<unknown>
   createSession(
@@ -159,9 +371,18 @@ export interface AcpClientLike {
     signal?: AbortSignal,
   ): Promise<{ sessionId: string; cwd?: string }>
   prompt(sessionId: string, text: string, signal?: AbortSignal, images?: AcpImage[], backend?: AcpCatalogBackend): Promise<unknown>
-  cancel(sessionId: string, signal?: AbortSignal): Promise<unknown>
+  cancel(sessionId: string, signal?: AbortSignal, target?: { expectedOperationId?: string; expectedRunId?: string }): Promise<unknown>
   listDirectory(path: string, signal?: AbortSignal): Promise<unknown>
-  listWorkspaces?(backend?: string, signal?: AbortSignal): Promise<Array<{ path: string; title?: string; sessionCount?: number }>>
+  listWorkspaces?(
+    backend?: string,
+    signal?: AbortSignal,
+    knownRuns?: ReadonlyArray<{ sourceSessionId?: string; runId?: string; operationId?: string }>,
+  ): Promise<Array<{ path: string; title?: string; sessionCount?: number }>>
+  syncKnownRuns?(
+    backend: string | undefined,
+    knownRuns: ReadonlyArray<{ sourceSessionId?: string; runId?: string; operationId?: string }>,
+    signal?: AbortSignal,
+  ): Promise<void>
   listSessions?(path: string, backend?: string, limit?: number, signal?: AbortSignal): Promise<AcpDiscoveredSession[]>
   loadSessionHistory?(sessionId: string, backend?: string, signal?: AbortSignal): Promise<unknown[]>
   openStream(
@@ -173,10 +394,30 @@ export interface AcpClientLike {
   ): Promise<{ close(): Promise<void> }>
   respond(
     requestHandle: string,
-    decision: 'allow-once' | 'reject-once' | 'cancel',
+    decision: 'allow-once' | 'allow-always' | 'reject-once' | 'reject-always' | 'cancel',
     result?: unknown,
     signal?: AbortSignal,
   ): Promise<unknown>
+}
+
+export function extractSearchableEventText(event: NativeEvent): string {
+  const data = record(event.data)
+  const argumentText = (value: unknown) => typeof value === 'string' ? value : value == null ? '' : JSON.stringify(value)
+  if (event.type === 'tool/call') return [data.name, argumentText(data.arguments)].filter(Boolean).join(' ')
+  if (event.type === 'system') {
+    const direct = string(data.text) ?? string(data.message) ?? (typeof data.content === 'string' ? data.content : undefined)
+    if (direct) return direct
+  }
+  if (!['user/message', 'assistant/message', 'tool/result', 'system'].includes(event.type)) return ''
+  const content = event.type === 'user/message' || event.type === 'system' ? data.content : record(data.message).content
+  function partText(raw: unknown): string {
+    if (typeof raw === 'string') return raw
+    const part = record(raw)
+    if (part.type === 'tool-result') return array(part.content).map(partText).filter(Boolean).join(' ')
+    if (part.type === 'tool-call') return [part.name, argumentText(part.arguments)].filter(Boolean).join(' ')
+    return string(part.text) ?? string(part.thinking) ?? ''
+  }
+  return array(content).map(partText).filter(Boolean).join(' ')
 }
 
 export function extractPromptText(content: unknown[]): string | undefined {
@@ -186,7 +427,7 @@ export function extractPromptText(content: unknown[]): string | undefined {
     return []
   })
   const text = parts.join('')
-  return text.length === 0 ? undefined : text
+  return text.trim().length === 0 ? undefined : text
 }
 
 export function extractText(update: JsonRecord): string | undefined {
@@ -223,18 +464,6 @@ export function extractSessionId(request: JsonRecord): string {
   if (typeof request.sessionId === 'string' && request.sessionId.length > 0) return request.sessionId
   if (isRecord(request.address)) return sessionIdFromAddress(request.address)
   throw new Error('The sessionId is required.')
-}
-
-export function sessionPrefix(backend: AcpCatalogBackend): string {
-  return SESSION_PREFIXES[backend] ?? CURSOR_SESSION_PREFIX
-}
-
-export function nativeAcpId(sessionId: string, backend: AcpCatalogBackend): string {
-  const prefix = sessionPrefix(backend)
-  if (!sessionId.startsWith(prefix) || sessionId.length === prefix.length) {
-    throw new Error('The selected Session does not belong to the virtual harness.')
-  }
-  return sessionId.slice(prefix.length)
 }
 
 export function isSurfaceEvent(type: string): boolean {
@@ -395,4 +624,92 @@ export function acpPermissionsProjection(preset: AcpPermissionPreset | undefined
     ],
     currentValue: preset ?? 'Host settings (not reported)',
   }
+}
+
+export function freezeAcpEvent<T>(value: T): T {
+  if (!value || typeof value !== 'object' || Object.isFrozen(value)) return value
+  Object.freeze(value)
+  for (const child of Object.values(value as Record<string, unknown>)) {
+    freezeAcpEvent(child)
+  }
+  return value
+}
+
+export interface DeriveTurnPhaseOptions {
+  brokerOwned?: boolean
+  transcriptInFlight?: boolean
+  awaitingBackgroundWakeup?: boolean
+}
+
+export function deriveSessionTurnPhase(
+  session: AcpSessionState,
+  pendingApprovalId?: string,
+  options?: DeriveTurnPhaseOptions,
+): AcpTurnPhase {
+  const brokerOwned = options?.brokerOwned ?? Boolean(session.brokerInFlight || session.brokerWaitingBackground)
+  const transcriptInFlight = options?.transcriptInFlight ?? false
+  const awaitingBg = options?.awaitingBackgroundWakeup ?? false
+  const waitingBackground = session.brokerWaitingBackground === true
+    || Boolean(session.backgroundWait?.tasks.some(t => t.autoWakeup === true))
+    || awaitingBg
+    || (session.running && session.pendingEndTurnOnBackgroundDrain === true && !session.brokerInFlight)
+  const isRunning = session.running || brokerOwned || transcriptInFlight
+  const hasApproval = typeof pendingApprovalId === 'string' && pendingApprovalId.length > 0
+
+  if (!hasApproval && !waitingBackground && !isRunning) {
+    return { kind: 'idle' }
+  }
+
+  const runId = session.activeExecutorRunId ?? session.activeRunId
+  const operationId = session.activeOperationId
+  let turnId = session.activeTurnId
+  if (!turnId && (brokerOwned || transcriptInFlight || session.running || waitingBackground)) {
+    for (let i = session.events.length - 1; i >= 0; i--) {
+      const ev = session.events[i]!.event
+      if (!brokerOwned && !waitingBackground && ev.type === 'turn/end') break
+      if (ev.type === 'turn/start') {
+        const d = record(ev.data)
+        const tid = string(d.turnId)
+        const tnum = typeof d.turn === 'number' && d.turn > 0 ? d.turn : undefined
+        turnId = tid ?? (tnum !== undefined ? `turn:${tnum}` : session.acpSessionId)
+        break
+      }
+    }
+    turnId ??= session.committedLatestTurnId
+      ?? (typeof session.turnCounter === 'number' && session.turnCounter > 0 ? `turn:${session.turnCounter}` : session.acpSessionId)
+  }
+  turnId ??= session.acpSessionId
+
+  if (hasApproval) {
+    return {
+      kind: 'waiting_approval',
+      requestId: pendingApprovalId!,
+      ...(turnId ? { turnId } : {}),
+      ...(runId ? { runId } : {}),
+    }
+  }
+  if (waitingBackground) {
+    return {
+      kind: 'waiting_background',
+      ...(turnId ? { turnId } : {}),
+      ...(runId ? { runId } : {}),
+      ...(operationId ? { operationId } : {}),
+    }
+  }
+  return {
+    kind: 'running',
+    ...(turnId ? { turnId } : {}),
+    ...(runId ? { runId } : {}),
+    ...(operationId ? { operationId } : {}),
+  }
+}
+
+export function syncSessionTurnPhase(
+  session: AcpSessionState,
+  pendingApprovalId?: string,
+  options?: DeriveTurnPhaseOptions,
+): AcpTurnPhase {
+  const phase = deriveSessionTurnPhase(session, pendingApprovalId, options)
+  session.turnPhase = phase
+  return phase
 }

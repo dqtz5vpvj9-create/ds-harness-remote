@@ -4,12 +4,17 @@ export interface Config {
   enabled?: boolean
   role?: 'host' | 'client' | 'both'
   serverUrl?: string
+  httpServerAllowlist?: string[]
   deviceName?: string
   terminal?: { enabled?: boolean }
+  remoteTools?: { enabled?: boolean }
+  sidebar?: { entry?: 'standard' | 'compact' }
+  hostControl?: { enabled?: boolean }
   loopback?: { ports?: number[] }
   forceRelay?: boolean
   /** Requires a server supporting remote.multi-host.v1. Default: false. */
   multiHost?: boolean
+  rotatePinnedPeerKey?: boolean
   logLevel?: 'debug' | 'info' | 'warn' | 'error'
   reconnect?: boolean | {
     initialDelayMs?: number
@@ -20,29 +25,59 @@ export interface Config {
     enabled?: boolean
     binary?: string
   }
+  cursor?: {
+    enabled?: boolean
+    binary?: string
+  }
+  acp?: {
+    enabled?: boolean
+    backends?: Array<{
+      id: string
+      enabled?: boolean
+      command?: string
+      args?: string[]
+      cwd?: string
+    }>
+    backend?: string
+    command?: string
+    args?: string[]
+    cwd?: string
+  }
 }
 
-/** A retained gateway is permanently addressed to one Host. UI selection
- * never retargets it; reconnect does not replay requests. */
-export interface RemoteHostGateway {
-  invoke(request: { namespace: string; method: string; args: Readonly<Record<string, unknown>>; signal?: AbortSignal }): Promise<unknown>
-  dispatch(endpoint: string, payload: unknown, signal: AbortSignal): Promise<
-    { ok: true; value?: unknown; attachments?: readonly { path: readonly (string | number)[]; bytes: Uint8Array }[] }
-    | { ok: false; error: { code: string; message: string; details: Record<string, unknown> } }
-  >
-  open(endpoint: string, payload: unknown, signal: AbortSignal, uplink?: AsyncIterable<unknown>): Promise<AsyncIterable<unknown>>
+export interface RemoteWebSource {
+  call(input: unknown): Promise<unknown>
+  close(): void
 }
+
+export interface RemoteWebLink {
+  call(input: unknown, signal?: AbortSignal): Promise<unknown>
+  onClose(listener: () => void): () => void
+}
+
+export interface RemoteHostService {
+  registerWebSource(factory: () => RemoteWebSource): () => void
+  registerOwnedClient(descriptor: unknown): Promise<{
+    serverUrl: string
+    deviceId: string
+    identityKey: string
+    tokens: unknown
+    account: string
+  }>
+  createAcpSourcePort(backend: string, storageDir?: string): unknown
+}
+
 export interface RemoteHostClient {
   authorizeThroughHost(): Promise<void>
-  gatewayForHost(hostId: string, identityKey?: string): RemoteHostGateway
   disconnectHost(hostId: string): Promise<void>
-  webForHost(hostId: string, identityKey: string, signal?: AbortSignal): Promise<{
-    call(input: unknown, signal?: AbortSignal): Promise<unknown>
-    onClose(listener: () => void): () => void
-  }>
+  webForHost(hostId: string, identityKey: string, signal?: AbortSignal): Promise<RemoteWebLink>
 }
+
 declare module '@deepseek-ai/cordis' {
-  interface Context { dshRemoteClient: RemoteHostClient }
+  interface Context {
+    dshRemote: RemoteHostService
+    dshRemoteClient: RemoteHostClient
+  }
 }
 
 export declare const name: 'ds-harness-remote'

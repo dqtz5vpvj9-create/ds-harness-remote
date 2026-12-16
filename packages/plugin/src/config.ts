@@ -217,6 +217,9 @@ export function resolveConfig(input: ConfigInput = {}, env: NodeJS.ProcessEnv = 
   if (maxDelayMs < initialDelayMs) {
     throw new TypeError('reconnect.maxDelayMs must be greater than or equal to reconnect.initialDelayMs')
   }
+  const configuredAntigravity = parsed.acp?.backends?.find(item => item.id === 'antigravity')
+  const legacyAntigravity = parsed.acp?.backend === 'antigravity' ? parsed.acp : undefined
+  const antigravityCwd = configuredAntigravity?.cwd ?? legacyAntigravity?.cwd
   return {
     enabled: parsed.enabled ?? true,
     role: parsed.role ?? 'host',
@@ -248,27 +251,13 @@ export function resolveConfig(input: ConfigInput = {}, env: NodeJS.ProcessEnv = 
     },
     acp: {
       enabled: acpEnabled,
-      backends: [...new Set(['codex', 'cursor', 'antigravity', 'pi', 'claude', 'opencode', 'hermes', ...(parsed.acp?.backends?.filter(item => item.id !== 'kimi').map(item => item.id) ?? [])])].map(id => {
-        const configured = parsed.acp?.backends?.find(item => item.id === id)
-        const legacy = parsed.acp?.backend === id ? parsed.acp : undefined
-        const defaults: Record<string, string> = { codex: 'codex', cursor: 'agent', antigravity: 'agy', pi: 'pi-acp', claude: 'claude-agent-acp', opencode: 'opencode', hermes: 'hermes' }
-        const cursorCommand = id === 'codex' ? parsed.codex?.binary : id === 'cursor'
-          ? parsed.cursor?.binary ?? env.DSH_REMOTE_CURSOR_BINARY ?? env.DSH_REMOTE_ACP_BINARY
-          : undefined
-        const cwd = configured?.cwd ?? legacy?.cwd
-        return {
-          id,
-          enabled: configured?.enabled ?? legacy?.enabled
-            // Hermes opts in explicitly: a Host without it installed must not spawn it by default.
-            ?? (id === 'codex' ? codexEnabled : id === 'cursor' ? cursorEnabled : id === 'pi' ? true : id === 'claude' ? true
-              : id === 'opencode' ? true : id === 'hermes' ? false : parsed.acp !== undefined),
-          command: configured?.command ?? legacy?.command ?? cursorCommand ?? defaults[id] ?? id,
-          args: id === 'codex' ? ['app-server'] : configured?.args ?? legacy?.args
-            ?? (id === 'pi' || id === 'claude' ? [] : id === 'hermes' ? ['acp']
-              : id === 'antigravity' ? ['--input-format', 'stream-json', '--output-format', 'stream-json'] : ['acp']),
-          ...(cwd === undefined ? {} : { cwd }),
-        }
-      }),
+      backends: [{
+        id: 'antigravity',
+        enabled: configuredAntigravity?.enabled ?? legacyAntigravity?.enabled ?? acpEnabled,
+        command: configuredAntigravity?.command ?? legacyAntigravity?.command ?? 'agy',
+        args: configuredAntigravity?.args ?? legacyAntigravity?.args ?? ['--input-format', 'stream-json', '--output-format', 'stream-json'],
+        ...(antigravityCwd === undefined ? {} : { cwd: antigravityCwd }),
+      }],
     },
   }
 }

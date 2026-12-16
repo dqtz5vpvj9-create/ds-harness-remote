@@ -16,11 +16,13 @@ it('rechecks membership and pinned keys with a fresh Noise channel after relay l
     const host = { deviceId: 'host', name: 'Host', role: 'host', platform: 'linux', membershipId: 'member', identityKey: hostKeys.publicKey }
     const sockets: Socket[] = []
     class Socket {
-      static OPEN = 1
+      static CONNECTING = 0; static OPEN = 1; static CLOSING = 2; static CLOSED = 3
       readyState = 0
+      bufferedAmount = 0
       binaryType = ''
       onopen?: () => void
       onmessage?: (event: { data: string }) => void
+      onerror?: (event: unknown) => void
       onclose?: (event: { code: number; reason: string }) => void
       readonly id = `connection-${sockets.length + 1}`
       private noise?: NoiseIkSession
@@ -29,15 +31,16 @@ it('rechecks membership and pinned keys with a fresh Noise channel after relay l
       private counter = 0
       constructor() { sockets.push(this); queueMicrotask(() => { this.readyState = 1; this.onopen?.() }) }
       receive(type: Parameters<typeof createControlFrame>[0], payload: unknown) {
-        queueMicrotask(() => this.onmessage?.({ data: JSON.stringify(createControlFrame(type, payload)) }))
+        queueMicrotask(() => { if (this.readyState === 1) this.onmessage?.({ data: JSON.stringify(createControlFrame(type, payload)) }) })
       }
       send(raw: string) {
         const frame = JSON.parse(raw)
         if (frame.type === 'hello') this.receive('hello.ack', {
           protocol: 1, serverVersion: 'test', connectionSessionId: this.id, heartbeatIntervalMs: 25000,
-          maxControlFrameBytes: 65536, maxRelayFrameBytes: 1048576, capabilities: ['transport.relay'],
+          maxControlFrameBytes: 65536, maxRelayFrameBytes: 1048576, capabilities: ['transport.relay', 'remote.multi-host.v1'],
         })
-        if (frame.type === 'connect.request') this.receive('connect.accepted', { connectionId: this.id })
+        if (frame.type === 'connect.request') this.receive('connect.accepted', { connectionId: this.id, requestId: frame.payload.requestId })
+        if (frame.type === 'connection.lease.close') return
         if (frame.type === 'secure.handshake') {
           this.noise = new NoiseIkSession({ role: 'responder', localPrivateKey: hostKeys.privateKey,
             localPublicKey: hostKeys.publicKey, remotePublicKey: clientKeys.publicKey,
@@ -55,8 +58,8 @@ it('rechecks membership and pinned keys with a fresh Noise channel after relay l
           return
         }
         const result = method === 'harness.transport.describe'
-          ? { capabilities: ['harness.remote.v1'] }
-          : { ok: true, value: [{ id: 'original-session' }] }
+          ? { capabilities: ['harness.web.v1'] }
+          : [{ id: 'original-session' }]
         for (const plaintext of this.outgoing.encode(encodeMessage(createRpcResponse(request.id, result)))) {
           this.receive('relay', { connectionId: this.id, targetDeviceId: 'client', counter: this.counter++, ciphertext: toBase64Url(this.noise!.encrypt(plaintext)) })
         }
@@ -72,16 +75,14 @@ it('rechecks membership and pinned keys with a fresh Noise channel after relay l
     const identities = { loadOrCreate: async () => identity,
       trustedPeer: () => ({ deviceId: 'host', name: 'Host', platform: 'linux', membershipId: 'member', publicKey: hostKeys.publicKey }),
     } as unknown as IdentityStore
-    const local = vi.fn(async () => undefined)
-    const gateway = { invoke: local, dispatchRpc: async () => ({ ok: true }),
-      wireStream: { open: async () => (async function* () {})(), failure: () => ({ code: 'internal', message: '', details: {} }) } }
     vi.spyOn(Math, 'random').mockReturnValue(0.999999)
-    const runtime = new ClientModeRuntime(resolveConfig({ forceRelay: true, reconnect: { initialDelayMs: 100, maxDelayMs: 30000, jitter: 0 } }),
-      identities, server as unknown as ClientServerApi, gateway,
+    const runtime = new ClientModeRuntime(resolveConfig({ multiHost: true, forceRelay: true, reconnect: { initialDelayMs: 100, maxDelayMs: 30000, jitter: 0 } }),
+      identities, server as unknown as ClientServerApi,
       { info: vi.fn(), warn: vi.fn(), debug: vi.fn(), error: vi.fn() } as unknown as SafeLogger)
     try {
       await runtime.start()
-      await runtime.setMode('remote', 'host')
+      const initialLink = await runtime.webForHost('host', hostKeys.publicKey)
+      await expect(initialLink.call({ op: 'list' })).resolves.toEqual([{ id: 'original-session' }])
       vi.useFakeTimers()
       if (action === 'revoked') server.listDevices.mockResolvedValue([])
       if (action === 'key-changed') server.deviceFor.mockResolvedValue({ ...host, identityKey: clientKeys.publicKey })
@@ -97,7 +98,7 @@ it('rechecks membership and pinned keys with a fresh Noise channel after relay l
       sockets[0]!.drop(heartbeat ? 4001 : action === 'replaced' ? 4003 : 1006, heartbeat ? 'CONNECTION_FAILED' : '')
       if (action === 'long-outage') {
         await vi.advanceTimersByTimeAsync(30 * 60 * 1000)
-        expect(runtime.status()).toMatchObject({ mode: 'remote', connected: false, recoveryGeneration: 0 })
+        expect(runtime.status()).toMatchObject({ mode: 'local', recoveryGeneration: 0 })
         expect(attempts.length).toBeGreaterThan(50)
         // Full-jitter backoff reaches the cap: with Math.random() pinned to the
         // top of each window, late attempts wait the full maxDelayMs.
@@ -109,15 +110,14 @@ it('rechecks membership and pinned keys with a fresh Noise channel after relay l
       }
       await vi.advanceTimersByTimeAsync(30000)
       const recovered = action === 'recover' || heartbeat
-      expect(runtime.status()).toMatchObject({ mode: 'remote', connected: recovered, recoveryGeneration: recovered ? 1 : 0 })
+      expect(runtime.status()).toMatchObject({ mode: 'local', recoveryGeneration: recovered ? 1 : 0 })
       expect(server.listDevices).toHaveBeenCalledTimes(action === 'replaced' ? 1 : 2 + attempts.length)
       expect(server.authenticate).toHaveBeenCalledTimes(recovered || action === 'replaced-during-discovery' ? 2 : 1)
       if (recovered) {
-        const invoke = gateway.invoke as (request: unknown) => Promise<unknown>
-        await expect(invoke({ namespace: 'session', method: 'list', args: {} })).resolves.toEqual([{ id: 'original-session' }])
+        const nextLink = await runtime.webForHost('host', hostKeys.publicKey)
+        await expect(nextLink.call({ op: 'list' })).resolves.toEqual([{ id: 'original-session' }])
         expect(sockets.map(socket => socket.id)).toEqual(['connection-1', 'connection-2'])
       }
-      expect(local).not.toHaveBeenCalled()
     } finally {
       await runtime.close()
       vi.useRealTimers()

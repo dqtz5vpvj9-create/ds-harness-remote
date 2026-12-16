@@ -137,9 +137,8 @@ interface NativeDataChannel {
  * werift remains the no-native fallback for environments that cannot load it.
  */
 export async function loadNodeRtcFactory(options: WeriftFactoryOptions = {}): Promise<RtcPeerConnectionFactory | undefined> {
-  const nativeFactory = isElectronRuntime()
-    ? await loadExternalNativeRtcFactory().catch(() => undefined)
-    : await loadNativeRtcFactory().catch(() => undefined)
+  const nativeFactory = await loadExternalNativeRtcFactory().catch(() => undefined)
+    ?? (!isElectronRuntime() ? await loadNativeRtcFactory().catch(() => undefined) : undefined)
   return nativeFactory ?? await loadWeriftFactory(options)
 }
 
@@ -341,22 +340,43 @@ function adaptDataChannel(raw: WeriftDataChannel): RtcDataChannel {
 
 function adaptNativeDataChannel(raw: NativeDataChannel): RtcDataChannel {
   let onmessage: ((event: { data: ArrayBuffer | string }) => void) | null = null
+  let onopen: (() => void) | null = null
+  let onclose: (() => void) | null = null
+  // Cache readyState in JS so send()/requireOpenChannel() never block Node's main
+  // thread on @roamhq/wrtc's synchronous C++ signaling-thread Invoke() per packet.
+  let cachedReadyState = raw.readyState as RtcDataChannel['readyState']
+  const syncOpen = () => {
+    cachedReadyState = 'open'
+    onopen?.()
+  }
+  const syncClose = () => {
+    cachedReadyState = 'closed'
+    onclose?.()
+  }
+  raw.onopen = syncOpen
+  raw.onclose = syncClose
   return {
     get label(): string { return raw.label },
     get ordered(): boolean { return raw.ordered },
-    get readyState() { return raw.readyState as RtcDataChannel['readyState'] },
+    get readyState() { return cachedReadyState },
     get bufferedAmount(): number { return raw.bufferedAmount },
     get binaryType(): string { return raw.binaryType },
     set binaryType(value: string) { raw.binaryType = value },
-    set onopen(value: (() => void) | null) { raw.onopen = value },
-    get onopen(): (() => void) | null { return raw.onopen },
+    set onopen(value: (() => void) | null) {
+      onopen = value
+      raw.onopen = syncOpen
+    },
+    get onopen(): (() => void) | null { return onopen },
     set onmessage(value: ((event: { data: ArrayBuffer | string }) => void) | null) {
       onmessage = value
       raw.onmessage = value === null ? null : event => value({ data: normalizeNativeMessageData(event.data) })
     },
     get onmessage(): ((event: { data: ArrayBuffer | string }) => void) | null { return onmessage },
-    set onclose(value: (() => void) | null) { raw.onclose = value },
-    get onclose(): (() => void) | null { return raw.onclose },
+    set onclose(value: (() => void) | null) {
+      onclose = value
+      raw.onclose = syncClose
+    },
+    get onclose(): (() => void) | null { return onclose },
     set onerror(value: (() => void) | null) { raw.onerror = value },
     get onerror(): (() => void) | null { return raw.onerror },
     set onbufferedamountlow(value: (() => void) | null) { raw.onbufferedamountlow = value },
@@ -364,7 +384,10 @@ function adaptNativeDataChannel(raw: NativeDataChannel): RtcDataChannel {
     send(data: ArrayBuffer | string) {
       raw.send(typeof data === 'string' ? data : Buffer.from(data))
     },
-    close() { raw.close() },
+    close() {
+      cachedReadyState = 'closing'
+      raw.close()
+    },
   }
 }
 

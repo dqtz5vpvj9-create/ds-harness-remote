@@ -1,15 +1,13 @@
-import type { CursorAcpInbound } from './adapters/cursor-process.js'
-import { piToolResult } from './pi-tool-result.js'
+import type { AcpInboundMessage } from './adapters/acp-json-lines.js'
+import { decodeAcpToolResult } from './tool-normalizer.js'
 
 /**
  * Convert replayed ACP `session/update` notifications into DSH history events.
- * pi-acp and `opencode acp` share this projection; upstream timestamps and
- * message IDs are not replayed, so IDs are deterministic and time stays unknown.
  */
 export function acpHistoryEvents(
-  messages: CursorAcpInbound[],
+  messages: AcpInboundMessage[],
   sessionId: string,
-  provider: 'pi' | 'opencode' | 'cursor',
+  provider: string = 'antigravity',
 ): unknown[] {
   type Block = { type: string; text: string }
   type Tool = { id: string; name: string; input: unknown; output: Block[]; failed: boolean; terminal: boolean; emitted: boolean }
@@ -82,7 +80,7 @@ export function acpHistoryEvents(
         push('tool/call', { turn, step, callId: tool.id, name: tool.name,
           arguments: typeof tool.input === 'string' ? tool.input : JSON.stringify(tool.input ?? {}) })
       }
-      const decoded = piToolResult(update)
+      const decoded = decodeAcpToolResult(update)
       if (decoded.content.length) tool.output = decoded.content
       tool.failed ||= decoded.isError
       tool.terminal ||= update.status === 'completed' || update.status === 'failed'
