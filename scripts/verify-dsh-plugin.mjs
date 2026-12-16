@@ -137,9 +137,11 @@ assert.deepEqual(
     .map(match => match[1])
     .filter(specifier => !isBuiltin(specifier))
     .filter(specifier => !specifier.startsWith('node:')),
-  ['@deepseek-ai/dsh-client-connection'],
-  'Host bundle must only leave the official Connection peer external; inline all other runtime packages so node_modules-free installs load',
+  [],
+  'The RC2 Host obtains Connection from Cordis and must not require external static runtime imports',
 )
+assert.match(hostBundle, /\bctx\.get\(["']connection["'],\s*false\)/, 'Host must use the existing Connection service')
+assert.match(hostBundle, /\bctx\.inject\(\[["']connection["']\]/, 'Host must support deferred Connection registration')
 assert.doesNotMatch(
   hostBundle,
   /\bsettingsNamespace\b/,

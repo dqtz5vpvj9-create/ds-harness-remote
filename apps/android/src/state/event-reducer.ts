@@ -18,6 +18,11 @@ export function foldHistory(events: HistoryEntry[], sessionId: string, captureCo
 /** Apply one live mux frame to the current chat items. */
 export function applyMuxFrame(current: ChatItem[], frame: MuxStreamFrame, captureContext = false): ChatItem[] {
   const payload = frame.payload
+  if (payload.type === 'session/snapshot' && Array.isArray(payload.events)) {
+    const sessionId = stringValue(payload.sessionId)
+    if (sessionId === undefined) return current
+    return foldHistory(payload.events as HistoryEntry[], sessionId, captureContext)
+  }
   if (payload.type === 'session/event' && isRecord(payload.event)) {
     const sessionId = stringValue(payload.sessionId)
     if (sessionId === undefined) return current
@@ -46,6 +51,41 @@ export function applyMuxFrame(current: ChatItem[], frame: MuxStreamFrame, captur
  */
 export function sessionRunningForMuxFrame(frame: MuxStreamFrame): boolean | undefined {
   const payload = frame.payload
+  if (payload.type === 'session/snapshot' && Array.isArray(payload.events)) {
+    const events = payload.events as HistoryEntry[]
+    let maxNumericStart = -1
+    const seenNumericStarts = new Set<number>()
+    const endedNumeric = new Set<number>()
+    let trailingUnnumberedOpen = false
+    let sawLifecycle = false
+    for (const entry of events) {
+      const ev = entry?.event
+      if (!ev) continue
+      if (ev.type === 'turn/start') {
+        sawLifecycle = true
+        const t = isRecord(ev.data) && typeof ev.data.turn === 'number' ? ev.data.turn : undefined
+        if (t !== undefined) {
+          seenNumericStarts.add(t)
+          if (t > maxNumericStart) maxNumericStart = t
+        } else {
+          trailingUnnumberedOpen = true
+        }
+      } else if (ev.type === 'turn/end') {
+        sawLifecycle = true
+        const t = isRecord(ev.data) && typeof ev.data.turn === 'number' ? ev.data.turn : undefined
+        if (t !== undefined) {
+          endedNumeric.add(t)
+          if (!seenNumericStarts.has(t)) trailingUnnumberedOpen = false
+        } else {
+          trailingUnnumberedOpen = false
+        }
+      }
+    }
+    if (!sawLifecycle) return undefined
+    if (trailingUnnumberedOpen) return true
+    if (maxNumericStart >= 0) return !endedNumeric.has(maxNumericStart)
+    return false
+  }
   if (payload.type !== 'session/event' || payload.event === undefined) return undefined
   if (payload.event.type === 'turn/start') return true
   if (payload.event.type === 'turn/end') return false

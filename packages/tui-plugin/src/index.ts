@@ -1,5 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis'
-import { applyTuiHost, Config } from '../../plugin/src/index.js'
+import { apply as applyTuiHost, Config } from '../../plugin/src/index.js'
 import type { Config as ConfigShape, EntryConfig } from '../../plugin/src/config.js'
 
 export const name = 'ds-harness-remote-tui'
@@ -17,7 +17,6 @@ const requiredHostApiPackages = [
   '@deepseek-ai/dsh-api-job-controller',
   '@deepseek-ai/dsh-api-terminal-controller',
   '@deepseek-ai/dsh-api-workspace-files',
-  '@deepseek-ai/dsh-api-account-controller',
   '@deepseek-ai/dsh-api-settings-controller',
   '@deepseek-ai/dsh-api-workspace-controller',
   '@deepseek-ai/dsh-api-remotes',

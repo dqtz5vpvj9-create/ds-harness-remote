@@ -29,7 +29,8 @@ assert.equal(manifest.name, 'ds-harness-remote-tui')
 assert.equal(component.facets.host.entry, 'dist/index.js')
 assert.match(patch, /name: 'ds-harness-remote-tui'/)
 assert.match(patch, /name: '@deepseek-ai\/dsh-api-remotes'/)
-assert.match(bundle, /dsh-TUI Remote needs @deepseek-ai\/dsh-api-remotes/)
+assert.match(bundle, /dsh-TUI Remote Host API packages are missing or disabled/)
+assert.match(bundle, /@deepseek-ai\/dsh-api-remotes/)
 assert.doesNotMatch(bundle, /(?:from\s+|require\()['"]@dsh-remote\//)
 
 const { apply } = await import('../dist/index.js')
@@ -61,7 +62,7 @@ assert.throws(
 )
 
 for (const packageName of developmentApiPackages) {
-  assert.equal(releaseManifest.dependencies[packageName], '0.2.2-rc.1')
+  assert.equal(releaseManifest.dependencies[packageName], '0.3.0-rc.2')
 }
 assert.match(releasePatch, /inject: \[settings, connection\]/)
 const { apply: applyRelease } = await import('../../tui/index.js')

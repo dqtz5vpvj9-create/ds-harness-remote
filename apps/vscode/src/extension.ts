@@ -499,7 +499,39 @@ class SessionPanel {
     this.unsubscribeFrames = connection.onFrame(frame => {
       const payload = frame.payload
       if (payload.sessionId !== this.session.sessionId) return
-      if (payload.type === 'session/event' && isRecord(payload.event)) {
+      if (payload.type === 'session/snapshot' && Array.isArray(payload.events)) {
+        const openNumericTurns = new Set<number>()
+        const seenNumericStartTurns = new Set<number>()
+        let trailingUnnumberedOpen = false
+        let sawTurnEvent = false
+        for (const entry of payload.events) {
+          const ev = isRecord(entry) && isRecord(entry.event) ? entry.event : undefined
+          if (!ev) continue
+          const data = isRecord(ev.data) ? ev.data : undefined
+          const turnNum = typeof data?.turn === 'number' && Number.isFinite(data.turn) ? data.turn : undefined
+          if (ev.type === 'turn/start') {
+            sawTurnEvent = true
+            if (turnNum !== undefined) {
+              openNumericTurns.add(turnNum)
+              seenNumericStartTurns.add(turnNum)
+            } else {
+              trailingUnnumberedOpen = true
+            }
+          } else if (ev.type === 'turn/end') {
+            sawTurnEvent = true
+            if (turnNum !== undefined) {
+              openNumericTurns.delete(turnNum)
+              if (!seenNumericStartTurns.has(turnNum)) trailingUnnumberedOpen = false
+            } else {
+              openNumericTurns.clear()
+              trailingUnnumberedOpen = false
+            }
+          }
+        }
+        if (sawTurnEvent) this.running = openNumericTurns.size > 0 || trailingUnnumberedOpen
+        this.cancelling = false
+        void this.show()
+      } else if (payload.type === 'session/event' && isRecord(payload.event)) {
         if (payload.event.type === 'turn/start') {
           this.running = true
           this.cancelling = false

@@ -443,6 +443,9 @@ export interface MuxFrame {
   value?: unknown
   seq?: number
   event?: NativeSessionEvent
+  events?: HistoryEntry[]
+  hasMore?: boolean
+  throughSeq?: number
   view?: unknown
   lastSeq?: number
   approvalId?: string

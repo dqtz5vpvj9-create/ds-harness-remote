@@ -1,4 +1,4 @@
-import { applyTuiHost, Config } from 'ds-harness-remote'
+import { apply as applyTuiHost, Config } from 'ds-harness-remote'
 
 export { Config }
 export const name = 'ds-harness-remote-tui'
@@ -15,7 +15,6 @@ const requiredHostApiPackages = [
   '@deepseek-ai/dsh-api-job-controller',
   '@deepseek-ai/dsh-api-terminal-controller',
   '@deepseek-ai/dsh-api-workspace-files',
-  '@deepseek-ai/dsh-api-account-controller',
   '@deepseek-ai/dsh-api-settings-controller',
   '@deepseek-ai/dsh-api-workspace-controller',
   '@deepseek-ai/dsh-api-remotes',
