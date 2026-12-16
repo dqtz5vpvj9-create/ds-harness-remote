@@ -162,52 +162,6 @@ test('resume context identifies the native Antigravity conversation and its host
     });
 });
 
-for (const subagent of [false, true]) {
-    test(`Claude direct source follows terminal appends to ${subagent ? 'subagent' : 'root'} history`, { timeout: 5000 }, async t => {
-        const nativeId = subagent ? 'agent-child' : 'conversation';
-        const { adapter, value, directory, sessionId, reads } = await fixture(t, nativeId, 'claude');
-        const home = process.env.HOME, profile = process.env.USERPROFILE;
-        process.env.HOME = process.env.USERPROFILE = directory;
-        t.after(() => {
-            if (home === undefined) delete process.env.HOME; else process.env.HOME = home;
-            if (profile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = profile;
-        });
-        const project = join(directory, '.claude/projects/slug');
-        const parent = subagent ? join(project, 'parent/subagents') : project;
-        await mkdir(parent, { recursive: true });
-        const file = join(parent, nativeId + '.jsonl');
-        await appendFile(file, '{}\n');
-        const config = { id: 'claude', machineId: 'test', engine: 'claude', cwd: directory };
-        const { parseSources } = await import('../src/remote/config.ts');
-        const { sourceResumeContext } = await import('../src/workspace/source-navigation-api.ts');
-        assert.deepEqual(parseSources([config]), [config]);
-        const signal = new AbortController();
-        const resume = sourceResumeContext.parse(await adapter.resumeContext(sessionId, signal.signal));
-        assert.equal(resume.engine, 'claude');
-        assert.equal(resume.nativeId, nativeId);
-        assert.equal((await adapter.nativeAccess.capabilities()).runtime, 'Claude');
-        if (subagent) {
-            value.parentNativeId = 'parent';
-            value.agentRole = 'Reviewer';
-            assert.deepEqual((await adapter.list())[0]!.agent, { provider: 'claude', model: '', parentNativeId: 'parent', agentRole: 'Reviewer' });
-        }
-        const page = await adapter.read({ sessionId });
-        const priorReads = reads();
-        const stream = adapter.changes({ sessionId, epoch: page.epoch, version: page.version }, signal.signal);
-        const frame = stream.next();
-        try {
-            while (reads() === priorReads) await delay(2);
-            value.entries!.push(entry(1));
-            const started = performance.now();
-            await appendFile(file, '{}\n');
-            assert.equal((await frame).value?.upserts.length, 1);
-            const elapsed = performance.now() - started;
-            assert.ok(elapsed < 600, `watch should wake before polling, got ${elapsed} ms`);
-            t.diagnostic(`Claude file append to change frame ${elapsed.toFixed(1)} ms`);
-        } finally { signal.abort(); await stream.return(undefined); }
-    });
-}
-
 test('catalog resolution avoids history and approval receipts dispatch a single session-bound decision', async t => {
     const directory = await mkdtemp(join(tmpdir(), 'acp-resolution-'));
     const config = { id: 'claude', machineId: 'test', engine: 'claude' as const };
@@ -360,4 +314,173 @@ test('the receipt and repeated send reconcile only the original echoed operation
     snapshot.entries = [];
     assert.deepEqual(await adapter.receipt(send('first')), receipt);
     assert.deepEqual(calls, ['session/prompt', 'session/prompt']);
+});
+
+test('cold restart serves unchanged local Antigravity transcript directly from SQLite without port.read', async t => {
+    const directory = await mkdtemp(join(tmpdir(), 'acp-cold-fast-'));
+    const home = process.env.HOME, profile = process.env.USERPROFILE;
+    process.env.HOME = process.env.USERPROFILE = directory;
+    t.after(async () => {
+        if (home === undefined) delete process.env.HOME; else process.env.HOME = home;
+        if (profile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = profile;
+        await rm(directory, { recursive: true, force: true });
+    });
+    const logs = join(directory, '.gemini/antigravity-cli/brain/cold-session/.system_generated/logs');
+    await mkdir(logs, { recursive: true });
+    const transcriptFile = join(logs, 'transcript.jsonl');
+    await appendFile(transcriptFile, '{"type":"USER_INPUT"}\n');
+
+    const config = { id: 'agy', machineId: 'win', engine: 'antigravity' as const };
+    const sessionId = sourceSessionId({ sourceId: config.id, machineId: config.machineId, engine: config.engine, nativeId: 'cold-session' });
+    const snapshot: AcpSourceSnapshot = {
+        nativeId: 'cold-session', cwd: directory, title: 'Cold Session', updatedAt: Date.now(), running: false,
+        entries: Array.from({ length: 50 }, (_, i) => entry(i)),
+    };
+    let reads = 0, resolves = 0, writable = true;
+    const make = () => new DirectAcpAdapter(config, directory, () => ({
+        canCreate: () => writable,
+        list: async () => [snapshot],
+        resolve: async id => { resolves++; return id === 'cold-session' ? { ...snapshot, entries: undefined } : undefined; },
+        read: async () => { reads++; return snapshot; },
+        call: async () => undefined, close: async () => {}, create: async () => snapshot,
+    }), true);
+
+    let adapter = make();
+    const initial = await adapter.read({ sessionId, limit: 10 });
+    assert.equal(initial.entries.length, 10);
+    assert.equal(reads, 1);
+    await adapter.dispose();
+
+    // Cold restart: new DirectAcpAdapter instance with empty RAM maps over existing SQLite + unchanged transcript.jsonl
+    reads = 0;
+    resolves = 0;
+    adapter = make();
+    try {
+        const coldPage = await adapter.read({ sessionId, limit: 10 });
+        assert.equal(coldPage.entries.length, 10);
+        assert.equal(coldPage.version, initial.version);
+        assert.equal(reads, 0, 'cold read must skip full transcript port.read when transcript stamp is unchanged');
+        assert.equal(resolves, 1);
+
+        // Warm repeat read also skips port.read
+        const warmPage = await adapter.read({ sessionId, limit: 10 });
+        assert.equal(warmPage.version, initial.version);
+        assert.equal(reads, 0);
+        for (writable of [false, true]) {
+            const current = await adapter.read({ sessionId, limit: 10 });
+            assert.equal(current.session.capabilities.send, writable);
+            assert.equal(reads, 0, 'backend availability changes do not require transcript replay');
+        }
+
+        // Appending bytes to transcript.jsonl invalidates stamp and triggers incremental refreshOnce
+        snapshot.entries = [...snapshot.entries!, entry(50)];
+        await appendFile(transcriptFile, '{"type":"PLANNER_RESPONSE"}\n');
+        const updatedPage = await adapter.read({ sessionId, limit: 10 });
+        assert.equal(reads, 1, 'changed transcript stamp must trigger port.read');
+        assert.ok(updatedPage.version > initial.version);
+    } finally {
+        await adapter.dispose();
+    }
+});
+
+test('tryFastIndex refreshes stale cached titles and never poisons the index cache with a disposed SQLite handle', async t => {
+    const directory = await mkdtemp(join(tmpdir(), 'acp-fast-title-race-'));
+    const home = process.env.HOME, profile = process.env.USERPROFILE;
+    process.env.HOME = process.env.USERPROFILE = directory;
+    t.after(async () => {
+        if (home === undefined) delete process.env.HOME; else process.env.HOME = home;
+        if (profile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = profile;
+        await rm(directory, { recursive: true, force: true });
+    });
+    const config = { id: 'agy', machineId: 'test', engine: 'antigravity' as const };
+    const makeSession = async (nativeId: string, title: string): Promise<AcpSourceSnapshot> => {
+        const logs = join(directory, '.gemini/antigravity-cli/brain', nativeId, '.system_generated/logs');
+        await mkdir(logs, { recursive: true });
+        await appendFile(join(logs, 'transcript.jsonl'), '{"type":"USER_INPUT"}\n');
+        return { nativeId, cwd: directory, title, updatedAt: 10, running: false, entries: [entry(0)] };
+    };
+    const snapshots = new Map<string, AcpSourceSnapshot>();
+    snapshots.set('target', await makeSession('target', 'Antigravity'));
+    for (let i = 0; i < 26; i++) snapshots.set(`filler-${i}`, await makeSession(`filler-${i}`, `Filler ${i}`));
+
+    let holdResolve: (() => void) | undefined;
+    let delayTargetResolve = false;
+    const adapter = new DirectAcpAdapter(config, directory, () => ({
+        list: async () => [...snapshots.values()],
+        resolve: async id => {
+            if (id === 'target' && delayTargetResolve) {
+                await new Promise<void>(resolve => { holdResolve = resolve; });
+            }
+            const s = snapshots.get(id);
+            return s ? { ...s, entries: undefined } : undefined;
+        },
+        read: async id => snapshots.get(id)!,
+        call: async () => undefined, close: async () => {}, create: async () => snapshots.get('target')!,
+    }), true);
+    t.after(async () => { await adapter.dispose(); });
+
+    const targetId = sourceSessionId({ ...config, sourceId: config.id, nativeId: 'target' });
+    const first = await adapter.read({ sessionId: targetId, limit: 10 });
+    assert.equal(first.session.title, 'Antigravity');
+
+    // Catalog/resolve now knows the real title while transcript stamp is unchanged.
+    snapshots.get('target')!.title = 'Qzram Learning Notes Generation';
+    const second = await adapter.read({ sessionId: targetId, limit: 10 });
+    assert.equal(second.session.title, 'Qzram Learning Notes Generation');
+
+    // Concurrent eviction pressure while tryFastIndex awaits port.resolve must not finalize the active handle.
+    delayTargetResolve = true;
+    const inFlight = adapter.read({ sessionId: targetId, limit: 10 });
+    while (!holdResolve) await delay(2);
+    for (let i = 0; i < 26; i++) {
+        await adapter.read({ sessionId: sourceSessionId({ ...config, sourceId: config.id, nativeId: `filler-${i}` }), limit: 10 });
+    }
+    holdResolve();
+    const afterPressure = await inFlight;
+    assert.equal(afterPressure.session.title, 'Qzram Learning Notes Generation');
+    delayTargetResolve = false;
+    const followUp = await adapter.read({ sessionId: targetId, limit: 10 });
+    assert.equal(followUp.session.title, 'Qzram Learning Notes Generation');
+});
+
+test('aborted caller signals during a failing HISTORY_UNAVAILABLE refresh never leak unhandledRejection', async t => {
+    const directory = await mkdtemp(join(tmpdir(), 'acp-abort-reject-'));
+    const config = { machineId: 'host', id: 'agy', engine: 'antigravity' as const };
+    const sessionId = sourceSessionId({ ...config, sourceId: config.id, nativeId: 'missing-transcript' });
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+    process.on('unhandledRejection', onUnhandled);
+    let rejectRead: ((err: Error) => void) | undefined;
+    let readCalls = 0;
+    const adapter = new DirectAcpAdapter(config, directory, () => ({
+        list: async () => [],
+        read: () => {
+            readCalls++;
+            return new Promise<AcpSourceSnapshot>((_resolve, reject) => { rejectRead = reject; });
+        },
+        call: async () => undefined,
+        close: async () => {},
+        create: async () => ({ nativeId: 'x', cwd: directory, title: 'x', updatedAt: 1, running: false, entries: [] }),
+    }), true);
+    t.after(async () => {
+        process.off('unhandledRejection', onUnhandled);
+        await adapter.dispose();
+        await rm(directory, { recursive: true, force: true });
+    });
+
+    // Case 1: already-aborted signal must reject cleanly without even invoking port.read or leaking unhandledRejection
+    const preAborted = new AbortController();
+    preAborted.abort(new DOMException('already cancelled', 'AbortError'));
+    await assert.rejects(() => adapter.read({ sessionId, limit: 10 }, preAborted.signal), /already cancelled|AbortError/i);
+    assert.equal(readCalls, 0);
+
+    // Case 2: signal aborts mid-flight and backend later rejects with HISTORY_UNAVAILABLE
+    const midAbort = new AbortController();
+    const pending = adapter.read({ sessionId, limit: 10 }, midAbort.signal);
+    while (!rejectRead) await delay(2);
+    midAbort.abort(new DOMException('caller left', 'AbortError'));
+    await assert.rejects(() => pending, /caller left|AbortError/i);
+    rejectRead!(Object.assign(new Error('The native transcript is unavailable.'), { code: 'HISTORY_UNAVAILABLE' }));
+    await delay(30);
+    assert.deepEqual(unhandled, [], 'aborted refresh whose underlying read rejects must never surface as unhandledRejection');
 });

@@ -52,7 +52,7 @@ test('binary formats remain downloadable and receipt/grant failures never fall b
     assert.deepEqual((await f.documents.bytes(uploaded.resource.document, {}, f.access)).data, original);
     const another = f.owner.documents({ ...binding, target: { ...binding.target, sessionId: 'hhpi:machine:source:codex:another' } }, {} as WorkspaceDocumentService);
     await assert.rejects(another.open(uploaded.resource.document, { ...f.access, assertAllowed() {} }), /another source session/);
-    await assert.rejects(f.documents.open({ kind: 'artifact', id: '/source/guess' }, f.access), /unavailable/);
+    await assert.rejects(f.documents.open({ kind: 'artifact', id: '/source/guess' }, f.access), /no longer available on the machine/);
     f.revoke(); await assert.rejects(f.documents.open(uploaded.resource.document, f.access), /revoked/); await assert.rejects(f.documents.bytes(uploaded.resource.document, {}, f.access), /revoked/);
 })
 

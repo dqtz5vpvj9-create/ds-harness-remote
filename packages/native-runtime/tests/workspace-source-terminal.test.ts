@@ -93,7 +93,7 @@ const create = { sessionId: session.id, request: { id: terminalId, cols: 80, row
 const tick = () => new Promise<void>(resolve => setImmediate(resolve));
 
 test('source terminal codecs preserve official results/uplink but never use Agent lookup', () => {
-    assert.equal(SOURCE_TERMINAL_REMOTE.descriptors.length, 8);
+    assert.equal(SOURCE_TERMINAL_REMOTE.descriptors.length, 10);
     for (const descriptor of SOURCE_TERMINAL_REMOTE.descriptors) {
         const original = ORIGINAL_REMOTE.descriptors.find(item => item.method === descriptor.method)!;
         assert.equal(descriptor.parameters[0]?.source, 'json');
@@ -168,4 +168,22 @@ test('revoking grants ends an idle source attachment and prevents later input wi
         assert.deepEqual(app.processes.handles[0]?.writes, []); assert.equal(app.processes.handles[0]?.terminations, 0);
         app.allow(['list']); assert.equal((await app.invoke('list', { sessionId: session.id }) as WebTerminalInfo[]).length, 1);
     } finally { await input.source.return?.(); await app.close(); }
+});
+
+test('RC2 terminal roster follows source creation and closing with no agent handback', { timeout: 5000 }, async () => {
+    const app = await mount(), stop = new AbortController();
+    try {
+        app.allow(['create', 'watch', 'close', 'handBack']);
+        const roster = (await app.stream('watch', { sessionId: session.id }, { signal: stop.signal }))[Symbol.asyncIterator]();
+        assert.deepEqual((await roster.next()).value, []);
+        await app.invoke('create', create);
+        const terminal = (await roster.next()).value as Array<{id: string; control: string}>;
+        assert.equal(terminal[0]?.id, terminalId);
+        assert.equal(terminal[0]?.control, 'user');
+        assert.equal(await app.invoke('handBack', { sessionId: session.id, id: terminalId, confirmed: true }), 'unavailable');
+        await app.invoke('close', { sessionId: session.id, id: terminalId });
+        assert.deepEqual((await roster.next()).value, []);
+        stop.abort();
+        await roster.return?.();
+    } finally { stop.abort(); await app.close(); }
 });

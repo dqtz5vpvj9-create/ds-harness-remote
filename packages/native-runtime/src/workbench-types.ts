@@ -40,8 +40,35 @@ export const workspaceFileOperationSchema = z.discriminatedUnion('action', [
     z.strictObject({ action: z.literal('delete'), path, expectedVersion: workspaceVersionSchema, recursive: z.boolean() }),
 ]);
 export type WorkspaceFileOperation = z.infer<typeof workspaceFileOperationSchema>;
+const gitBranch = z.string().trim().min(1).max(255).refine(s => !s.startsWith('-') && !s.includes('\0'));
+const gitHead = z.string().regex(/^[a-f0-9]{40}([a-f0-9]{24})?$/);
+const prNumber = z.number().int().positive();
+export const workspaceGitQuerySchema = z.strictObject({
+    kind: z.enum(['status','numstat','diff','branches','pulls','review']), path: path.optional(), staged: z.boolean().optional(),
+    number: prNumber.optional(), filter: z.enum(['review-requested','authored','involved','branch']).optional(),
+});
+export type WorkspaceGitQuery = z.input<typeof workspaceGitQuerySchema>;
+const pull = z.strictObject({ number: prNumber, title: z.string(), checks: z.string(), head: gitHead });
+export const workspaceGitResultSchema = z.strictObject({
+    revision: hash.optional(), stdout: z.string(), stderr: z.string(), exitCode: z.number().int(),
+    limited: z.boolean().optional(), branches: z.array(z.strictObject({ name: gitBranch, head: gitHead })).optional(), current: z.string().optional(),
+    destination: z.string().optional(), repository: z.string().optional(), pulls: z.array(pull).optional(),
+    review: pull.extend({ body: z.string(), decisions: z.array(z.string()), threads: z.array(z.string()) }).optional(),
+});
+export type WorkspaceGitResult = z.infer<typeof workspaceGitResultSchema>;
+const gitBase = z.strictObject({ action: z.literal('git'), path, revision: z.string().regex(/^[a-f0-9]{64}$/) });
+export const workspaceGitOperationSchema = z.discriminatedUnion('command', [
+    gitBase.extend({ command: z.enum(['stage', 'unstage', 'restore']) }),
+    gitBase.extend({ command: z.literal('commit'), message: z.string().trim().min(1).max(4096).refine(text => !text.includes('\0')) }),
+    gitBase.extend({ command: z.literal('switch'), name: gitBranch, head: gitHead }),
+    gitBase.extend({ command: z.literal('push'), name: gitBranch, destination: z.string().min(1).max(2048) }),
+    gitBase.extend({ command: z.literal('review'), number: prNumber, head: gitHead, repository: z.string().min(1).max(2048),
+        event: z.enum(['comment','approve','request-changes']), body: z.string().trim().min(1).max(16000) }),
+    gitBase.extend({ command: z.literal('branch'), name: z.string().trim().min(1).max(200).refine(name => !name.startsWith('-') && !name.includes('\0')) }),
+]);
+export type WorkspaceGitOperation = z.infer<typeof workspaceGitOperationSchema>;
 export const workspaceFileManageRequestSchema = z.strictObject({ target: workspaceTargetSchema, operationId: id,
-    operation: workspaceFileOperationSchema });
+    operation: z.union([workspaceFileOperationSchema, workspaceGitOperationSchema]) });
 export type WorkspaceFileManageRequest = z.infer<typeof workspaceFileManageRequestSchema>;
 export const workspaceUploadDestinationSchema = z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('file'), path, baseline: workspaceFileBaselineSchema }),

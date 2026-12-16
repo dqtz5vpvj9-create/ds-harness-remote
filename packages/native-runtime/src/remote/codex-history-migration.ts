@@ -64,7 +64,12 @@ function candidate(path: string, session: SourceSession, thread: NativeThread): 
             if (item.type !== 'userMessage') {
                 event(key(sourceKey, 'step/start'), 'step/start', state.time);
                 if (state.completed) completedAtMs = event(key(sourceKey, 'step/end'), 'step/end').time;
-                for (const suffix of ['tool/call', 'tool/result']) if (events.has(key(sourceKey, suffix))) event(key(sourceKey, suffix), suffix, state.time);
+                if (events.has(key(sourceKey, 'tool/call'))) event(key(sourceKey, 'tool/call'), 'tool/call', state.time);
+                if (events.has(key(sourceKey, 'tool/result'))) {
+                    const resultEvent = event(key(sourceKey, 'tool/result'), 'tool/result');
+                    const expectedCompleted = completedAtMs ?? (typeof item.durationMs === 'number' && Number.isFinite(item.durationMs) ? state.time + item.durationMs : state.time);
+                    if (resultEvent.time !== state.time && resultEvent.time !== Math.max(state.time, expectedCompleted)) return;
+                }
             }
             if (state.completedAtMs !== undefined && (!finite(state.completedAtMs) || !state.completed || completedAtMs !== undefined && state.completedAtMs !== completedAtMs)) return;
             turn.entries.push({ turnId: turn.turn.id, item, startedAtMs: state.time, sequence: message.seq,

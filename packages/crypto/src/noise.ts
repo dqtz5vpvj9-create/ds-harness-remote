@@ -10,6 +10,97 @@ import { fromBase64Url } from './index.js'
 
 export const NOISE_IK_PROTOCOL = 'Noise_IK_25519_ChaChaPoly_SHA256' as const
 
+type NodeCryptoLike = {
+  createCipheriv(alg: string, key: Uint8Array, iv: Uint8Array, opts: { authTagLength: number }): {
+    setAAD(aad: Uint8Array): void
+    update(data: Uint8Array): Uint8Array
+    final(): Uint8Array
+    getAuthTag(): Uint8Array
+  }
+  createDecipheriv(alg: string, key: Uint8Array, iv: Uint8Array, opts: { authTagLength: number }): {
+    setAAD(aad: Uint8Array): void
+    setAuthTag(tag: Uint8Array): void
+    update(data: Uint8Array): Uint8Array
+    final(): Uint8Array
+  }
+}
+
+const nodeCrypto: NodeCryptoLike | undefined = (() => {
+  const proc = (globalThis as { process?: { getBuiltinModule?: (id: string) => unknown } }).process
+  if (typeof proc?.getBuiltinModule !== 'function') return undefined
+  try {
+    const mod = proc.getBuiltinModule('node:crypto') as NodeCryptoLike | undefined
+    return typeof mod?.createCipheriv === 'function' ? mod : undefined
+  } catch {
+    return undefined
+  }
+})()
+
+const nativeNodeChaChaPoly = nodeCrypto ? (() => {
+  const iv = new Uint8Array(12)
+  const ivView = new DataView(iv.buffer)
+  const makeIv = (nonce: bigint): Uint8Array => {
+    ivView.setUint32(0, 0, true)
+    ivView.setBigUint64(4, nonce, true)
+    return iv
+  }
+  return {
+    ...chachaPoly,
+    encrypt(key: Uint8Array, nonce: bigint, ad: Uint8Array, plaintext: Uint8Array, out: Uint8Array) {
+      const cipher = nodeCrypto.createCipheriv('chacha20-poly1305', key, makeIv(nonce), { authTagLength: 16 })
+      if (ad.byteLength > 0) cipher.setAAD(ad)
+      const part1 = cipher.update(plaintext)
+      const part2 = cipher.final()
+      const tag = cipher.getAuthTag()
+      out.set(part1, 0)
+      if (part2.byteLength > 0) out.set(part2, part1.byteLength)
+      out.set(tag, part1.byteLength + part2.byteLength)
+    },
+    encryptInPlace(key: Uint8Array, nonce: bigint, ad: Uint8Array, inOut: Uint8Array, plaintextLen: number) {
+      const cipher = nodeCrypto.createCipheriv('chacha20-poly1305', key, makeIv(nonce), { authTagLength: 16 })
+      if (ad.byteLength > 0) cipher.setAAD(ad)
+      const part1 = cipher.update(inOut.subarray(0, plaintextLen))
+      const part2 = cipher.final()
+      const tag = cipher.getAuthTag()
+      inOut.set(part1, 0)
+      if (part2.byteLength > 0) inOut.set(part2, part1.byteLength)
+      inOut.set(tag, part1.byteLength + part2.byteLength)
+      return plaintextLen + 16
+    },
+    decrypt(key: Uint8Array, nonce: bigint, ad: Uint8Array, ciphertext: Uint8Array, out: Uint8Array) {
+      if (ciphertext.byteLength < 16) return chachaPoly.decrypt(key, nonce, ad, ciphertext, out)
+      try {
+        const bodyLen = ciphertext.byteLength - 16
+        const decipher = nodeCrypto.createDecipheriv('chacha20-poly1305', key, makeIv(nonce), { authTagLength: 16 })
+        if (ad.byteLength > 0) decipher.setAAD(ad)
+        decipher.setAuthTag(ciphertext.subarray(bodyLen))
+        const part1 = decipher.update(ciphertext.subarray(0, bodyLen))
+        const part2 = decipher.final()
+        out.set(part1, 0)
+        if (part2.byteLength > 0) out.set(part2, part1.byteLength)
+      } catch {
+        chachaPoly.decrypt(key, nonce, ad, ciphertext, out)
+      }
+    },
+    decryptInPlace(key: Uint8Array, nonce: bigint, ad: Uint8Array, inOut: Uint8Array, ciphertextLen: number) {
+      if (ciphertextLen < 16) return chachaPoly.decryptInPlace(key, nonce, ad, inOut, ciphertextLen)
+      try {
+        const bodyLen = ciphertextLen - 16
+        const decipher = nodeCrypto.createDecipheriv('chacha20-poly1305', key, makeIv(nonce), { authTagLength: 16 })
+        if (ad.byteLength > 0) decipher.setAAD(ad)
+        decipher.setAuthTag(inOut.subarray(bodyLen, ciphertextLen))
+        const part1 = decipher.update(inOut.subarray(0, bodyLen))
+        const part2 = decipher.final()
+        inOut.set(part1, 0)
+        if (part2.byteLength > 0) inOut.set(part2, part1.byteLength)
+        return bodyLen
+      } catch {
+        return chachaPoly.decryptInPlace(key, nonce, ad, inOut, ciphertextLen)
+      }
+    },
+  }
+})() : chachaPoly
+
 export interface NoiseIkSessionOptions {
   role: 'initiator' | 'responder'
   localPrivateKey: string
@@ -44,16 +135,25 @@ export class NoiseIkSession {
       s: { secretKey: localPrivate, publicKey: localPublic },
       ...(initiator ? { rs: Uint8Array.from(this.expectedRemoteStatic) } : {}),
       cipher: options.encryptChaChaPoly ? {
-        ...chachaPoly,
+        ...nativeNodeChaChaPoly,
         encrypt(key, nonce, ad, plaintext, out) {
           const encrypted = options.encryptChaChaPoly!(key, nonce, ad, plaintext)
-          if (encrypted === undefined) return chachaPoly.encrypt(key, nonce, ad, plaintext, out)
+          if (encrypted === undefined) return nativeNodeChaChaPoly.encrypt(key, nonce, ad, plaintext, out)
           if (encrypted.byteLength !== plaintext.byteLength + chachaPoly.tagLen) {
             throw new NoiseSessionError('INVALID_ENCRYPTION_OUTPUT', 'ChaChaPoly accelerator returned an invalid length.')
           }
           out.set(encrypted)
         },
-      } : chachaPoly,
+        encryptInPlace(key, nonce, ad, inOut, plaintextLen) {
+          const encrypted = options.encryptChaChaPoly!(key, nonce, ad, inOut.subarray(0, plaintextLen))
+          if (encrypted === undefined) return nativeNodeChaChaPoly.encryptInPlace(key, nonce, ad, inOut, plaintextLen)
+          if (encrypted.byteLength !== plaintextLen + chachaPoly.tagLen) {
+            throw new NoiseSessionError('INVALID_ENCRYPTION_OUTPUT', 'ChaChaPoly accelerator returned an invalid length.')
+          }
+          inOut.set(encrypted, 0)
+          return encrypted.byteLength
+        },
+      } : nativeNodeChaChaPoly,
       hash: sha256H,
       rng: options.random ?? randomBytes,
     })

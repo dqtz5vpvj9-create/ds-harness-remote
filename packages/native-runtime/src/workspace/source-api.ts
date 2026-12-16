@@ -1,3 +1,4 @@
+import { TYPERT_REMOTE as FORGE_REMOTE } from '@deepseek-ai/dsh-experimental-client-ui-forge/remote';
 /** Independent source workspace carrier; official Files codecs and native binary results are reused. */
 import { z } from 'zod';
 import { SOURCE_UPLOAD_CHUNK_BYTES } from '../shared/source-upload.ts';
@@ -6,7 +7,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session/types';
 import { RemoteError, type InvocationDescriptor, type RemoteResult, type TypertRemoteContribution, type TypertRemoteNamespaceMap } from '@deepseek-ai/dsh-typert-protocol';
 import type { WorkspaceFileBytes, WorkspaceFileStat } from '@deepseek-ai/dsh-api-workspace-files/types';
 import type { DirectoryEntry, DirectoryListing } from '@deepseek-ai/dsh-host-directory-picker/types';
-import { workspaceDocumentRefSchema, workspaceFileManageRequestSchema, workspaceFileSaveRequestSchema, workspaceResourceSchema, workspaceTargetSchema, workspaceUploadStartSchema, workspaceUploadRequestSchema, workspaceUploadDestinationSchema } from '../workbench-types.ts';
+import { workspaceGitQuerySchema, workspaceGitResultSchema, type WorkspaceGitResult, workspaceDocumentRefSchema, workspaceFileManageRequestSchema, workspaceFileSaveRequestSchema, workspaceResourceSchema, workspaceTargetSchema, workspaceUploadStartSchema, workspaceUploadRequestSchema, workspaceUploadDestinationSchema } from '../workbench-types.ts';
 import type { WorkspaceAccess, WorkspaceAction, WorkspaceBinding, WorkspaceDocument, WorkspaceEntry, WorkspaceMutationResult, WorkspaceServices, WorkspaceUploadReceipt, WorkspaceUploadService, WorkspaceUploadStatus, WorkspaceUploadTransfer } from './service-types.ts';
 
 const id = z.string().min(1).max(8192).refine(value => !value.includes('\0'));
@@ -15,9 +16,9 @@ export const sourceDirectoryIdentity = z.strictObject({ machineId: id, sourceId:
 export type SourceDirectoryIdentity = z.infer<typeof sourceDirectoryIdentity>;
 export const sourceDirectoryRequest = sourceDirectoryIdentity.extend({ path: path.optional() });
 export type SourceDirectoryRequest = z.infer<typeof sourceDirectoryRequest>;
-export interface SourceDirectoryListing { source: SourceDirectoryIdentity; roots: DirectoryEntry[]; listing: DirectoryListing }
+export interface SourceDirectoryListing { source: SourceDirectoryIdentity; worktree?: boolean | undefined; roots: DirectoryEntry[]; listing: DirectoryListing }
 const directoryEntry = z.strictObject({ name: z.string(), path: id, hidden: z.boolean() });
-const sourceDirectoryListing = z.strictObject({ source: sourceDirectoryIdentity, roots: z.array(directoryEntry).max(27), listing: z.strictObject({ path: id, home: id,
+const sourceDirectoryListing = z.strictObject({ source: sourceDirectoryIdentity, worktree: z.boolean().optional(), roots: z.array(directoryEntry).max(27), listing: z.strictObject({ path: id, home: id,
     crumbs: z.array(directoryEntry), entries: z.array(directoryEntry), truncated: z.boolean() }) });
 export const workspaceBindingSchema = z.strictObject({ target: workspaceTargetSchema, machineId: id, workspaceId: id, root: id, pathStyle: z.enum(['posix', 'win32']) });
 export interface SourceWorkspaceDescription {
@@ -47,14 +48,21 @@ export const sourceUploadChunk = workspaceUploadRequestSchema.extend({
         .regex(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/),
 });
 export type SourceUploadChunk = z.input<typeof sourceUploadChunk>;
+export const forgeMethods = ['follow','localDiff','localText','localCommits','diffBases','changesLens','localWrite','refresh','revisit'] as const;
+const checkout = z.strictObject({sessionId:id, workspaceId:id, path:id});
+export type ForgeTarget = z.infer<typeof checkout>;
+type ForgeCalls = { [K in typeof forgeMethods[number]]: TypertRemoteNamespaceMap['forgePanel'][K] extends (session:SessionId,...args:infer A)=>infer B ? (target:ForgeTarget,...args:A)=>B : never };
+const repositories = z.strictObject({workspaceId:id,root:id,paths:z.array(id)});
+export type SourceRepositories = z.infer<typeof repositories>;
 export const sourceWorkspaceInputs = {
+    repositories: z.strictObject({sessionId:id}),
     directories: sourceDirectoryRequest,
     resolve: z.strictObject({ sessionId: id }),
     openDocument: z.strictObject({ sessionId: id, document: workspaceDocumentRefSchema }),
     readDocumentBytes: z.strictObject({ sessionId: id, document: workspaceDocumentRefSchema, options: byteOptions }),
     inspect: z.strictObject({ sessionId: id, path }),
     search: z.strictObject({ sessionId: id, query: z.string().max(4096), limit: z.number().int().min(1).max(1000) }),
-    git: z.strictObject({ sessionId: id, kind: z.enum(['status', 'numstat', 'diff']), path: path.optional(), staged: z.boolean().optional() }),
+    git: workspaceGitQuerySchema.extend({sessionId:id}),
     uploadInputs: z.strictObject({ sessionId: id, receiptIds: z.array(z.uuid()).max(100), clientUserMessageId: id.optional() }),
     beginUpload: workspaceUploadStartSchema,
     uploadStatus: workspaceUploadRequestSchema,
@@ -66,13 +74,18 @@ export const sourceWorkspaceInputs = {
     receipt: z.strictObject({ sessionId: id, operationId: id }),
 } as const;
 type Request<K extends keyof typeof sourceWorkspaceInputs> = z.input<(typeof sourceWorkspaceInputs)[K]>;
-export type SourceUploadInput = { type: 'text'; text: string; text_elements: never[] } | { type: 'localImage'; path: string };
+export type SourceUploadInput =
+    | { type: 'text'; text: string; text_elements: never[] }
+    | { type: 'localImage'; path: string }
+    | { type: 'file'; path: string; name?: string };
 /** Optional adapter capability for existing source-owned receipts, outside the HHPI v1 interface. */
 export interface SourceUploadInputsProvider {
     uploadInputs(sessionId: string, receiptIds: readonly string[], signal?: AbortSignal, clientUserMessageId?: string): Promise<SourceUploadInput[]>;
 }
 type OfficialWorkspaceFilesApi = TypertRemoteNamespaceMap['workspaceFiles'];
-export interface SourceWorkspaceApi extends OfficialWorkspaceFilesApi {
+export interface SourceWorkspaceApi extends Omit<OfficialWorkspaceFilesApi, 'search'>, ForgeCalls {
+    repositories(request:Request<'repositories'>, signal?:AbortSignal):Promise<RemoteResult<SourceRepositories>>;
+    searchFiles: OfficialWorkspaceFilesApi['search'];
     /** Source-level, read-only selection before a conversation exists; never a serving-Host filesystem fallback. */
     directories(request: SourceDirectoryRequest, signal?: AbortSignal): Promise<RemoteResult<SourceDirectoryListing>>;
     resolve(request: Request<'resolve'>, signal?: AbortSignal): Promise<RemoteResult<SourceWorkspaceDescription>>;
@@ -80,7 +93,7 @@ export interface SourceWorkspaceApi extends OfficialWorkspaceFilesApi {
     readDocumentBytes(request: Request<'readDocumentBytes'>, signal?: AbortSignal): Promise<RemoteResult<WorkspaceFileBytes>>;
     inspect(request: Request<'inspect'>, signal?: AbortSignal): Promise<RemoteResult<WorkspaceEntry | null>>;
     search(request: Request<'search'>, signal?: AbortSignal): Promise<RemoteResult<readonly WorkspaceEntry[]>>;
-    git(request: Request<'git'>, signal?: AbortSignal): Promise<RemoteResult<{ stdout: string; stderr: string; exitCode: number }>>;
+    git(request: Request<'git'>, signal?: AbortSignal): Promise<RemoteResult<WorkspaceGitResult>>;
     uploadInputs?(request: Request<'uploadInputs'>, signal?: AbortSignal): Promise<RemoteResult<{ input: SourceUploadInput[] }>>;
     beginUpload(request: Request<'beginUpload'>, signal?: AbortSignal): Promise<RemoteResult<WorkspaceUploadTransfer>>;
     uploadStatus(request: Request<'uploadStatus'>, signal?: AbortSignal): Promise<RemoteResult<WorkspaceUploadStatus>>;
@@ -96,6 +109,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     interface TypertRemoteMap {
         'sourceWorkspace/directories': SourceWorkspaceApi['directories'];
         'sourceWorkspace/resolve': SourceWorkspaceApi['resolve'];
+        'sourceWorkspace/searchFiles': SourceWorkspaceApi['searchFiles'];
         'sourceWorkspace/read': SourceWorkspaceApi['read'];
         'sourceWorkspace/readBytes': SourceWorkspaceApi['readBytes'];
         'sourceWorkspace/stat': SourceWorkspaceApi['stat'];
@@ -105,6 +119,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
         'sourceWorkspace/readDocumentBytes': SourceWorkspaceApi['readDocumentBytes'];
         'sourceWorkspace/inspect': SourceWorkspaceApi['inspect'];
         'sourceWorkspace/search': SourceWorkspaceApi['search'];
+        'sourceWorkspace/repositories': SourceWorkspaceApi['repositories'];
         'sourceWorkspace/git': SourceWorkspaceApi['git'];
         'sourceWorkspace/uploadInputs': NonNullable<SourceWorkspaceApi['uploadInputs']>;
         'sourceWorkspace/beginUpload': SourceWorkspaceApi['beginUpload'];
@@ -148,12 +163,13 @@ const uploadTransfer = z.strictObject({ uploadId: id, target: workspaceTargetSch
 const uploadResult = workspaceMutationResultSchema(uploadReceipt);
 const uploadStatus = z.discriminatedUnion('state', [z.strictObject({ state: z.literal('uploading'), transfer: uploadTransfer }),
     z.strictObject({ state: z.literal('finished'), result: uploadResult }), z.strictObject({ state: z.literal('cancelled') })]);
-const results = { directories: codec('sourceDirectories', sourceDirectoryListing), resolve: codec('description', description), openDocument: codec('document', document), readDocumentBytes: bytes,
+const results = { repositories: codec('repositories',repositories), directories: codec('sourceDirectories', sourceDirectoryListing), resolve: codec('description', description), openDocument: codec('document', document), readDocumentBytes: bytes,
     inspect: codec('entry', entry.nullable()), search: codec('entries', z.array(entry)),
-    git: codec('git', z.strictObject({ stdout: z.string(), stderr: z.string(), exitCode: z.number().int() })),
+    git: codec('git', workspaceGitResultSchema),
     uploadInputs: codec('uploadInputs', z.strictObject({ input: z.array(z.discriminatedUnion('type', [
         z.strictObject({ type: z.literal('text'), text: z.string().max(32_768), text_elements: z.array(z.never()).max(0) }),
         z.strictObject({ type: z.literal('localImage'), path: id }),
+        z.strictObject({ type: z.literal('file'), path: id, name: z.string().max(1024).optional() }),
     ])).max(100) })),
     beginUpload: codec('beginUpload', uploadTransfer), uploadStatus: codec('uploadStatus', uploadStatus),
     appendUpload: codec('appendUpload', z.strictObject({ receivedBytes: nonnegative })),
@@ -164,9 +180,21 @@ const results = { directories: codec('sourceDirectories', sourceDirectoryListing
 };
 export const SOURCE_WORKSPACE_REMOTE: TypertRemoteContribution = {
     package: 'hapi-dsh', descriptors: [
-        ...FILES_REMOTE.descriptors.map((value): InvocationDescriptor => ({ ...value, id: `hapi-dsh#sourceWorkspace/${value.method}`,
-            service: 'sourceWorkspace', namespace: 'sourceWorkspace', parameters: value.parameters.map((parameter, index) => index === 0
-                ? { name: 'sessionId', wire: parameter.wire, source: 'json', codec: parameter.codec } : parameter) })),
+        // Keep the official RC2 wire codecs and stream modes. Only the session lookup
+        // becomes an authenticated source binding, resolved by SourceWorkspaceService.
+        ...forgeMethods.map((method):InvocationDescriptor => {
+            const row = FORGE_REMOTE.descriptors.find(d=>d.method===method)!;
+            return {id:'hapi-dsh#sourceWorkspace/'+method,service:'sourceWorkspace',namespace:'sourceWorkspace',method,
+                invocation:{kind:'direct'}, cancellation:{parameter:'signal'}, ...(row.mode ? {mode:row.mode}:{}),
+                parameters:[{name:'repository',wire:'repository',source:'json',codec:codec('checkout',checkout)},...row.parameters.slice(1)],result:row.result};
+        }),
+        // Preserve the document search RPC. RC2 Files has a different request and result codec.
+        ...FILES_REMOTE.descriptors.map((value): InvocationDescriptor => {
+            const method = value.method === 'search' ? 'searchFiles' : value.method;
+            return { ...value, method, id: `hapi-dsh#sourceWorkspace/${method}`,
+                service: 'sourceWorkspace', namespace: 'sourceWorkspace', parameters: value.parameters.map((parameter, index) => index === 0
+                    ? { name: 'sessionId', wire: parameter.wire, source: 'json', codec: parameter.codec } : parameter) };
+        }),
         ...(Object.keys(sourceWorkspaceInputs) as Array<keyof typeof sourceWorkspaceInputs>).map((method): InvocationDescriptor => ({
             id: `hapi-dsh#sourceWorkspace/${method}`, service: 'sourceWorkspace', namespace: 'sourceWorkspace', method,
             invocation: { kind: 'direct' }, cancellation: { parameter: 'signal' },
@@ -198,6 +226,7 @@ export function sourceWorkspaceProxy(api: SourceWorkspaceApi, description: Sourc
         read: (path, range, access) => invoke('read', access, () => api.read(sessionId, path, range, access.signal)),
         readBytes: (path, options, access) => invoke('read', access, () => api.readBytes(sessionId, path, options, access.signal)),
         stat: (path, access) => invoke('read', access, () => api.stat(sessionId, path, access.signal)),
+        search: (request, access) => invoke('read', access, () => api.searchFiles(sessionId, request, access.signal)),
         list: (path, access) => invoke('list', access, () => api.list(sessionId, path, access.signal)),
         async *changes(path, access) {
             access.signal.throwIfAborted(); await access.assertAllowed(binding.target, 'watch');

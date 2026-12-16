@@ -73,7 +73,7 @@ export class SourceAttachmentWireError extends Error {
  */
 export function decodeSourceAttachmentValue(value: unknown): {
   attachment: ImageAttachmentRef
-  data: Uint8Array
+  data: Uint8Array<ArrayBuffer>
 } {
   const parsed = sourceHistoryAttachmentValueSchema.safeParse(value)
   if (!parsed.success) throw new SourceAttachmentWireError('The source attachment response is not a valid image value')

@@ -1,12 +1,13 @@
 /** Internal source-workspace services. Authentication comes from the current Gateway invocation. */
 import type { WorkspaceByteReadOptions, WorkspaceDirectoryListing, WorkspaceFileBytes, WorkspaceFileRange,
-    WorkspaceFileStat, WorkspaceFileText, WorkspaceFileWatchFrame } from '@deepseek-ai/dsh-api-workspace-files/types';
+    WorkspaceFileSearchRequest, WorkspaceFileSearchResult, WorkspaceFileStat, WorkspaceFileText, WorkspaceFileWatchFrame } from '@deepseek-ai/dsh-api-workspace-files/types';
 import type { TerminalCreateRequest, TerminalEnvironment, TerminalFrame, TerminalInput, TerminalRetentionFrame,
     TerminalShell, WebTerminalId, WebTerminalInfo } from '@deepseek-ai/dsh-api-terminal-controller/types';
 import type { FileUploadValue, ImageUploadValue } from '@deepseek-ai/dsh-client-file-upload/types';
 import type { RemoteUplinkWindow } from '@deepseek-ai/dsh-typert-protocol';
 import type { SourceRoute } from '../shared/source-capability.ts';
-import type { NativeTextFormat, WorkspaceDocumentRef, WorkspaceFileManageRequest, WorkspaceFileSaveRequest,
+import type { NativeForge } from './native-forge.ts';
+import type { WorkspaceGitQuery, WorkspaceGitResult, NativeTextFormat, WorkspaceDocumentRef, WorkspaceFileManageRequest, WorkspaceFileSaveRequest,
     WorkspaceResource, WorkspaceTarget, WorkspaceUploadChunk, WorkspaceUploadDestination, WorkspaceUploadRequest,
     WorkspaceUploadStart } from '../workbench-types.ts';
 
@@ -14,6 +15,8 @@ export type WorkspaceAction = 'read' | 'list' | 'watch' | 'save' | 'manage' | 'u
 
 /** Server-created call authority; none of these fields is accepted from a workspace request body. */
 export interface WorkspaceAccess {
+    readonly gitOwner?: boolean;
+    readonly forge?: NativeForge | undefined;
     /** Authenticated account/storage namespace, safe for cache and draft partitioning. */
     readonly scope: string;
     /** Request/peer/revocation cancellation. A cancelled view does not dispose a terminal owner. */
@@ -34,6 +37,7 @@ export interface WorkspaceBinding {
 
 /** The official read-only Files results and path rules apply unchanged. */
 export interface WorkspaceReadService {
+    search(request: WorkspaceFileSearchRequest, access: WorkspaceAccess): Promise<WorkspaceFileSearchResult>;
     read(path: string, range: WorkspaceFileRange, access: WorkspaceAccess): Promise<WorkspaceFileText>;
     readBytes(path: string, options: WorkspaceByteReadOptions, access: WorkspaceAccess): Promise<WorkspaceFileBytes>;
     stat(path: string, access: WorkspaceAccess): Promise<WorkspaceFileStat>;
@@ -70,8 +74,7 @@ export interface WorkspaceDocumentService {
     bytes(document: WorkspaceDocumentRef, options: WorkspaceByteReadOptions, access: WorkspaceAccess): Promise<WorkspaceFileBytes>;
     inspect(path: string, access: WorkspaceAccess): Promise<WorkspaceEntry | null>;
     search(query: string, limit: number, access: WorkspaceAccess): Promise<readonly WorkspaceEntry[]>;
-    git(request: { kind: 'status' | 'numstat' | 'diff'; path?: string; staged?: boolean },
-        access: WorkspaceAccess): Promise<{ stdout: string; stderr: string; exitCode: number }>;
+    git(request: WorkspaceGitQuery, access: WorkspaceAccess): Promise<WorkspaceGitResult>;
 }
 
 /** Unknown outcomes are reconciled by operation identity; callers never blindly repeat a mutation. */
@@ -137,6 +140,7 @@ export interface WorkspaceTerminalService {
     environment(access: WorkspaceAccess): Promise<TerminalEnvironment>;
     shells(access: WorkspaceAccess): Promise<TerminalShell[]>;
     list(access: WorkspaceAccess): Promise<WebTerminalInfo[]>;
+    watch(access: WorkspaceAccess): AsyncIterable<WebTerminalInfo[]>;
     create(request: TerminalCreateRequest, access: WorkspaceAccess): Promise<WebTerminalInfo>;
     retain(id: WebTerminalId, access: WorkspaceAccess): AsyncIterable<TerminalRetentionFrame>;
     attach(id: WebTerminalId, input: AsyncIterable<TerminalInput>, access: WorkspaceAccess,

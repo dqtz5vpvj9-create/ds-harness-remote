@@ -4,7 +4,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { z } from 'zod';
 import { readNativeMetadata, readNativeLifecycles, readNativeQuestions, NativeMetadataIndexMissing, type NativeLifecycleRequest, type NativeMetadataPage, type NativeMetadataRequest, type NativeQuestionsRequest, type NativeQuestionsPage } from './codex-metadata-core.mjs';
 import { NativeHistorySearch, NativeSearchError, type NativeHistorySearchPage, type NativeHistorySearchRequest } from './codex-search-core.mjs';
-import { SourceError, waitFor } from './errors.ts';
+import { isProgrammingCrash, SourceError, waitFor } from './errors.ts';
 import type { DirectCodexConfig, SourceTurnSummary } from './protocol.ts';
 
 export type NativeTurnDirectory = Array<Omit<SourceTurnSummary, 'title'> & { title?: string | undefined }>;
@@ -68,10 +68,11 @@ export class NativeMetadataReader {
         child.once('error', lost); child.once('close', lost); child.stdin.on('error', lost);
         child.stdout.on('data', (chunk: Buffer) => {
             buffer += decoder.write(chunk);
-            if (Buffer.byteLength(buffer) > 2 * 1024 * 1024) { lost(); child.kill(); return; }
             let newline: number;
             while ((newline = buffer.indexOf('\n')) >= 0) {
                 const line = buffer.slice(0, newline); buffer = buffer.slice(newline + 1);
+                if (Buffer.byteLength(line) > 2 * 1024 * 1024) { lost(); child.kill(); return; }
+                if (!line.trim()) continue;
                 try {
                     const message = JSON.parse(line) as { id: number; result?: unknown; error?: string; errorKind?: string; searchCode?: string };
                     const pending = channel.pending.get(message.id);
@@ -83,6 +84,7 @@ export class NativeMetadataReader {
                     else pending.resolve(message.result);
                 } catch { lost(); child.kill(); return; }
             }
+            if (Buffer.byteLength(buffer) > 2 * 1024 * 1024) { lost(); child.kill(); return; }
         });
         return channel;
     }
@@ -123,7 +125,9 @@ export class NativeMetadataReader {
                     const abort = (): void => {
                         // Retire only this bounded read, not the shared source
                         // helper or its other readers. Older helpers ignore it.
-                        if ('kind' in request) channel.child.stdin.write(JSON.stringify({ cancel: id }) + '\n', () => {});
+                        if ('kind' in request && !channel.closing && !channel.child.stdin.destroyed) {
+                            channel.child.stdin.write(JSON.stringify({ cancel: id }) + '\n', () => {});
+                        }
                         finish(signal.reason);
                     };
                     const timer = setTimeout(() => {
@@ -146,10 +150,11 @@ export class NativeMetadataReader {
             return page;
         } catch (error) {
             signal.throwIfAborted();
+            if (isProgrammingCrash(error)) throw error;
             if (error instanceof NativeMetadataIndexMissing) throw new MissingNativeMetadataIndex();
             if (error instanceof NativeSearchError) throw new SourceError(error.code, error.message);
             if (error instanceof SourceError) throw error;
-            if (!this.config.historyMetadata && error instanceof Error) throw new SourceError('HISTORY_UNAVAILABLE', error.message);
+            if (!this.config.historyMetadata && error instanceof Error) throw new SourceError('HISTORY_UNAVAILABLE', error.message, undefined, { cause: error });
             throw unavailable();
         }
     }

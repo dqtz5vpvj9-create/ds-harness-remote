@@ -4,12 +4,15 @@ import { TYPERT_REMOTE as TERMINAL_REMOTE } from '@deepseek-ai/dsh-api-terminal-
 import '@deepseek-ai/dsh-api-terminal-controller/remote';
 import type { InvocationDescriptor, TypertRemoteContribution, TypertRemoteNamespaceMap } from '@deepseek-ai/dsh-typert-protocol';
 
-export type SourceTerminalApi = TypertRemoteNamespaceMap['terminal'];
+const sourceMethods = ['environment', 'shells', 'list', 'watch', 'handBack', 'create', 'retain', 'attach', 'rename', 'close'] as const;
+export type SourceTerminalApi = Pick<TypertRemoteNamespaceMap['terminal'], typeof sourceMethods[number]>;
 declare module '@deepseek-ai/dsh-typert-protocol' {
     interface TypertRemoteNamespaceMap { sourceTerminal: SourceTerminalApi }
     interface TypertRemoteMap {
         'sourceTerminal/environment': SourceTerminalApi['environment'];
         'sourceTerminal/shells': SourceTerminalApi['shells'];
+        'sourceTerminal/watch': SourceTerminalApi['watch'];
+        'sourceTerminal/handBack': SourceTerminalApi['handBack'];
         'sourceTerminal/list': SourceTerminalApi['list'];
         'sourceTerminal/create': SourceTerminalApi['create'];
         'sourceTerminal/retain': SourceTerminalApi['retain'];
@@ -19,7 +22,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     }
 }
 export const SOURCE_TERMINAL_REMOTE: TypertRemoteContribution = {
-    package: 'hapi-dsh', descriptors: TERMINAL_REMOTE.descriptors.map((value): InvocationDescriptor => {
+    package: 'hapi-dsh', descriptors: TERMINAL_REMOTE.descriptors.filter(row => sourceMethods.some(method => method === row.method)).map((value): InvocationDescriptor => {
         const { scope: _agentScope, ...direct } = value;
         return { ...direct, id: `hapi-dsh#sourceTerminal/${value.method}`, service: 'sourceTerminal', namespace: 'sourceTerminal',
         parameters: value.parameters.map((parameter, index) => index === 0

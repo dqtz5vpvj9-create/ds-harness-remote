@@ -6,6 +6,8 @@ export interface SourceCatalogState {
     sessions?: SourceSession[];
     online?: boolean;
     error?: SourceError;
+    lastErrorCode?: string | undefined;
+    lastErrorMessage?: string | undefined;
     pending?: Promise<void>;
     nextRefresh: number;
 }

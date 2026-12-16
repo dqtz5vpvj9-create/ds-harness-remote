@@ -1,3 +1,4 @@
+import { NativeTurnChanges } from '../src/remote/turn-changes.ts';
 import { tmpdir } from 'node:os';
 import { nativeMetadataFixture, sliceNativeEntries } from './fixtures/hhpi-native-metadata.ts';
 /** Real DirectCodexAdapter, native history projection and persistent source index.
@@ -15,7 +16,7 @@ const previous: NativeTurn = { id: 'previous-turn', status: 'completed', started
 const current: NativeTurn = { id: 'current-turn', status: 'completed', startedAt: 3, completedAt: 4, items: [] };
 const finalText = 'Final body accepted after native persistence catches up.';
 
-async function fixture(t: TestContext, older: NativeTurn[]) {
+async function fixture(t: TestContext, older: NativeTurn[], changes?: NativeTurnChanges) {
     t.mock.timers.enable({ apis: ['setInterval'] });
     const privateHome = await mkdtemp(join(tmpdir(), 'hhpi-native-completion-'));
     let native: NativeThread = { id: 'original-thread', cwd: privateHome, createdAt: 1, updatedAt: 2,
@@ -26,6 +27,8 @@ async function fixture(t: TestContext, older: NativeTurn[]) {
     let holdNextTurnPage = false;
     const itemsFor = (turnId: string): NativeItemEntry[] => turnId === current.id ? [
                     { turnId, item: { id: 'question', type: 'userMessage', content: [{ type: 'text', text: 'Synthetic current prompt' }] }, startedAtMs: 3000 },
+                    ...changes ? [{ turnId, item: { id: 'edit', type: 'commandExecution' as const,
+                        command: 'echo fixture', cwd: privateHome, aggregatedOutput: 'fixture', status: 'completed' as const }, completedAtMs: 3400 }] : [],
                     { turnId, item: { id: 'answer', type: 'agentMessage', text: finalText }, startedAtMs: 3500, completedAtMs: 4000 },
                 ] : [{ turnId, item: { id: 'previous-answer', type: 'agentMessage', text: 'Earlier completed answer.' }, completedAtMs: 2000 }];
     const metadata = nativeMetadataFixture(() => visibleTurns.map(turn => ({ turn, items: itemsFor(turn.id).map(entry => entry.item) })));
@@ -58,7 +61,7 @@ async function fixture(t: TestContext, older: NativeTurn[]) {
             throw new Error(`Unexpected native completion operation: ${method}`);
         },
     } as unknown as CodexRpc;
-    const adapter = new DirectCodexAdapter({ id: 'native', machineId: 'synthetic-machine', engine: 'codex' }, join(privateHome, 'source'), { rpc, readMetadata });
+    const adapter = new DirectCodexAdapter({ id: 'native', machineId: 'synthetic-machine', engine: 'codex' }, join(privateHome, 'source'), { rpc, readMetadata, changes });
     t.after(async () => { release.resolve(); await adapter.dispose(); await rm(privateHome, { recursive: true, force: true }); });
     const [session] = await adapter.list(); assert.ok(session);
     const read = () => adapter.read({ sessionId: session.id, limit: 100 });
@@ -109,3 +112,27 @@ for (const [description, older] of [['empty native turn page', []], ['only an ol
             'after terminal history is accepted an idle source must stop polling');
     });
 }
+
+test('only a live Codex turn with a persisted result gets a review link, not a replayed history turn', async t => {
+    let starts = 0;
+    const changes = new NativeTurnChanges(() => {
+        starts++;
+        return { ready: async () => {}, dispose() {}, finish: async () => ({ seq: 44, total: 1, added: 3, deleted: 0 }) };
+    });
+    const f = await fixture(t, [previous], changes);
+    assert.equal(starts, 0);
+    f.completeBeforeHistory();
+    const polling = f.poll();
+    await f.started;
+    f.catchUp(); await polling; await flush();
+    await f.poll(); await f.poll();
+    const page = await f.read();
+    const projected = await changes.project(page.session, page.epoch, page.entries);
+    assert.equal(starts, 1);
+    const ends = projected.filter(e => e.event.type === 'turn/end');
+    assert.equal(ends.length, 2);
+    assert.equal(Reflect.has(ends[0]!.event, 'workspaceChanges'), false);
+    assert.equal(Reflect.get(ends[1]!.event, 'workspaceChanges')?.seq, 44);
+    assert.ok(!page.entries.some(e => Reflect.has(e.event, 'workspaceChanges')));
+    changes.dispose();
+});

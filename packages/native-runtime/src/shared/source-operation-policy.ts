@@ -4,8 +4,14 @@ import { sourceIsOffline } from './source-connectivity.ts'
 export function operationRefusal(session: SourceSession | undefined, operation: SourceOperation): string | undefined {
   if (!session || sourceIsOffline(session)) return 'Reconnect before controlling the original native operation.'
   if (!session.capabilities[operation.kind]) return `The source does not support ${operation.kind}.`
-  if ((operation.kind === 'steer' || operation.kind === 'cancel') && (!operation.turnId || session.activeTurnId !== operation.turnId))
-    return 'The original native turn is no longer active. No replacement turn was controlled.'
+  if (operation.kind === 'steer' || operation.kind === 'cancel') {
+    const clientTerminalWithoutTurnId = session.capabilities.queueOwner === 'client'
+      && session.status === 'running'
+      && !session.activeTurnId
+      && !operation.turnId
+    if (!clientTerminalWithoutTurnId && (!operation.turnId || session.activeTurnId !== operation.turnId))
+      return 'The original native turn is no longer active. No replacement turn was controlled.'
+  }
   if (operation.kind === 'approve' && (!operation.requestId || !session.pendingRequests.some(request => request.id === operation.requestId)))
     return 'The original native approval is no longer available.'
   return undefined

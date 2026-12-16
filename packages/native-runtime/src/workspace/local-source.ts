@@ -3,6 +3,7 @@ import { Context } from '@deepseek-ai/cordis';
 import TerminalController from '@deepseek-ai/dsh-api-terminal-controller';
 import LocalSubprocessRuntime from '@deepseek-ai/dsh-subprocess-local';
 import BrowseDirectoryPicker, { raceAbort } from '@deepseek-ai/dsh-host-directory-picker-browse';
+import { createNativeWorktree, isCheckoutRoot } from './native-worktree.ts';
 import { stat } from 'node:fs/promises';
 import { SourceError } from '../remote/errors.ts';
 import { SourceAttachments } from './source-attachments.ts';
@@ -93,6 +94,7 @@ export function installLocalSourceWorkspaces(ctx: Context, gateway: SourceGatewa
         const unregister = gateway.registerWorkspace({
             source: { sourceId: source.id, machineId: source.machineId, engine: source.engine },
             workspaceId: `local-system:${source.id}`, pathStyle: process.platform === 'win32' ? 'win32' : 'posix', signal: lifetime.signal,
+            createWorktree: createNativeWorktree,
             async directories(path, signal) {
                 // At most 26 drive roots, no directory recursion or extra file reads.
                 // The official picker owns path validation and the bounded child listing.
@@ -100,7 +102,7 @@ export function installLocalSourceWorkspaces(ctx: Context, gateway: SourceGatewa
                 const roots = await directoryRoots(signal);
                 const currentRoot = listing.crumbs[0];
                 if (currentRoot && !roots.some(root => root.path === currentRoot.path)) roots.push(currentRoot);
-                return { listing, roots };
+                return { listing, roots, ...(await isCheckoutRoot(listing.path) ? { worktree: true } : {}) };
             },
             async create(binding, owner) { const workspace = files.workspace(binding); return { ...workspace, documents: attachments.documents(binding, workspace.documents), uploads: uploads.workspace(binding), terminals: await terminals.forWorkspace(binding, owner) }; },
             async dispose() {

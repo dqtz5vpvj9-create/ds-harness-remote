@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import WebSocket from 'ws';
 import { SourceError, waitFor } from './errors.ts';
 import type { DirectCodexConfig } from './protocol.ts';
+import { recordWideRpcStart } from './wide-trace.ts';
 
 export interface NativeNotification { method: string; params: Record<string, unknown> }
 export interface NativeRequest extends NativeNotification { id: string | number; generation: number }
@@ -88,7 +89,8 @@ export class CodexRpc {
             const unix = this.config.endpoint.startsWith('unix://');
             const socketBinding = async (): Promise<string> => {
                 const path = this.config.endpoint!.slice(7), stat = await lstat(path, { bigint: true });
-                if (!stat.isSocket() || Number(stat.uid) !== process.getuid?.() || (Number(stat.mode) & 0o077) !== 0) {
+                if (!stat.isSocket() || (typeof process.getuid === 'function' && Number(stat.uid) !== process.getuid())
+                    || (process.platform !== 'win32' && (Number(stat.mode) & 0o077) !== 0)) {
                     throw new SourceError('TARGET_UNAVAILABLE', 'The native Unix endpoint must be a private socket owned by this account.');
                 }
                 return JSON.stringify([path, String(stat.dev), String(stat.ino), String(stat.ctimeNs), String(stat.uid)]);
@@ -149,10 +151,17 @@ export class CodexRpc {
             }
             if (Buffer.byteLength(buffer) > MAX_FRAME) this.lost(connection);
         });
+        const flush = (): void => {
+            buffer += decoder.end();
+            if (buffer.trim()) this.receive(connection, buffer);
+            buffer = '';
+        };
+        child.stdout.once('end', flush);
+        child.stdout.once('close', flush);
         // Always drain stderr; it may contain source-local paths or model content and is never persisted in HHPI logs.
         child.stderr.resume();
         child.stdin.on('error', () => { this.lost(connection); });
-        child.on('exit', () => { this.lost(connection); });
+        child.on('close', () => { this.lost(connection); });
         child.on('error', () => { this.lost(connection); });
         await new Promise<void>((resolve, reject) => {
             child.once('spawn', resolve);
@@ -181,7 +190,14 @@ export class CodexRpc {
         const key = `${connection.generation}:${String(value.id)}`, pending = this.pending.get(key);
         if (!pending) return; // An individually cancelled read has no consumer; it does not cancel shared source work.
         this.pending.delete(key); clearTimeout(pending.timer);
-        if (record(value.error) && typeof value.error.code === 'number') pending.reject(new CodexRpcError(value.error.code, typeof value.error.message === 'string' ? value.error.message : 'The native app-server rejected this request.', value.error.data));
+        if ('error' in value && value.error !== undefined && value.error !== null) {
+            if (record(value.error) && typeof value.error.code === 'number') {
+                pending.reject(new CodexRpcError(value.error.code, typeof value.error.message === 'string' ? value.error.message : 'The native app-server rejected this request.', value.error.data));
+            } else {
+                const message = record(value.error) && typeof value.error.message === 'string' ? value.error.message : 'The native app-server returned an invalid error response.';
+                pending.reject(new SourceError(pending.write ? 'OUTCOME_UNKNOWN' : 'TARGET_UNAVAILABLE', message));
+            }
+        }
         else if ('result' in value) pending.resolve(value.result);
         else pending.reject(new SourceError(pending.write ? 'OUTCOME_UNKNOWN' : 'TARGET_UNAVAILABLE', 'The native app-server returned an invalid response.'));
     }
@@ -209,6 +225,8 @@ export class CodexRpc {
         });
         // Remove only this read's pending waiter. Never cancel or resend a native write on a browser disconnect.
         const abort = (): void => { const pending = this.pending.get(key); if (pending) { this.pending.delete(key); clearTimeout(pending.timer); pending.reject(signal!.reason); } };
+        const finishWide = recordWideRpcStart(`codex:${method}`);
+        void work.finally(() => { finishWide(); }).catch(() => {});
         if (signal && !write) { signal.addEventListener('abort', abort, { once: true }); void work.finally(() => { signal.removeEventListener('abort', abort); }).catch(() => {}); }
         return work;
     }
@@ -221,7 +239,11 @@ export class CodexRpc {
             throw error;
         }
         options.signal?.throwIfAborted();
-        return this.requestOn(this.connection!, method, params, options.write === true, options.signal) as Promise<T>;
+        const connection = this.connection;
+        if (!connection || connection.closed) {
+            throw new SourceError('TARGET_UNAVAILABLE', 'The native connection is not available. Nothing was dispatched.', 'not-dispatched');
+        }
+        return this.requestOn(connection, method, params, options.write === true, options.signal) as Promise<T>;
     }
     async respond(request: NativeRequest, result?: unknown, error?: { code: number; message: string }): Promise<void> {
         const connection = this.connection;

@@ -37,6 +37,7 @@ test('native command completion keeps action semantics, exit status and one stab
         if (result.event.type !== 'tool/result') throw new Error('Expected the validated result');
         assert.deepEqual(JSON.parse(textOf(result.event.data.message.content)), { output: 'Permission denied', exitCode: 2, durationMs: 75 });
         assert.equal(result.event.data.message.isError, true);
+        assert.equal(result.event.time, calls[0]!.event.time + 75, 'tool/result uses item.durationMs when completedAtMs is absent');
         history.acceptItem(session, 'turn', native, false);
         assert.deepEqual(entries(index), after, 'late started notifications cannot erase an exit code or completed output');
     } finally { index.dispose(); }
@@ -114,6 +115,9 @@ test('late image preparation enriches the existing user and read_image result wi
         history.acceptItems(session, [{ turnId: 'turn', item: view, startedAtMs: 2000, completedAtMs: 7000 }], true);
         const before = entries(index), seqs = before.map(value => value.event.seq);
         const call = before.find(value => value.event.type === 'tool/call')!;
+        const initialResult = before.find(value => value.event.type === 'tool/result')!;
+        assert.equal(call.event.time, 2000);
+        assert.equal(initialResult.event.time, 7000, 'tool/result uses completedAtMs so tool duration spans are non-zero');
         if (call.event.type !== 'tool/call') throw new Error('Expected read_image');
         assert.equal(call.event.data.name, 'read_image', 'the official read_image entry owns its attachment-gallery slot');
         assert.deepEqual(JSON.parse(call.event.data.arguments), { file_path: '/fixture/image.png' });

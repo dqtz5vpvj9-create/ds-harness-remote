@@ -73,6 +73,16 @@ export interface SourceCodexFacet {
   settings?: Record<string, unknown> | undefined
 }
 
+export interface SourceContextPressure {
+  pressureTokens?: number | undefined
+  contextWindow?: number | undefined
+}
+
+export interface SourceAvailableCommand {
+  name: string
+  description?: string | undefined
+}
+
 /** First-class ACP / CLI agent specialization facet (Antigravity, Claude). */
 export interface SourceAgentFacet {
   provider: string
@@ -80,6 +90,9 @@ export interface SourceAgentFacet {
   reasoningEffort?: string | undefined
   parentNativeId?: string | undefined
   agentRole?: string | undefined
+  mode?: string | undefined
+  contextPressure?: SourceContextPressure | undefined
+  availableCommands?: SourceAvailableCommand[] | undefined
 }
 
 export interface SourceSession extends SourceIdentity {
@@ -266,9 +279,21 @@ export interface NativePassthroughReply {
   result: unknown
 }
 
+export type SourceSyncTier = 'baseline' | 'lifecycle-bridged'
+
+export interface SourceCapabilityTraits {
+  steer: 'turn-boundary' | 'in-step-inject'
+  approval: 'preauthorized-only' | 'interactive-bridge'
+  externalSync: 'eventual-mtime' | 'lease-coordinated'
+  configApply: 'turn-boundary' | 'hot-apply'
+  continuation?: 'turn-respawn' | 'in-loop-continue' | undefined
+}
+
 export interface NativePassthroughCapabilities {
   protocolVersion: string
   runtime: string
+  syncTier?: SourceSyncTier | undefined
+  traits?: SourceCapabilityTraits | undefined
   methods: Record<string, 'read' | 'write'>
   unavailable: Record<string, string>
 }
@@ -326,6 +351,15 @@ export const sourceSessionSchema: z.ZodType<SourceSession> = z.strictObject({
     reasoningEffort: z.string().optional(),
     parentNativeId: z.string().optional(),
     agentRole: z.string().optional(),
+    mode: z.string().optional(),
+    contextPressure: z.strictObject({
+      pressureTokens: seq.optional(),
+      contextWindow: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
+    }).optional(),
+    availableCommands: z.array(z.strictObject({
+      name: z.string().min(1).max(256),
+      description: z.string().max(2048).optional(),
+    })).max(256).optional(),
   }).optional(),
   legacyOrigin: z.strictObject({ hubId: id, sessionId: id }).optional(),
 })

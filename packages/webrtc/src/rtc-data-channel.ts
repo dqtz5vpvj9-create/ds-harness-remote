@@ -189,6 +189,8 @@ export class RtcDataChannelTransport {
   private readonly filteredLocalCandidateTelemetry = emptyCandidateTelemetry()
   private readonly filteredCandidatePairTelemetry = emptyCandidateTelemetry()
   private lastBufferedAmount = 0
+  private sendChain: Promise<void> = Promise.resolve()
+  private sendingMultiFrame = 0
 
   constructor(options: RtcDataChannelTransportOptions) {
     this.role = options.role
@@ -252,18 +254,53 @@ export class RtcDataChannelTransport {
   }
 
   async send(data: Uint8Array): Promise<void> {
-    const channel = this.requireOpenChannel()
-    if (channel.readyState !== 'open') throw new Error('WebRTC data channel is not open.')
-    for (const frame of this.outgoing.encode(data)) {
-      try {
-        channel.send(toArrayBuffer(frame))
-      } catch (error) {
-        console.error('[rtc-send-error] bytes=' + frame.byteLength, error instanceof Error ? error.message : error)
-        throw error
+    // Serialize multi-frame sends so yielding between bursts never interleaves chunk frames
+    // and never starves the Node.js event loop under @roamhq/wrtc C++ send locks.
+    const frames = this.outgoing.encode(data)
+    if (frames.length <= 8 && this.sendingMultiFrame === 0) {
+      const channel = this.requireOpenChannel()
+      if (channel.readyState !== 'open') throw new Error('WebRTC data channel is not open.')
+      for (const frame of frames) {
+        try {
+          channel.send(toArrayBuffer(frame))
+        } catch (error) {
+          console.error('[rtc-send-error] bytes=' + frame.byteLength, error instanceof Error ? error.message : error)
+          throw error
+        }
       }
+      this.bytesSent += data.byteLength
+      this.armWatchdog(channel)
+      return
     }
-    this.bytesSent += data.byteLength
-    this.armWatchdog(channel)
+    this.sendingMultiFrame++
+    const run = this.sendChain.then(async () => {
+      const channel = this.requireOpenChannel()
+      if (channel.readyState !== 'open') throw new Error('WebRTC data channel is not open.')
+      const yieldTick = () => new Promise<void>(resolve => {
+        if (typeof setImmediate === 'function') setImmediate(resolve)
+        else setTimeout(resolve, 0)
+      })
+      for (let i = 0; i < frames.length; i++) {
+        if (this.closed || channel.readyState !== 'open') throw new Error('WebRTC data channel is not open.')
+        if (i > 0 && (i & 7) === 0) {
+          await yieldTick()
+          if (this.closed || channel.readyState !== 'open') throw new Error('WebRTC data channel is not open.')
+        }
+        const frame = frames[i]!
+        try {
+          channel.send(toArrayBuffer(frame))
+        } catch (error) {
+          console.error('[rtc-send-error] bytes=' + frame.byteLength, error instanceof Error ? error.message : error)
+          throw error
+        }
+      }
+      this.bytesSent += data.byteLength
+      this.armWatchdog(channel)
+    }).finally(() => {
+      this.sendingMultiFrame--
+    })
+    this.sendChain = run.catch(() => {})
+    return run
   }
 
   onMessage(handler: (data: Uint8Array) => void): () => void {

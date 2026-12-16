@@ -922,8 +922,8 @@ export interface AcpSessionArchivedData { backend: 'opencode'; sessionId: string
 
 export interface AgentAcpRespondParams {
   requestHandle: string
-  decision: 'allow-once' | 'reject-once' | 'cancel'
-  /** Optional structured answer for backend extension methods (ask_question / create_plan). */
+  decision: 'allow-once' | 'allow-always' | 'reject-once' | 'reject-always' | 'cancel'
+  /** Optional structured answer for backend extension methods (ask_question / create_plan / elicitation). */
   result?: unknown
 }
 

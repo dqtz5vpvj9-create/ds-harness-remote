@@ -64,7 +64,9 @@ function searchableText(item) {
 }
 function excerpt(text, query) {
     const normalized = text.trim().replace(/\s+/gu, ' '), chars = Array.from(normalized);
-    const lowered = normalized.toLowerCase(), found = lowered.indexOf(query.toLowerCase());
+    const needle = query.trim().replace(/\s+/gu, ' ').toLowerCase();
+    if (!needle) return undefined;
+    const lowered = normalized.toLowerCase(), found = lowered.indexOf(needle);
     if (found < 0) return undefined;
     // Lowercasing may expand a Unicode character. Map its UTF-16 span back to
     // the real text before taking the bounded snippet.
@@ -72,7 +74,7 @@ function excerpt(text, query) {
     for (let at = 0; at < chars.length; at++) {
         const end = offset + chars[at].toLowerCase().length;
         if (offset <= found && end > found) first = at;
-        if (end >= found + query.toLowerCase().length) { last = at + 1; break; }
+        if (end >= found + needle.length) { last = at + 1; break; }
         offset = end;
     }
     const start = Math.max(0, first - 48), end = Math.min(chars.length, last + 96);
@@ -102,6 +104,7 @@ export class NativeHistorySearch {
         let state, history, session;
         try {
             state = new DatabaseSync(join(selected.home, 'state_5.sqlite'), { readOnly: true });
+            state.exec('PRAGMA busy_timeout = 5000');
             try { history = openNativeMetadata(selected.home); } catch (error) { if (!(error instanceof NativeMetadataIndexMissing)) throw error; }
             const generation = databaseIdentity(selected.home, state, history);
             const input = request.params.cursor;

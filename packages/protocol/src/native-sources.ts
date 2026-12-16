@@ -1,7 +1,7 @@
 /** Existing source-owned Typert API, carried unchanged over Harness Remote.
  * This is a routing contract, not a declaration that a Host has each service. */
 export const NATIVE_SOURCE_CALLS = [
-  'hhpi/catalog', 'hhpi/resolve', 'hhpi/read', 'hhpi/operate', 'hhpi/receipt',
+  'hhpi/catalog', 'hhpi/catalogDelta', 'hhpi/resolve', 'hhpi/read', 'hhpi/operate', 'hhpi/receipt',
   'hhpi/create', 'hhpi/resource', 'hhpi/upload', 'hhpi/nativeCapabilities',
   'hhpi/nativeCall', 'hhpi/nativeReceipt', 'hhpi/nativeReply', 'hhpi/nativeEvents',
   'sourceWorkspace/directories', 'sourceWorkspace/resolve', 'sourceWorkspace/read',
@@ -31,7 +31,7 @@ const responseRetryReads = new Set<string>([
   'session/search', 'session/modelCatalog', 'workspaceFiles/list', 'workspaceFiles/stat',
   'workspaceFiles/read', 'workspaceFiles/readBytes', 'workspaceFiles/readAll', 'workspaceFiles/readRelated',
   'officeToPdf/render', 'officeToPdf/generation',
-  'hhpi/catalog', 'hhpi/resolve', 'hhpi/read', 'hhpi/receipt', 'hhpi/resource',
+  'hhpi/catalog', 'hhpi/catalogDelta', 'hhpi/resolve', 'hhpi/read', 'hhpi/receipt', 'hhpi/resource',
   'hhpi/nativeCapabilities', 'hhpi/nativeReceipt', 'hhpi/nativeEvents',
   'sourceWorkspace/directories', 'sourceWorkspace/resolve', 'sourceWorkspace/read',
   'sourceWorkspace/readBytes', 'sourceWorkspace/stat', 'sourceWorkspace/list',

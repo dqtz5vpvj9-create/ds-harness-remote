@@ -226,3 +226,117 @@ test('opening an existing index backfills turn summaries and tracks revisions an
         assert.deepEqual(index.read({ sessionId: session.id }).turns, []);
     } finally { index.dispose(); await rm(directory, { recursive: true, force: true }); }
 });
+
+test('locatePosition enforces strict (turnId, itemId) pair matching without cross-turn bleed or turn fallback', () => {
+    const index = new SourceEventIndex(':memory:', session);
+    try {
+        index.edit(session, () => {
+            index.put('t1-start', { type: 'turn/start', data: { turn: 1 }, time: 1 });
+            index.put('t1-u', { type: 'user/message', surfaceOp: 'append', data: { id: 'shared-id', role: 'user', content: [{ type: 'text', text: 't1 user' }], source: { kind: 'user' } }, time: 2 }, ['t1-start']);
+            index.put('t1-a', { type: 'assistant/message', surfaceOp: 'append', data: { turn: 1, step: 1, message: { id: 'only-in-t1', role: 'assistant', content: [{ type: 'text', text: 't1 reply' }], source: { kind: 'model', provider: 'test', model: 'm' } }, stream: [] }, time: 3 }, ['t1-start']);
+            index.put('t1-end', { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } }, time: 4 }, ['t1-start']);
+            index.put('t2-start', { type: 'turn/start', data: { turn: 2 }, time: 5 });
+            index.put('t2-u', { type: 'user/message', surfaceOp: 'append', data: { id: 'shared-id', role: 'user', content: [{ type: 'text', text: 't2 user' }], source: { kind: 'user' } }, time: 6 }, ['t2-start']);
+            index.put('t2-a', { type: 'assistant/message', surfaceOp: 'append', data: { turn: 2, step: 1, message: { id: 'only-in-t2', role: 'assistant', content: [{ type: 'text', text: 't2 reply' }], source: { kind: 'model', provider: 'test', model: 'm' } }, stream: [] }, time: 7 }, ['t2-start']);
+            index.put('t2-end', { type: 'turn/end', data: { turn: 2, reason: { kind: 'completed' } }, time: 8 }, ['t2-start']);
+        });
+        assert.equal(index.locatePosition({ turnId: 'turn:1', itemId: 'shared-id' }), index.sequence('t1-u'));
+        assert.equal(index.locatePosition({ turnId: 'turn:2', itemId: 'shared-id' }), index.sequence('t2-u'));
+        assert.equal(index.locatePosition({ turnId: 'turn:2', itemId: 'only-in-t2' }), index.sequence('t2-a'));
+        // Item exists only in turn 1 -> querying under turn 2 MUST return undefined!
+        assert.equal(index.locatePosition({ turnId: 'turn:2', itemId: 'only-in-t1' }), undefined);
+        // Non-existent item in an existing turn MUST return undefined (never fall back to turn's first message)!
+        assert.equal(index.locatePosition({ turnId: 'turn:2', itemId: 'nonexistent-item' }), undefined);
+        // Turn-only lookup (without itemId) resolves to the canonical renderable turn anchor (user/message),
+        // matching pagingIndex.turns even when user/message omits data.turn.
+        assert.equal(index.locatePosition({ turnId: 'turn:2' }), index.sequence('t2-u'));
+        // Turn-only lookup after user prompt arrives and before assistant replies must NOT degrade to turn/start.
+        index.edit(session, () => {
+            index.put('t3-start', { type: 'turn/start', data: { turn: 3 }, time: 9 });
+            index.put('t3-u', { type: 'user/message', surfaceOp: 'append', data: { id: 'u3', role: 'user', content: [{ type: 'text', text: 't3 user pending reply' }], source: { kind: 'user' } }, time: 10 }, ['t3-start']);
+        });
+        assert.equal(index.locatePosition({ turnId: 'turn:3' }), index.sequence('t3-u'));
+    } finally { index.dispose(); }
+});
+
+test('locatePosition requires exact seq match, matching turn, and no conflicting explicit item ID for synthetic item:<N>', () => {
+    const index = new SourceEventIndex(':memory:', session);
+    try {
+        index.edit(session, () => {
+            index.put('1', { type: 'turn/start', data: { turn: 1 }, time: 1 }); // seq 1
+            index.put('2', { type: 'user/message', surfaceOp: 'append', data: { role: 'user', content: [{ type: 'text', text: 'no explicit id' }], source: { kind: 'user' } }, time: 2 }, ['1']); // seq 2 (no explicit id)
+            index.put('3', { type: 'assistant/message', surfaceOp: 'append', data: { turn: 1, step: 1, message: { id: 'explicit-msg-3', role: 'assistant', content: [{ type: 'text', text: 'has explicit msg id' }], source: { kind: 'model', provider: 'test', model: 'm' } }, stream: [] }, time: 3 }, ['1']); // seq 3 (explicit message.id)
+            index.put('4', { type: 'tool/call', data: { turn: 1, step: 1, callId: 'call-4', name: 'bash', arguments: '{}' }, time: 4 }, ['1']); // seq 4 (explicit callId)
+            index.put('5', { type: 'user/message', surfaceOp: 'append', data: { id: 'explicit-user-5', role: 'user', content: [{ type: 'text', text: 'explicit data.id' }], source: { kind: 'user' } }, time: 5 }, ['1']); // seq 5 (explicit data.id)
+            index.put('6', { type: 'assistant/message', surfaceOp: 'append', data: { turn: 1, step: 1, message: { id: 'explicit-msg-6', role: 'assistant', content: [{ type: 'text', text: 'seq 6' }], source: { kind: 'model', provider: 'test', model: 'm' } }, stream: [] }, time: 6 }, ['1']); // seq 6
+            index.put('7', { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } }, time: 7 }, ['1']); // seq 7
+            index.put('8', { type: 'turn/start', data: { turn: 2 }, time: 8 }); // seq 8
+            index.put('9', { type: 'user/message', surfaceOp: 'append', data: { role: 'user', content: [{ type: 'text', text: 'turn 2 no id' }], source: { kind: 'user' } }, time: 9 }, ['8']); // seq 9 (turn 2, no explicit id)
+        });
+        // Valid synthetic match: row at seq 2 has no explicit item ID and belongs to turn:1
+        assert.equal(index.locatePosition({ turnId: 'turn:1', itemId: 'item:2' }), 2);
+        // Wrong turn for synthetic item:2 MUST return undefined
+        assert.equal(index.locatePosition({ turnId: 'turn:2', itemId: 'item:2' }), undefined);
+        // Valid synthetic match in turn:2
+        assert.equal(index.locatePosition({ turnId: 'turn:2', itemId: 'item:9' }), 9);
+        // Conflicting explicit IDs at seq 3 (message.id), seq 4 (callId), seq 5 (data.id) MUST NOT match synthetic item:<N>
+        assert.equal(index.locatePosition({ turnId: 'turn:1', itemId: 'item:3' }), undefined);
+        assert.equal(index.locatePosition({ turnId: 'turn:1', itemId: 'item:4' }), undefined);
+        assert.equal(index.locatePosition({ turnId: 'turn:1', itemId: 'item:5' }), undefined);
+        // NEVER return seq 6 for item:5 even when seq 6 has no conflicting ID (test with seq 9 vs item:8 too)
+        assert.equal(index.locatePosition({ turnId: 'turn:1', itemId: 'item:5' }), undefined);
+        assert.equal(index.locatePosition({ turnId: 'turn:1', itemId: 'item:8' }), undefined);
+    } finally { index.dispose(); }
+});
+
+test('DirectAcpAdapter indexes 0-based ID-less replays at 1-based seq so synthetic item:<index+1> locates the exact row', async () => {
+    const { DirectAcpAdapter } = await import('../src/remote/acp-adapter.ts');
+    const directory = await mkdtemp(join(tmpdir(), 'hhpi-acp-zero-seq-'));
+    const zeroBasedEntries = [
+        { type: 'event' as const, event: { seq: 0, type: 'turn/start' as const, time: 1, data: { turn: 1 } } },
+        { type: 'event' as const, event: { seq: 1, type: 'user/message' as const, surfaceOp: 'append' as const, time: 2, data: { role: 'user', content: [{ type: 'text', text: 'first id-less hit' }], source: { kind: 'user' } } } },
+        { type: 'event' as const, event: { seq: 2, type: 'assistant/message' as const, surfaceOp: 'append' as const, time: 3, data: { turn: 1, step: 1, message: { role: 'assistant', content: [{ type: 'text', text: 'second id-less hit' }], source: { kind: 'model', provider: 'claude', model: '' } }, stream: [] } } },
+        { type: 'event' as const, event: { seq: 3, type: 'turn/end' as const, time: 4, data: { turn: 1, reason: { kind: 'completed' } } } },
+    ];
+    const snapshot = {
+        nativeId: 'claude-z1',
+        title: 'Zero-based replay',
+        cwd: '/synthetic',
+        updatedAt: 1000,
+        running: false,
+        activeTurnId: null,
+        pendingRequests: [],
+        entries: zeroBasedEntries,
+    };
+    const adapter = new DirectAcpAdapter(
+        { id: 'claude', machineId: 'synthetic-machine', engine: 'claude', label: 'Claude', command: 'claude' },
+        directory,
+        () => ({
+            list: async () => [snapshot],
+            read: async () => snapshot,
+            create: async () => snapshot,
+            call: async () => ({}),
+            close: async () => {},
+        }),
+        false,
+    );
+    try {
+        const sid = sourceSessionId({ machineId: 'synthetic-machine', sourceId: 'claude', engine: 'claude', nativeId: 'claude-z1' });
+        const signal = new AbortController().signal;
+        // Search emits 1-based item:<index+1>: index 1 -> item:2 (user/message), index 2 -> item:3 (assistant/message)
+        const locUser = await adapter.locatePosition(sid, { turnId: 'turn:1', itemId: 'item:2' }, signal);
+        const locAsst = await adapter.locatePosition(sid, { turnId: 'turn:1', itemId: 'item:3' }, signal);
+        assert.equal(locUser.seq, 2);
+        assert.equal(locAsst.seq, 3);
+        const page = await adapter.read({ sessionId: sid }, signal);
+        const row2 = page.entries.find(e => e.event.seq === 2)!;
+        const row3 = page.entries.find(e => e.event.seq === 3)!;
+        assert.equal(row2.event.type, 'user/message');
+        assert.ok(JSON.stringify(row2.event.data).includes('first id-less hit'));
+        assert.equal(row3.event.type, 'assistant/message');
+        assert.ok(JSON.stringify(row3.event.data).includes('second id-less hit'));
+    } finally {
+        await adapter.dispose();
+        await rm(directory, { recursive: true, force: true });
+    }
+});

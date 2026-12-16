@@ -6,7 +6,7 @@ import type { NativeItem } from './codex-native.ts'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import { writeFileAtomic, withFileLock } from '@deepseek-ai/dsh-atomic-write'
 /** Session-scoped receipts for files stored by the original Codex filesystem. */
-import { mkdir, readFile } from 'node:fs/promises'
+import { mkdir, readFile, rm } from 'node:fs/promises'
 import { join, posix, win32 } from 'node:path'
 import type { FileUploadValue, ImageUploadValue } from '@deepseek-ai/dsh-client-file-upload/types'
 import type { CodexAccessBridge } from './codex-access-bridge.ts'
@@ -39,20 +39,29 @@ export class CodexUploads {
     this.database = undefined;
   }
   async upload(session: SourceSession, request: SourceUploadRequest, signal?: AbortSignal): Promise<FileUploadValue> {
-    if (!uuid.test(request.operationId) || request.data.length > 8 * 1024 * 1024 || Buffer.from(request.data, 'base64').toString('base64') !== request.data) throw new SourceError('INVALID_REQUEST', 'Invalid upload identity or file data.')
+    const maxBytes = 8 * 1024 * 1024
+    if (!uuid.test(request.operationId) || request.data.length > Math.ceil(maxBytes / 3) * 4) throw new SourceError('INVALID_REQUEST', 'Invalid upload identity or file data.')
+    const bytes = Buffer.from(request.data, 'base64')
+    if (bytes.length > maxBytes || bytes.toString('base64') !== request.data) throw new SourceError('INVALID_REQUEST', 'Invalid upload identity or file data.')
     await mkdir(this.directory, { recursive: true, mode: 0o700 })
     return withFileLock(join(this.directory, request.operationId), async () => {
+      const sanitizedName = request.name.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0, 120).replace(/[. ]+$/g, '') || 'attachment'
       let existing: StoredCodexUpload | undefined
       try { existing = JSON.parse(await readFile(join(this.directory, `${request.operationId}.json`), 'utf8')) as StoredCodexUpload }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
-      if (existing && existing.sessionId !== session.id) throw new SourceError('INVALID_REQUEST', 'The upload identity belongs to another source session.')
-      return this.store(session, request, signal)
-    }, { waitMs: 65_000 })
+      if (existing) {
+        if (existing.sessionId !== session.id) throw new SourceError('INVALID_REQUEST', 'The upload identity belongs to another source session.')
+        if (existing.name !== sanitizedName || existing.bytes !== bytes.length) {
+          throw new SourceError('INVALID_REQUEST', 'The upload identity was already recorded with different arguments.')
+        }
+      }
+      return this.store(session, request, bytes, signal)
+    }, { waitMs: 65_000, ...(signal ? { signal } : {}) })
   }
-  private async store(session: SourceSession, request: SourceUploadRequest, signal?: AbortSignal): Promise<FileUploadValue> {
+  private async store(session: SourceSession, request: SourceUploadRequest, bytes: Buffer, signal?: AbortSignal): Promise<FileUploadValue> {
     const path = /^[A-Za-z]:[\\/]|^\\\\/.test(session.cwd) ? win32 : posix
     if (!path.isAbsolute(session.cwd)) throw new SourceError('UNSUPPORTED', 'The source has no absolute working directory for uploads.')
-    const name = (request.name.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/[. ]+$/g, '').slice(0, 120) || 'attachment')
+    const name = (request.name.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0, 120).replace(/[. ]+$/g, '') || 'attachment')
     const directory = path.join(session.cwd, '.hhpi', 'uploads', request.operationId)
     const target = path.join(directory, `attachment-${name}`)
     for (const [suffix, method, params] of [
@@ -63,7 +72,7 @@ export class CodexUploads {
       const result = await this.native.call({ sourceId: session.sourceId, operationId: `upload:${request.operationId}:${suffix}`, method, params }, false, signal)
       if (result.status !== 'accepted') throw new SourceError(result.status === 'indeterminate' ? 'OUTCOME_UNKNOWN' : 'TARGET_UNAVAILABLE', result.message)
     }
-    const stored: StoredCodexUpload = { sessionId: session.id, path: target, name, bytes: Buffer.from(request.data, 'base64').length, image: isRaster(Buffer.from(request.data, 'base64')) }
+    const stored: StoredCodexUpload = { sessionId: session.id, path: target, name, bytes: bytes.length, image: isRaster(bytes) }
     await mkdir(this.directory, { recursive: true, mode: 0o700 })
     await writeFileAtomic(join(this.directory, `${request.operationId}.json`), JSON.stringify(stored), { mode: 0o600 })
     return { receiptId: request.operationId as FileUploadValue['receiptId'], file: { attachmentId: request.operationId as FileUploadValue['file']['attachmentId'], name, bytes: stored.bytes } }
@@ -103,16 +112,22 @@ export class CodexUploads {
         // acquire a new plan, encoding, detail or native receipt fingerprint.
         return prior.map(part => part.input);
       }
-      if (this.localImageFiles) {
-        for (let i = 0; i < parts.length; i++) {
-          const part = parts[i]!;
-          if (part.input.type === 'localImage') part.imagePlan = await prepareNativeImage(this.directory, [sessionId, operationId, receipts[i]!], part.input.path, signal);
+      const staged = new Set<string>();
+      try {
+        if (this.localImageFiles) {
+          for (let i = 0; i < parts.length; i++) {
+            const part = parts[i]!;
+            if (part.input.type === 'localImage') part.imagePlan = await prepareNativeImage(this.directory, [sessionId, operationId, receipts[i]!], part.input.path, signal, staged);
+          }
+          this.budget(parts);
         }
-        this.budget(parts);
+        signal?.throwIfAborted();
+        this.associations(true)!.prepare('INSERT INTO native_upload_operation(session_id,operation_id,parts) VALUES(?,?,?)')
+          .run(sessionId, operationId, JSON.stringify(parts));
+      } catch (error) {
+        await Promise.all([...staged].map(path => rm(path, { force: true }).catch(() => undefined)));
+        throw error;
       }
-      signal?.throwIfAborted();
-      this.associations(true)!.prepare('INSERT INTO native_upload_operation(session_id,operation_id,parts) VALUES(?,?,?)')
-        .run(sessionId, operationId, JSON.stringify(parts));
       return parts.map(part => part.input);
     }, { waitMs: 65_000, ...(signal ? { signal } : {}) });
   }
@@ -129,6 +144,9 @@ export class CodexUploads {
   hasImagePlans(sessionId: string): boolean {
     return !!this.associations()?.prepare(`SELECT 1 FROM native_upload_operation WHERE session_id=? AND parts LIKE '%"imagePlan":%' LIMIT 1`).get(sessionId);
   }
+  hasImagePlanFor(sessionId: string, operationId: string): boolean {
+    return !!this.associations()?.prepare(`SELECT 1 FROM native_upload_operation WHERE session_id=? AND operation_id=? AND parts LIKE '%"imagePlan":%' LIMIT 1`).get(sessionId, operationId);
+  }
   /** Admission params stay untouched. Only source-issued original paths or the
    * exact retained native page group can select a pinned dispatch plan. */
   async dispatch(sessionId: string, params: Record<string, unknown>, signal?: AbortSignal): Promise<Record<string, unknown>> {
@@ -136,15 +154,21 @@ export class CodexUploads {
     const parts = this.parts(sessionId, params.clientUserMessageId);
     if (!parts?.some(part => part.imagePlan)) return params;
     this.budget(parts);
+    const sameImageInput = (value: unknown, expected: NativeUploadedPart['input']): boolean => {
+      if (expected.type !== 'localImage' || !value || typeof value !== 'object' || Array.isArray(value)) return false;
+      const rec = value as Record<string, unknown>;
+      const keys = Object.keys(rec);
+      return keys.length === 2 && rec.type === 'localImage' && rec.path === expected.path;
+    };
     const input: unknown[] = [], used = new Set<NativeUploadedPart>();
     for (let i = 0; i < params.input.length; i++) {
       const value = params.input[i];
-      const part = parts.find(part => part.imagePlan && !used.has(part) && (JSON.stringify(value) === JSON.stringify(part.input)
+      const part = parts.find(part => part.imagePlan && !used.has(part) && (sameImageInput(value, part.input)
         || nativeImageGroup(params.input as unknown[], i, part)));
       if (!part?.imagePlan) { input.push(value); continue; }
       used.add(part);
       await validateNativeImagePlan(part.imagePlan, signal);
-      if (JSON.stringify(value) !== JSON.stringify(part.input)) i += part.imagePlan.pages.length - 1;
+      if (!sameImageInput(value, part.input)) i += part.imagePlan.pages.length - 1;
       input.push(...part.imagePlan.pages.map(page => ({ type: 'localImage', path: page.path, detail: 'original' })));
     }
     return { ...params, input };

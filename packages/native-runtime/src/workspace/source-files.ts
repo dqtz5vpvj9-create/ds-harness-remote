@@ -1,5 +1,7 @@
+import LocalSubprocessRuntime from '@deepseek-ai/dsh-subprocess-local';
 import { imageMimeType } from '../shared/image-mime.ts';
 /** Source-local OS file services. This owner is installed on the source, never the display Host. */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { Context } from '@deepseek-ai/cordis';
 import WorkspaceFiles from '@deepseek-ai/dsh-api-workspace-files';
 import LocalFileSystem from '@deepseek-ai/dsh-fs-local';
@@ -7,12 +9,11 @@ import { FsVersion, type FsTarget } from '@deepseek-ai/dsh-fs';
 import type { SessionId } from '@deepseek-ai/dsh-session/types';
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol';
 import type {} from '@deepseek-ai/dsh-api-remote-access/types';
-import { execFile } from 'node:child_process';
+import { readGit, writeGit } from './native-git.ts';
 import { constants, chmodSync, mkdirSync } from 'node:fs';
-import { access as canAccess, copyFile, lstat, mkdir, open, readFile, readlink, readdir, rm, rmdir, symlink } from 'node:fs/promises';
+import { access as canAccess, copyFile, lstat, mkdir, open, readFile, readlink, readdir, realpath, rm, rmdir, symlink } from 'node:fs/promises';
 import { basename, dirname, extname, join, isAbsolute, relative, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { promisify } from 'node:util';
 import { MAX_DOCUMENT_BYTES, MAX_EDITABLE_BYTES, workspaceFileManageRequestSchema, workspaceFileSaveRequestSchema,
     type WorkspaceUploadStart, type WorkspaceDocumentRef, type WorkspaceFileBaseline, type WorkspaceFileManageRequest, type WorkspaceFileSaveRequest } from '../workbench-types.ts';
 import type { WorkspaceAccess, WorkspaceAction, WorkspaceBinding, WorkspaceDocument, WorkspaceEntry,
@@ -23,15 +24,36 @@ type Result = WorkspaceMutationResult<Value>;
 type FileUploadCommit = { target: WorkspaceBinding['target']; operationId: string; path: string; baseline: WorkspaceFileBaseline; bytes: number };
 class Conflict extends Error { constructor(readonly currentVersion: string | null) { super('The source entry changed.'); } }
 class Rejected extends Error { constructor(readonly code: 'denied' | 'not-found' | 'invalid' | 'too-large' | 'unsupported', message: string) { super(message); } }
-const exec = promisify(execFile);
 const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === 'ENOENT';
 const codeOf = (error: unknown) => (error as NodeJS.ErrnoException).code;
 const sameTarget = (a: WorkspaceBinding['target'], b: WorkspaceBinding['target']) => a.hostId === b.hostId && a.sessionId === b.sessionId;
+// Resolve each component before "..", including links scheduled for publication later in the copy.
+const linkTarget = (link: string, text: string) => isAbsolute(text) ? text : dirname(link) + sep + text;
+const linkKey = (path: string) => process.platform === 'win32' ? path.toLowerCase() : path;
+function physicalLinkTarget(path: string, planned?: ReadonlyMap<string, string>): Promise<string> {
+    let followed = 0;
+    async function physical(current: string): Promise<string> {
+        const parent = dirname(current);
+        if (parent === current) return realpath(current);
+        const name = basename(current);
+        const candidate = resolve(await physical(parent), name);
+        if (name === '..' || name === '.') return candidate;
+        let text = planned?.get(linkKey(candidate));
+        if (text === undefined) {
+            const info = await lstat(candidate).catch(error => { if (!missing(error)) throw error; });
+            if (!info?.isSymbolicLink()) return candidate;
+            text = await readlink(candidate);
+        }
+        if (++followed > 40) throw new Rejected('invalid', 'The symbolic link chain is too long.');
+        return physical(linkTarget(candidate, text));
+    }
+    return physical(path);
+}
 const mimeTypes: Record<string, string> = { pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif',
     webp: 'image/webp', avif: 'image/avif', svg: 'image/svg+xml', mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg', mp4: 'video/mp4', webm: 'video/webm',
     json: 'application/json', csv: 'text/csv', md: 'text/markdown', html: 'text/html' };
 const textExtensions = new Set('txt md mdx csv tsv json jsonl yaml yml toml ini conf log html htm xml svg css scss js jsx ts tsx mjs cjs py rs go java kt c h cc cpp hpp sh bash zsh fish sql rb php swift vue svelte tex r ipynb gitignore env lock'.split(' '));
-const binaryExtensions = new Set('pdf doc docx xls xlsx ppt pptx zip gz tar 7z rar wasm exe'.split(' '));
+const binaryExtensions = new Set('pdf doc docx xls xlsx ppt pptx zip gz tar 7z rar bin dat so dylib dll exe wasm o a class pyc'.split(' '));
 function decodeDocument(data: Uint8Array, name: string, mime: string): Pick<WorkspaceDocument, 'text' | 'format'> {
     const extension = extname(name).slice(1).toLowerCase();
     if (data.byteLength > MAX_EDITABLE_BYTES || data.includes(0) || binaryExtensions.has(extension)
@@ -58,6 +80,9 @@ export class LocalSourceFileOwner {
     readonly permissions = 'system-user' as const;
     private readonly ctx = new Context();
     private readonly fs = new LocalFileSystem(this.ctx, LocalFileSystem.Config({}));
+    // RC2 calls inspectTemp after sync and before publication. Keep each
+    // write's authority check local even when two bindings share this owner.
+    private readonly commitCheck = new AsyncLocalStorage<() => Promise<void>>();
     private readonly files: WorkspaceFiles;
     private readonly db: DatabaseSync;
     private readonly controller = new AbortController();
@@ -67,8 +92,11 @@ export class LocalSourceFileOwner {
     constructor(private readonly options: LocalSourceFileOptions) {
         options.signal.throwIfAborted();
         this.signal = AbortSignal.any([options.signal, this.controller.signal]);
+        this.fs.internals.inspectTemp = () => this.commitCheck.getStore()?.();
+        // RC2 filename discovery runs rg on the machine that owns the workspace.
+        new LocalSubprocessRuntime(this.ctx);
         this.files = new WorkspaceFiles(this.ctx, WorkspaceFiles.Config({ maxBytes: 2 * 1024 * 1024, maxFileBytes: MAX_DOCUMENT_BYTES,
-            maxLines: 5000, maxEntries: 2000, ...options.readLimits }));
+            maxLines: 5000, maxEntries: 2000, search: { maxResults: 512, maxEntries: 100000, graceMs: 3000, timeoutMs: 30000, stderrMaxBytes: 65536 }, ...options.readLimits }));
         if (options.database !== ':memory:') mkdirSync(dirname(options.database), { recursive: true, mode: 0o700 });
         this.db = new DatabaseSync(options.database);
         if (options.database !== ':memory:') chmodSync(options.database, 0o600);
@@ -101,6 +129,7 @@ export class LocalSourceFileOwner {
             read: (path, range, access) => run('read', access, signal => this.files.read(scope, path, range, signal)),
             readBytes: (path, options, access) => run('read', access, signal => this.files.readBytes(scope, path, options, signal)),
             stat: (path, access) => run('read', access, signal => this.files.stat(scope, path, signal)),
+            search: (request, access) => run('read', access, signal => this.files.search(scope, request, signal)),
             list: (path, access) => run('list', access, signal => this.files.list(scope, path, signal)),
             changes: (path, access) => this.changes(binding, path, access),
         }, documents: {
@@ -109,11 +138,8 @@ export class LocalSourceFileOwner {
             inspect: (path, access) => run('read', access, signal => this.inspect(binding, path, signal)),
             search: (query, limit, access) => run('read', access, signal => this.search(binding, query, limit, access, signal)),
             git: (request, access) => run('read', access, async signal => {
-                const args = request.kind === 'status' ? ['status', '--short', '--untracked-files=normal']
-                    : ['diff', '--no-ext-diff', '--no-textconv', ...(request.staged ? ['--cached'] : []), ...(request.kind === 'numstat' ? ['--numstat'] : [])];
-                if (request.path) { await this.confined(binding, request.path, signal); args.push('--', request.path); }
-                try { const result = await exec('git', ['--no-pager', '--no-optional-locks', '-c', 'core.fsmonitor=false', ...args], { cwd: binding.root, signal, maxBuffer: 512 * 1024, timeout: 10_000 });
-                    return { ...result, exitCode: 0 }; }
+                if (request.path) await this.confined(binding, request.path, signal);
+                try { return await readGit(binding.root, request, signal, access); }
                 catch (error) { signal.throwIfAborted(); const failure = error as { code?: unknown; stdout?: string; stderr?: string };
                     if (typeof failure.code !== 'number') throw error;
                     return { stdout: failure.stdout ?? '', stderr: failure.stderr ?? '', exitCode: failure.code }; }
@@ -169,9 +195,10 @@ export class LocalSourceFileOwner {
             version: stat.version, writable, ...decoded };
     }
     private async inspect(binding: WorkspaceBinding, path: string, signal: AbortSignal): Promise<WorkspaceEntry | null> {
+        const target = await this.confined(binding, path, signal, true);
         const entry = await this.fs.lstat(path, { cwd: binding.root }, signal); if (!entry) return null;
         if (entry.type === 'other') throw new Rejected('unsupported', 'Special files are not workspace documents.');
-        const target = await this.fs.resolve(path, { cwd: binding.root, signal }), absolutePath = resolve(binding.root, path);
+        const absolutePath = resolve(binding.root, path);
         return { absolutePath, name: basename(absolutePath), type: entry.type, version: entry.version, bytes: entry.size ?? 0,
             ...(entry.type === 'directory' ? { entryCount: (await this.fs.listDir(target, signal)).length } : {}) };
     }
@@ -185,13 +212,21 @@ export class LocalSourceFileOwner {
         const queue = [binding.root], result: WorkspaceEntry[] = []; let visited = 0;
         while (queue.length && result.length < limit && visited < (this.options.maxEntries ?? 20_000)) {
             const directory = queue.shift()!; await this.check(binding, 'read', access, signal);
-            for (const item of await readdir(directory, { withFileTypes: true })) {
+            let entries;
+            try { entries = await readdir(directory, { withFileTypes: true }); }
+            catch (error) {
+                const code = codeOf(error);
+                if (directory !== binding.root && (code === 'EACCES' || code === 'EPERM' || code === 'ENOENT' || code === 'ENOTDIR')) continue;
+                throw error;
+            }
+            for (const item of entries) {
                 if (item.isDirectory() && ['node_modules', '.pnpm', '.next', '.git'].includes(item.name)) continue;
                 if (++visited > (this.options.maxEntries ?? 20_000)) break;
                 const path = join(directory, item.name);
                 if (item.isDirectory()) queue.push(path);
                 if (relative(binding.root, path).toLocaleLowerCase().includes(query.toLocaleLowerCase())) {
-                    const entry = await this.inspect(binding, path, signal); if (entry) result.push(entry); if (result.length >= limit) break;
+                    const entry = await this.inspect(binding, path, signal).catch(error => { if (error instanceof Rejected) return null; throw error; });
+                    if (entry) result.push(entry); if (result.length >= limit) break;
                 }
             }
         }
@@ -219,7 +254,10 @@ export class LocalSourceFileOwner {
             try {
                 const value = await perform(signal, () => { touched = true; });
                 result = { status: 'applied', operationId: request.operationId, value };
-            } catch (error) {
+            } catch (failure) {
+                // RC2 wraps errors from the publication hook as FS_IO_ERROR.
+                const cause = failure instanceof Error ? failure.cause : undefined;
+                const error = cause instanceof RemoteError || cause instanceof Conflict || cause instanceof Rejected ? cause : failure;
                 if (touched) result = unknown;
                 else if (error instanceof Conflict) result = { status: 'conflict', operationId: request.operationId, currentVersion: error.currentVersion };
                 else if (error instanceof Rejected) result = { status: 'rejected', operationId: request.operationId, code: error.code, message: error.message };
@@ -237,9 +275,14 @@ export class LocalSourceFileOwner {
                 else result = unknown;
             }
             this.db.prepare('UPDATE source_file_receipts SET result=? WHERE scope=? AND workspace=? AND operation=?').run(JSON.stringify(result), access.scope, key, request.operationId);
-            await this.check(binding, action, access, signal); return result;
+            return result;
         });
-        this.tail = promise.catch(() => {}); return promise;
+        this.tail = promise.catch(() => {});
+        // Persist the actual outcome even if the caller lost access during publication.
+        return promise.then(async result => {
+            await this.check(binding, action, access, AbortSignal.any([this.signal, access.signal]));
+            return result;
+        });
     }
     private async baseline(binding: WorkspaceBinding, path: string, baseline: WorkspaceFileBaseline, signal: AbortSignal): Promise<void> {
         const info = await this.fs.lstat(path, { cwd: binding.root }, signal);
@@ -258,8 +301,8 @@ export class LocalSourceFileOwner {
             if (data.length !== mutation.bytes) throw new Rejected('invalid', 'The saved upload is incomplete.');
             const checkpoint = async () => { await this.baseline(binding, mutation.path, mutation.baseline, signal);
                 await this.confined(binding, mutation.path, signal); await this.check(binding, 'upload', access, signal); };
-            await this.fs.writeBytes(target, data, mutation.baseline.kind === 'absent' ? { kind: 'createIfAbsent' }
-                : { kind: 'replaceIfVersion', version: FsVersion(mutation.baseline.version) }, signal, undefined, checkpoint);
+            await this.commitCheck.run(checkpoint, () => this.fs.writeBytes(target, data, mutation.baseline.kind === 'absent' ? { kind: 'createIfAbsent' }
+                : { kind: 'replaceIfVersion', version: FsVersion(mutation.baseline.version) }, signal));
             touched();
             return this.files.stat({ sessionId: binding.target.sessionId as SessionId, workspaceRoot: binding.root }, mutation.path, signal);
         }) as Promise<WorkspaceMutationResult<Awaited<ReturnType<WorkspaceServices['files']['stat']>>>>;
@@ -271,13 +314,25 @@ export class LocalSourceFileOwner {
         if (Buffer.byteLength(text) > MAX_EDITABLE_BYTES) throw new Rejected('too-large', 'Text editing is limited to 4 MiB.');
         const checkpoint = async () => { await this.baseline(binding, request.path, request.baseline, signal); await this.confined(binding, request.path, signal);
             await this.check(binding, 'save', access, signal); };
-        await this.fs.writeText(target, text, request.baseline.kind === 'absent' ? { kind: 'createIfAbsent' }
-            : { kind: 'replaceIfVersion', version: FsVersion(request.baseline.version) }, signal, undefined, checkpoint);
+        await this.commitCheck.run(checkpoint, () => this.fs.writeText(target, text, request.baseline.kind === 'absent' ? { kind: 'createIfAbsent' }
+            : { kind: 'replaceIfVersion', version: FsVersion(request.baseline.version) }, signal));
         touched();
         return this.files.stat({ sessionId: binding.target.sessionId as SessionId, workspaceRoot: binding.root }, request.path, signal);
     }
     private async manage(binding: WorkspaceBinding, request: WorkspaceFileManageRequest, access: WorkspaceAccess, signal: AbortSignal, touched: () => void): Promise<WorkspaceEntry | null> {
-        const op = request.operation, source = await this.confined(binding, op.path, signal), path = this.fs.processPath(source);
+        const op = request.operation;
+        if (op.action === 'git') {
+            const authorize = async () => {
+                await this.check(binding, 'manage', access, signal);
+                if (op.path !== '.') await this.confined(binding, op.path, signal);
+            };
+            await authorize();
+            const outcome = await writeGit(binding.root, op, signal, authorize, touched, access);
+            if (outcome === 'conflict') throw new Conflict(null);
+            if (outcome !== 'applied') throw new Rejected('invalid', 'Invalid repository or changed path.');
+            return null;
+        }
+        const source = await this.confined(binding, op.path, signal), path = this.fs.processPath(source);
         const info = await this.fs.lstat(op.path, { cwd: binding.root }, signal);
         const check = async () => { await this.check(binding, 'manage', access, signal); await this.confined(binding, op.path, signal); };
         if (op.action === 'create-file') {
@@ -301,25 +356,57 @@ export class LocalSourceFileOwner {
         const destinationTarget = await this.confined(binding, op.destination, signal), destination = this.fs.processPath(destinationTarget);
         if (destination === path || destination.startsWith(`${path}${sep}`)) throw new Rejected('invalid', 'The destination must be a different entry outside the source directory.');
         const present = await this.fs.lstat(op.destination, { cwd: binding.root }, signal); if (present) throw new Conflict(present.version);
-        const budget = { entries: 0, bytes: 0 };
         await fresh();
-        await this.copyTree(path, destination, info.type === 'directory', async () => { await this.check(binding, 'manage', access, signal);
-            await this.confined(binding, op.destination, signal); }, touched, budget);
+        await this.copyTree(await realpath(binding.root), path, destination, async () => { await this.check(binding, 'manage', access, signal);
+            await this.confined(binding, op.destination, signal); }, touched);
         if (op.action !== 'copy') { await fresh(); touched(); await rm(path, { recursive: info.type === 'directory', force: false }); }
         return this.inspect(binding, op.destination, signal);
     }
-    private async copyTree(source: string, destination: string, directory: boolean, checkpoint: () => Promise<void>, touched: () => void,
-        budget: { entries: number; bytes: number }): Promise<void> {
-        if (++budget.entries > (this.options.maxEntries ?? 20_000)) throw new Rejected('too-large', 'The copy contains too many entries.');
-        const info = await lstat(source);
-        if (info.isFile()) { budget.bytes += info.size; if (budget.bytes > (this.options.maxCopyBytes ?? 1024 * 1024 * 1024)) throw new Rejected('too-large', 'The copy exceeds this source transfer limit.'); }
-        await checkpoint();
-        if (info.isSymbolicLink()) { await symlink(await readlink(source), destination); touched(); }
-        else if (directory) {
-            await mkdir(destination, { mode: info.mode & 0o777 }); touched();
-            for (const child of await readdir(source, { withFileTypes: true })) await this.copyTree(join(source, child.name), join(destination, child.name), child.isDirectory(), checkpoint, touched, budget);
-        } else if (info.isFile()) { await copyFile(source, destination, constants.COPYFILE_EXCL); touched(); }
-        else throw new Rejected('unsupported', 'Special files cannot be copied.');
+    private async copyTree(root: string, source: string, destination: string, checkpoint: () => Promise<void>, touched: () => void): Promise<void> {
+        const entries: Array<{ from: string; to: string }> = [];
+        const links = new Map<string, string>();
+        const collect = async (from: string, to: string) => {
+            if (entries.length >= (this.options.maxEntries ?? 20_000)) throw new Rejected('too-large', 'The copy contains too many entries.');
+            entries.push({ from, to });
+            const info = await lstat(from);
+            if (info.isSymbolicLink()) links.set(linkKey(to), await readlink(from));
+            if (info.isDirectory()) {
+                await checkpoint();
+                for (const name of await readdir(from)) await collect(join(from, name), join(to, name));
+            }
+        };
+        await collect(source, destination);
+        const checkLink = async (from: string, to: string, text: string) => {
+            const targets = [await physicalLinkTarget(linkTarget(from, text)), await physicalLinkTarget(linkTarget(to, text), links)];
+            for (const target of targets) {
+                const path = relative(root, target);
+                if (path === '..' || path.startsWith('..' + sep) || isAbsolute(path)) throw new Rejected('denied', 'A symbolic link would leave the source workspace.');
+            }
+        };
+        for (const { from, to } of entries) {
+            const text = links.get(linkKey(to));
+            if (text !== undefined) await checkLink(from, to, text);
+        }
+        let bytes = 0;
+        for (const { from, to } of entries) {
+            await checkpoint();
+            if (relative(dirname(from), await realpath(dirname(from))) || relative(dirname(to), await realpath(dirname(to)))) throw new Conflict(null);
+            const info = await lstat(from);
+            if (links.has(linkKey(to)) !== info.isSymbolicLink()) throw new Conflict(null);
+            if (info.isSymbolicLink()) {
+                const text = await readlink(from);
+                if (links.get(linkKey(to)) !== text) throw new Conflict(null);
+                await checkLink(from, to, text);
+                await symlink(text, to);
+            } else if (info.isDirectory()) {
+                await mkdir(to, { mode: info.mode & 0o777 });
+            } else if (info.isFile()) {
+                bytes += info.size;
+                if (bytes > (this.options.maxCopyBytes ?? 1024 * 1024 * 1024)) throw new Rejected('too-large', 'The copy exceeds this source transfer limit.');
+                await copyFile(from, to, constants.COPYFILE_EXCL);
+            } else throw new Rejected('unsupported', 'Special files cannot be copied.');
+            touched();
+        }
     }
     async close(): Promise<void> {
         if (this.closed) return; this.closed = true; this.controller.abort(); await this.tail;

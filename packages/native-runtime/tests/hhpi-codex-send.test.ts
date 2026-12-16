@@ -48,7 +48,8 @@ async function fixture(t: TestContext, options: FixtureOptions = {}) {
     let preflightFailures = options.preflightFailures ?? 0;
     const received: string[] = [];
     const queue: Array<{ id: string; clientUserMessageId: string; input: unknown }> = [];
-    let notify: (frame: NativeNotification) => void = () => {};
+    const notifyListeners = new Set<(frame: NativeNotification) => void>();
+    const notify = (frame: NativeNotification) => { for (const listener of notifyListeners) listener(frame); };
     let requestApproval: (request: NativeRequest) => void = () => {};
     let disconnected: () => void = () => {};
     let generation = 1;
@@ -67,7 +68,7 @@ async function fixture(t: TestContext, options: FixtureOptions = {}) {
         online: true, get currentGeneration() { return generation; },
         connect: async () => ({ userAgent: 'hhpi/0.165.0 (Linux 6.8; x86_64) unknown (hhpi; 1)', codexHome: privateHome, platformFamily: 'unix', platformOs: 'linux' }),
         dispose: async () => {},
-        onNotification: (listener: typeof notify) => { notify = listener; return () => {}; },
+        onNotification: (listener: (frame: NativeNotification) => void) => { notifyListeners.add(listener); return () => { notifyListeners.delete(listener); }; },
         onRequest: (listener: typeof requestApproval) => { requestApproval = listener; return () => {}; }, onDisconnect: (listener: () => void) => { disconnected = listener; return () => {}; },
         respond: async (request: NativeRequest, result: unknown) => {
             responseAttempts++;
@@ -98,6 +99,7 @@ async function fixture(t: TestContext, options: FixtureOptions = {}) {
                 return { ...options.resumeSettings, thread: options.resume === 'wrong-id' ? { ...native, id: 'different-native-thread' } : native };
             }
             if (method === 'thread/queue/list') return { data: queue, nextCursor: null };
+            if (method === 'thread/queue/start') return {};
             if (method === 'thread/queue/add') {
                 const queuedSubmission = { id: `queued-${queue.length}`, clientUserMessageId: options.queuedClientId === 'foreign' ? 'another-operation' : String(params.clientUserMessageId), input: params.input };
                 if (options.busy) queue.push(queuedSubmission);
@@ -110,7 +112,7 @@ async function fixture(t: TestContext, options: FixtureOptions = {}) {
                 if (options.turnAckLost) throw new SourceError('OUTCOME_UNKNOWN', 'The native steering acknowledgement was lost.');
                 return { turnId: params.expectedTurnId };
             }
-            if (method === 'turn/interrupt') return {};
+            if (method === 'turn/interrupt') { native.status = { type: 'idle' }; return {}; }
             if (method === 'turn/start') {
                 if (options.observedClientId) received.push(options.observedClientId === 'exact' ? String(params.clientUserMessageId) : 'another-operation');
                 if (options.turnAckLost) throw new SourceError('OUTCOME_UNKNOWN', 'The native turn acknowledgement was lost.');
@@ -125,6 +127,7 @@ async function fixture(t: TestContext, options: FixtureOptions = {}) {
     t.after(async () => { await adapter.dispose(); await rm(privateHome, { recursive: true, force: true }); });
     return {
         get adapter() { return adapter; }, directory, calls, responses, requestApproval: (request: NativeRequest) => requestApproval(request),
+        notify: (frame: NativeNotification) => notify(frame),
         writes: () => calls.filter(call => call.write),
         advanceRecovery() { clock += 60_000; },
         resumeStarted: resumeStarted.promise,
@@ -165,6 +168,16 @@ test('an explicit send joins the exact loaded thread once before queueing, witho
     assert.equal(receipt.status, 'accepted');
     assert.deepEqual(f.writes().map(call => call.method), ['thread/resume', 'thread/queue/add']);
     assert.equal(f.writes()[1]?.params.threadId, identity.nativeId);
+});
+
+test('starting an existing queue item after reconnect resumes its original thread without re-enqueuing it', async t => {
+    const f = await fixture(t);
+    const request = { sourceId: identity.sourceId, operationId: 'start-old-queue-item', method: 'thread/queue/start',
+        params: { threadId: identity.nativeId, queuedSubmissionId: 'selected' } };
+    assert.equal((await f.adapter.nativeAccess.call(request)).status, 'accepted');
+    assert.equal((await f.adapter.nativeAccess.call(request)).status, 'accepted');
+    assert.deepEqual(f.writes().map(call => call.method), ['thread/resume', 'thread/queue/start']);
+    assert.deepEqual(f.writes()[1]?.params, request.params);
 });
 
 test('explicit settings join only the exact loaded generation; receipt reads and reconnect do not join or repeat settings', async t => {
@@ -335,7 +348,9 @@ test('read-only receipt recovers a lost ACK only from the exact native user clie
     const f = await fixture(t, { loaded: true, turnAckLost: true, observedClientId: 'exact' }), send = operation('native-client-correlation');
     assert.equal((await f.adapter.operate(send)).status, 'indeterminate');
     await f.restart();
+    const byId = await f.adapter.receiptById({ sessionId: send.sessionId, operationId: send.operationId });
     const receipt = await f.adapter.receipt(send);
+    assert.deepEqual(byId, receipt);
     assert.equal(receipt?.status, 'accepted'); assert.ok(receipt?.observed);
     const page = await f.adapter.read({ sessionId, epoch: receipt!.observed!.epoch, around: receipt!.observed!.seq });
     assert.ok(page.entries.some(entry => entry.event.type === 'user/message' && 'rpcId' in entry.event.data.source && entry.event.data.source.rpcId === send.operationId));
@@ -349,7 +364,9 @@ test('matching native text with a different clientId cannot confirm or replay an
     const f = await fixture(t, { loaded: true, turnAckLost: true, observedClientId: 'foreign' }), send = operation('native-client-mismatch');
     assert.equal((await f.adapter.operate(send)).status, 'indeterminate');
     await f.restart();
+    const byId = await f.adapter.receiptById({ sessionId: send.sessionId, operationId: send.operationId });
     const receipt = await f.adapter.receipt(send);
+    assert.deepEqual(byId, receipt);
     assert.equal(receipt?.status, 'indeterminate'); assert.equal(receipt?.observed, undefined);
     assert.deepEqual(f.writes().map(call => call.method), ['thread/resume', 'thread/queue/add']);
 });
@@ -433,7 +450,9 @@ for (const exact of [true, false]) test(`a lost busy queue ACK ${exact ? 'recove
     const send = operation(`lost-busy-${exact}`);
     assert.equal((await f.adapter.operate(send)).status, 'indeterminate');
     await f.restart();
+    const byId = await f.adapter.receiptById({ sessionId: send.sessionId, operationId: send.operationId });
     const receipt = await f.adapter.receipt(send);
+    assert.deepEqual(byId, receipt);
     assert.equal(receipt?.status, exact ? 'accepted' : 'indeterminate');
     assert.equal(receipt?.observed, undefined, 'native queue admission is separate from a consumed transcript message');
     if (exact) assert.deepEqual(receipt?.ownerAdmission, { localId: send.operationId, state: 'queued' });
@@ -497,4 +516,20 @@ test('online native steering recovers only its original consumed clientID withou
     assert.equal(f.calls.some(call => call.method === 'thread/queue/list'), false);
     assert.equal((await f.adapter.nativeAccess.call(request)).status, 'accepted');
     assert.equal(f.writes().length, 1);
+});
+
+test('explicit send after turn/interrupt on an idle thread starts the queued item automatically', async t => {
+    const f = await fixture(t, { loaded: true, busy: true });
+    await f.adapter.list();
+    assert.equal((await f.adapter.operate(operation('cancel-before-next-send', 'cancel'))).status, 'accepted');
+    f.notify({ method: 'turn/completed', params: { threadId: identity.nativeId, turn: { id: 'original-turn', status: 'interrupted', startedAt: 1, completedAt: 2 } } });
+    const next = operation('send-after-interrupt');
+    assert.equal((await f.adapter.operate(next)).status, 'accepted');
+    assert.deepEqual(f.writes().map(call => call.method), ['turn/interrupt', 'thread/resume', 'thread/queue/add', 'thread/queue/start']);
+    assert.equal(f.writes()[3]?.params.queuedSubmissionId, 'queued-0');
+    // Subsequent normal send once resumed/started does not spuriously call thread/queue/start again.
+    f.notify({ method: 'turn/started', params: { threadId: identity.nativeId, turn: { id: 'next-turn', status: 'inProgress', startedAt: 3 } } });
+    f.notify({ method: 'turn/completed', params: { threadId: identity.nativeId, turn: { id: 'next-turn', status: 'completed', startedAt: 3, completedAt: 4 } } });
+    assert.equal((await f.adapter.operate(operation('send-after-normal-completion'))).status, 'accepted');
+    assert.deepEqual(f.writes().map(call => call.method), ['turn/interrupt', 'thread/resume', 'thread/queue/add', 'thread/queue/start', 'thread/queue/add']);
 });

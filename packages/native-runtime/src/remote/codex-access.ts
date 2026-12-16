@@ -21,8 +21,18 @@ export interface CodexEvents {
 }
 export interface CodexEventsRequest { sourceId: string; generation?: number; after?: number }
 export interface CodexReply { sourceId: string; operationId: string; requestId: string; result: unknown }
+export type SourceSyncTier = 'baseline' | 'lifecycle-bridged';
+export interface SourceCapabilityTraits {
+    steer: 'turn-boundary' | 'in-step-inject';
+    approval: 'preauthorized-only' | 'interactive-bridge';
+    externalSync: 'eventual-mtime' | 'lease-coordinated';
+    configApply: 'turn-boundary' | 'hot-apply';
+    continuation?: 'turn-respawn' | 'in-loop-continue' | undefined;
+}
 export interface CodexCapabilities {
     protocolVersion: string; runtime: string;
+    syncTier?: SourceSyncTier | undefined;
+    traits?: SourceCapabilityTraits | undefined;
     methods: Record<string, 'read' | 'write'>; unavailable: Record<string, string>;
 }
 
@@ -30,3 +40,7 @@ export interface CodexCapabilities {
 export const QUEUED_STEER_METHOD = 'hhpi/queue/steer';
 /** Source queue view, including its exact in-flight transfer ownership. */
 export const QUEUE_VIEW_METHOD = 'hhpi/queue/list';
+/** Explicit source queue pause/resume/unverified-resolution controls (Single-Writer Broker). */
+export const QUEUE_PAUSE_METHOD = 'hhpi/queue/pause';
+export const QUEUE_RESUME_METHOD = 'hhpi/queue/resume';
+export const QUEUE_RESOLVE_UNVERIFIED_METHOD = 'hhpi/queue/resolveUnverified';

@@ -11,6 +11,7 @@ export interface TerminalOwnerController {
     environment(signal: AbortSignal): TerminalEnvironment;
     shells(signal: AbortSignal): Promise<TerminalShell[]>;
     list(): WebTerminalInfo[];
+    watch(signal: AbortSignal): AsyncIterable<WebTerminalInfo[]>;
     create(request: TerminalCreateRequest, signal: AbortSignal): Promise<WebTerminalInfo>;
     retain(id: WebTerminalId, signal: AbortSignal): AsyncIterable<TerminalRetentionFrame>;
     attach(id: WebTerminalId, input: AsyncIterable<TerminalInput>, signal: AbortSignal, inputWindow?: RemoteUplinkWindow): AsyncIterable<TerminalFrame>;

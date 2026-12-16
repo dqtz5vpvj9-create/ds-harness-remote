@@ -11,30 +11,60 @@ export function sourceSessionId(source: SourceIdentity): string {
 }
 /** Prefix recognition also captures invalid IDs, so they never fall through to local resources. */
 export function isSourceSessionId(value: string): boolean { return value.startsWith('hhpi:'); }
+const PARSED_SOURCE_SESSION_ID_CACHE = new Map<string, Readonly<SourceIdentity>>();
 export function parseSourceSessionId(value: string): SourceIdentity {
+    const cached = PARSED_SOURCE_SESSION_ID_CACHE.get(value);
+    if (cached) return { ...cached };
     const parts = value.split(':');
     if (parts.length !== 5 || parts.shift() !== 'hhpi') throw new Error('Invalid source session identity');
     let decoded: string[];
     try { decoded = parts.map(decodeURIComponent); } catch { throw new Error('Invalid source session identity'); }
     if (decoded.some(part => part.length === 0 || part.includes('\0'))) throw new Error('Invalid source session identity');
     const [machineId, sourceId, engine, nativeId] = decoded as [string, string, string, string];
-    const identity = { machineId, sourceId, engine, nativeId };
+    const identity = Object.freeze({ machineId, sourceId, engine, nativeId });
     if (sourceSessionId(identity) !== value) throw new Error('Non-canonical source session identity');
-    return identity;
+    if (PARSED_SOURCE_SESSION_ID_CACHE.size >= 8192) PARSED_SOURCE_SESSION_ID_CACHE.clear();
+    PARSED_SOURCE_SESSION_ID_CACHE.set(value, identity);
+    return { ...identity };
 }
 
 /** seq is allocated once by the source index, never by a browser or a page. */
 export interface SourceEntry { type: 'event'; event: SessionEvent }
-export interface SourceCapabilities { send: boolean; steer: boolean; cancel: boolean; approve: boolean; files: boolean; images?: boolean | undefined }
+export interface SourceCapabilities { send: boolean; steer: boolean; cancel: boolean; approve: boolean; files: boolean; images?: boolean | undefined; queueOwner?: 'source' | 'client' | 'none' | undefined; imageDelivery?: 'inline' | 'remote-path' | undefined }
 export interface SourceApproval { id: string; method: string; turnId: string | null; itemId: string | null; params: Record<string, unknown> }
+export interface SourceBackgroundActivity {
+    state: 'running' | 'interrupted';
+    runningCount: number;
+    interruptedCount: number;
+    awaitingWakeup: boolean;
+    cause?: 'engine_restarted' | 'user_canceled' | 'task_canceled' | 'provider_error' | undefined;
+    interruptionId?: string | undefined;
+    summary?: string | undefined;
+    updatedAt: number;
+}
+/** Catalog tie-breaker retained on local projections, outside the wire schema. */
+export const catalogCreatedAt = Symbol('catalogCreatedAt');
 export interface SourceSession extends SourceIdentity {
+    [catalogCreatedAt]?: number;
     id: string; title: string; cwd: string; updatedAt: number;
     status: 'idle' | 'running' | 'waiting' | 'offline'; activeTurnId: string | null;
     /** Legacy status=offline remains readable; new sources retain execution state across outages. */
     connection?: { state: 'online' | 'offline'; observedAt: number } | undefined;
     capabilities: SourceCapabilities; pendingRequests: SourceApproval[];
+    backgroundActivity?: SourceBackgroundActivity | undefined;
+    queueRevision?: number | undefined;
     codex?: { model: string | null; reasoningEffort: string | null; parentThreadId: string | null; agentNickname: string | null; settings?: Record<string, unknown> | undefined } | undefined;
-    agent?: { provider: string; model: string; reasoningEffort?: string | undefined; parentNativeId?: string | undefined; agentRole?: string | undefined } | undefined;
+    agent?: {
+        provider: string;
+        model: string;
+        inputIssue?: 'quota_exhausted' | undefined;
+        reasoningEffort?: string | undefined;
+        parentNativeId?: string | undefined;
+        agentRole?: string | undefined;
+        mode?: string | undefined;
+        contextPressure?: { pressureTokens?: number | undefined; contextWindow?: number | undefined } | undefined;
+        availableCommands?: Array<{ name: string; description?: string | undefined }> | undefined;
+    } | undefined;
     /** Exact pre-cutover resource, advertised only by its verified native owner. */
     legacyOrigin?: { hubId: string; sessionId: string } | undefined;
 }
@@ -54,12 +84,40 @@ export type SourceTurnSummary = z.infer<typeof sourceTurnSummarySchema>;
 const id = z.string().min(1).max(2048).refine(value => !value.includes('\0'));
 const seq = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const approval = z.strictObject({ id, method: z.string(), turnId: id.nullable(), itemId: id.nullable(), params: z.record(z.string(), z.unknown()) });
+export const sourceBackgroundActivitySchema: z.ZodType<SourceBackgroundActivity> = z.strictObject({
+    state: z.enum(['running', 'interrupted']),
+    runningCount: z.number().int().nonnegative(),
+    interruptedCount: z.number().int().nonnegative(),
+    awaitingWakeup: z.boolean(),
+    cause: z.enum(['engine_restarted', 'user_canceled', 'task_canceled', 'provider_error']).optional(),
+    interruptionId: z.string().max(256).optional(),
+    summary: z.string().max(512).optional(),
+    updatedAt: z.number().finite(),
+});
 export const sourceSessionSchema: z.ZodType<SourceSession> = z.strictObject({ id, sourceId: id, machineId: id, engine: z.string(), nativeId: id,
     title: z.string(), cwd: z.string(), updatedAt: z.number().finite(), status: z.enum(['idle', 'running', 'waiting', 'offline']), activeTurnId: id.nullable(),
     connection: z.strictObject({ state: z.enum(['online', 'offline']), observedAt: z.number().finite() }).optional(),
-    capabilities: z.strictObject({ send: z.boolean(), steer: z.boolean(), cancel: z.boolean(), approve: z.boolean(), files: z.boolean(), images: z.boolean().optional() }), pendingRequests: z.array(approval),
+    capabilities: z.strictObject({ send: z.boolean(), steer: z.boolean(), cancel: z.boolean(), approve: z.boolean(), files: z.boolean(), images: z.boolean().optional(), queueOwner: z.enum(['source', 'client', 'none']).optional(), imageDelivery: z.enum(['inline', 'remote-path']).optional() }), pendingRequests: z.array(approval),
+    backgroundActivity: sourceBackgroundActivitySchema.optional(),
+    queueRevision: z.number().int().nonnegative().optional(),
     codex: z.strictObject({ model: z.string().nullable(), reasoningEffort: z.string().nullable(), parentThreadId: z.string().nullable(), agentNickname: z.string().nullable(), settings: z.record(z.string(), z.unknown()).optional() }).optional(),
-    agent: z.strictObject({ provider: id, model: z.string(), reasoningEffort: z.string().optional(), parentNativeId: z.string().optional(), agentRole: z.string().optional() }).optional(),
+    agent: z.strictObject({
+        provider: id,
+        model: z.string(),
+        inputIssue: z.literal('quota_exhausted').optional(),
+        reasoningEffort: z.string().optional(),
+        parentNativeId: z.string().optional(),
+        agentRole: z.string().optional(),
+        mode: z.string().optional(),
+        contextPressure: z.strictObject({
+            pressureTokens: seq.optional(),
+            contextWindow: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
+        }).optional(),
+        availableCommands: z.array(z.strictObject({
+            name: z.string().min(1).max(256),
+            description: z.string().max(2048).optional(),
+        })).max(256).optional(),
+    }).optional(),
     legacyOrigin: z.strictObject({ hubId: id, sessionId: id }).optional() });
 // The source normalizer uses the pinned DSH event validator. The wire additionally
 // bounds structural identity; browser code cannot submit event payloads to Host.
@@ -74,8 +132,9 @@ export interface SourceChanges {
     upserts: SourceEntry[]; removed: number[];
 }
 export interface SourceChangesRequest { sessionId: string; epoch: string; version: number }
-export interface SourceOperation {
-    sessionId: string; operationId: string; kind: 'send' | 'steer' | 'cancel' | 'approve';
+export interface SourceOperationId { sessionId: string; operationId: string }
+export interface SourceOperation extends SourceOperationId {
+    kind: 'send' | 'steer' | 'cancel' | 'approve';
     text?: string; turnId?: string; requestId?: string;
     response?: Record<string, unknown>;
     files?: string[];
@@ -95,12 +154,39 @@ export interface SourceReceipt {
 export interface SourceUploadRequest { sessionId: string; operationId: string; name: string; data: string }
 export interface SourceResourceRequest { sessionId: string; path: string }
 export interface SourceResource { encoding: 'base64'; content: string; mimeType: string; attachment?: ImageAttachmentRef }
-export interface SourceCreateRequest { sourceId: string; operationId: string; cwd?: string }
+export interface SourceCreateRequest { sourceId: string; operationId: string; cwd?: string; antigravityAccount?: string; worktree?: true }
 export interface SourceCreationReceipt { sourceId: string; operationId: string; status: 'accepted' | 'rejected' | 'indeterminate'; message: string; session?: SourceSession }
-export interface SourceCatalog { protocol: 1; legacyHapi: boolean; storageScope?: string; sessions: SourceSession[]; sources: Array<{ id: string; machineId: string; engine: string; online: boolean; create: boolean }> }
+export type SourceCatalogSourceEntry = { id: string; machineId: string; engine: string; online: boolean; create: boolean; lastErrorCode?: string | undefined; lastErrorMessage?: string | undefined };
+export interface SourceCatalog {
+    protocol: 1;
+    legacyHapi: boolean;
+    storageScope?: string;
+    revision?: number | undefined;
+    sessions: SourceSession[];
+    sources: SourceCatalogSourceEntry[];
+}
+export interface SourceCatalogDeltaRequest {
+    sinceRevision?: number | undefined;
+    limit?: number | undefined;
+}
+export interface SourceCatalogDelta {
+    protocol: 1;
+    legacyHapi: boolean;
+    storageScope?: string;
+    revision: number;
+    reset: boolean;
+    partial?: boolean | undefined;
+    upserted: SourceSession[];
+    removedIds: string[];
+    sources: SourceCatalogSourceEntry[];
+}
 
 /** Each adapter owns its native protocol and operations. It never creates a DSH Agent. */
-export interface SourceAdapter {
+/** Internal to the owner Host. No prompt or re-dispatch capability is needed. */
+export interface DeliveryReceiptReader {
+    receiptById(request: SourceOperationId, signal?: AbortSignal): Promise<SourceReceipt | null>;
+}
+export interface SourceAdapter extends Partial<DeliveryReceiptReader> {
     readonly id: string; readonly machineId: string; readonly engine: string;
     readonly nativeAccess?: Pick<CodexAccessBridge, 'capabilities' | 'call' | 'reply' | 'readEvents'>;
     upload?(request: SourceUploadRequest, signal?: AbortSignal): Promise<FileUploadValue>;
@@ -112,7 +198,7 @@ export interface SourceAdapter {
     operate(request: SourceOperation): Promise<SourceReceipt>;
     /** Read an existing immutable operation identity without creating or executing it. */
     receipt?(request: SourceOperation, signal?: AbortSignal): Promise<SourceReceipt | null>;
-    create?(request: SourceCreateRequest): Promise<SourceCreationReceipt>;
+    create?(request: SourceCreateRequest, prepareWorktree?: () => Promise<string>): Promise<SourceCreationReceipt>;
     readResource?(request: SourceResourceRequest, signal?: AbortSignal): Promise<SourceResource>;
     dispose(): void | Promise<void>;
 }
@@ -130,5 +216,7 @@ export interface DirectCodexConfig {
     historyMetadata?: { command: string; args?: string[] };
 }
 /** Native DSH uses its official paired Host, without an HHPI adapter. */
-export interface DirectAcpConfig { id: string; machineId: string; engine: 'antigravity' | 'claude'; cwd?: string }
+export type DirectAcpEngine = 'antigravity' | 'claude' | 'cursor' | 'pi' | 'opencode' | 'hermes';
+export const directAcpEngineSchema = z.enum(['antigravity', 'claude', 'cursor', 'pi', 'opencode', 'hermes']);
+export interface DirectAcpConfig { id: string; machineId: string; engine: DirectAcpEngine; cwd?: string }
 export type DirectSourceConfig = DirectCodexConfig | DirectAcpConfig;

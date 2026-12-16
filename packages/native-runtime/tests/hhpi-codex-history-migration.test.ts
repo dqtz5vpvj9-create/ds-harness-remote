@@ -83,6 +83,7 @@ test('an unchanged complete v1 cache reprojects native content, identity, order 
         assert.match(text, /codex:native-thread:turn-z:tool-z/);
         const result = page.entries.find(entry => entry.event.type === 'tool/result')!.event;
         assert.equal(result.type, 'tool/result');
+        assert.equal(result.time, 9000);
         if (result.type === 'tool/result') assert.match(JSON.stringify(result.data.message.content), /exitCode/);
         assert.equal(history.index.entry(key('turn', 'turn-z', 'start'))!.event.time, 1000);
         assert.equal(history.index.entry(key(key('item', 'turn-z', 'tool-z'), 'step/end'))!.event.time, 9000);

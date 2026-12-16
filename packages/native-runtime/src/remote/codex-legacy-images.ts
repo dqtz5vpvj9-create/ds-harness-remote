@@ -15,8 +15,9 @@ export function retainSelectedLegacyImages(paths: readonly string[], index: Sour
         let db: DatabaseSync | undefined;
         try {
             db = new DatabaseSync(path, { readOnly: true });
+            const stmtGetCache = db.prepare('SELECT value FROM native_cache WHERE key=?');
             const get = (key: string): unknown => {
-                const row = db!.prepare('SELECT value FROM native_cache WHERE key=?').get(key);
+                const row = stmtGetCache.get(key);
                 return row ? JSON.parse(String(row.value)) : undefined;
             };
             const saved = JSON.parse(String(db.prepare("SELECT value FROM metadata WHERE key='session'").get()?.value)) as SourceSession;

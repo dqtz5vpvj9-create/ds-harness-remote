@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
@@ -106,8 +107,14 @@ test('foreign acknowledgements preserve uncertainty and malformed receipts fail 
     await assert.rejects(ledger.run(operation, async () => ({ ...accepted, sessionId: 'another-session' })), { code: 'OUTCOME_UNKNOWN' });
     assert.equal((await ledger.run(operation, async () => accepted)).status, 'indeterminate');
     const file = (await readdir(path)).find(name => name.endsWith('.json'))!;
-    await writeFile(join(path,file), '{bad');
-    await assert.rejects(new OperationLedger(path).run(operation, async () => accepted), { code: 'TARGET_UNAVAILABLE' });
+    for (const invalid of ['{bad', JSON.stringify({ fingerprint: '', receipt: accepted }),
+        JSON.stringify({ fingerprint: 'a'.repeat(64), receipt: { ...accepted, sessionId: 'another-session' } })]) {
+        await writeFile(join(path, file), invalid);
+        const restarted = new OperationLedger(path);
+        await assert.rejects(restarted.lookupById(operation, async () => accepted), { code: 'TARGET_UNAVAILABLE' });
+        await assert.rejects(restarted.lookup(operation), { code: 'TARGET_UNAVAILABLE' });
+        await assert.rejects(restarted.run(operation, async () => accepted), { code: 'TARGET_UNAVAILABLE' });
+    }
 }));
 test('native creation is deduplicated across owners and source scope separates equal request IDs', () => directory(async path => {
     const request = { sourceId: 'codex', operationId: 'create', cwd: '/synthetic' };
@@ -117,4 +124,31 @@ test('native creation is deduplicated across owners and source scope separates e
     const a = await new CreationLedger(path,'machine-a').run(request,run);
     assert.deepEqual(await new CreationLedger(path,'machine-a').run(request,run),a); assert.equal(calls,1);
     await new CreationLedger(path,'machine-b').run(request,run); assert.equal(calls,2);
+}));
+test('by-ID recovery after a process dies inside execute preserves identity and the original payload guard', () => directory(async path => {
+    const id = { sessionId: operation.sessionId, operationId: operation.operationId };
+    const child = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', `
+        import { OperationLedger } from ${JSON.stringify(new URL('../src/remote/operation-ledger.ts', import.meta.url).href)};
+        await new OperationLedger(${JSON.stringify(path)}).run(${JSON.stringify(operation)}, async () => process.exit(73));
+    `], { encoding: 'utf8' });
+    assert.equal(child.status, 73, child.stderr);
+    const restarted = new OperationLedger(path);
+    const offline = async () => { throw new Error('unreachable'); };
+    assert.equal(await restarted.lookupById({ ...id, sessionId: 'other' }, offline), null);
+    assert.equal((await restarted.lookupById(id, offline))?.status, 'indeterminate');
+    await assert.rejects(restarted.lookupById(id, async () => ({ ...accepted, operationId: 'foreign' })), { code: 'OUTCOME_UNKNOWN' });
+    let checks = 0;
+    const confirm = async () => { checks++; return accepted; };
+    const [one, two] = await Promise.all([restarted.lookupById(id, confirm), new OperationLedger(path).lookupById(id, confirm)]);
+    assert.deepEqual(one, accepted);
+    assert.deepEqual(two, accepted);
+    assert.equal(checks, 1);
+    const next = new OperationLedger(path);
+    assert.deepEqual(await next.lookupById(id, confirm), accepted);
+    assert.equal(checks, 1);
+    let sends = 0;
+    const send = async () => { sends++; return accepted; };
+    assert.deepEqual(await next.run(operation, send), accepted);
+    await assert.rejects(next.run({ ...operation, text: 'different' }, send), { code: 'INVALID_REQUEST' });
+    assert.equal(sends, 0);
 }));

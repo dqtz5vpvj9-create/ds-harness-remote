@@ -41,6 +41,7 @@ export const codexMethods = {
   "thread/shellCommand": "write",
   "thread/approveGuardianDeniedAction": "write",
   "thread/backgroundTerminals/clean": "write",
+  "thread/backgroundTerminals/dismiss": "write",
   "thread/backgroundTerminals/list": "read",
   "thread/backgroundTerminals/terminate": "write",
   "thread/revert": "write",

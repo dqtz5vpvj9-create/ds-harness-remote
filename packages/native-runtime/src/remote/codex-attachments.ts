@@ -222,9 +222,9 @@ export class CodexAttachments {
                     if (state.item.type === 'imageView') content.push({ type: 'text',
                         text: `<path>${nativeText(state.item.path)}</path>\n<type>image</type>\n<content>\n${attachment.width} × ${attachment.height} pixels\n</content>` });
                     content.push({ type: 'image', attachment });
-                } catch {
+                } catch (error) {
                     if (!this.current(state, expected, epoch, revision)) return undefined;
-                    if (value.type === 'localImage') retryable = true;
+                    if (value.type === 'localImage' || !(error instanceof SourceError)) retryable = true;
                     content.push({ type: 'text', text: name === 'Image' ? 'Image preview unavailable.' : `Image preview unavailable: ${name}` });
                 }
             } else if (value.type === 'audio' || value.type === 'localAudio') content.push({ type: 'text', text: 'Audio attachment unavailable.' });

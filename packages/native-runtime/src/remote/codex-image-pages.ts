@@ -18,7 +18,7 @@ export interface NativeImagePlan { version: 1; sha256: string; width: number; he
 const hash = (data: Buffer | string): string => createHash('sha256').update(data).digest('hex');
 
 /** Receipt validation and the operation lock precede this source filesystem read. */
-export async function prepareNativeImage(directory: string, identity: readonly string[], path: string, signal?: AbortSignal): Promise<NativeImagePlan> {
+export async function prepareNativeImage(directory: string, identity: readonly string[], path: string, signal?: AbortSignal, staged?: Set<string>): Promise<NativeImagePlan> {
     signal?.throwIfAborted();
     const source = await readFile(path), image = sharp(source, { limitInputPixels: 64_000_000, animated: false }).autoOrient();
     const metadata = await image.metadata();
@@ -52,6 +52,7 @@ export async function prepareNativeImage(directory: string, identity: readonly s
         if (bytes > NATIVE_IMAGE_PAGE_BYTES) throw new SourceError('CAPACITY_EXCEEDED', 'The model image pages exceed the source input budget. Nothing was sent.', 'not-dispatched');
         const pageHash = hash(data), target = join(destination, `${pages.length}-${pageHash}.${metadata.hasAlpha ? 'png' : 'webp'}`);
         await writeFileAtomic(target, data, { mode: 0o600 });
+        staged?.add(target);
         pages.push({ path: target, sha256: pageHash, bytes: data.length, x: rectangle.left, y: rectangle.top, width: rectangle.width, height: rectangle.height });
     }
     signal?.throwIfAborted();

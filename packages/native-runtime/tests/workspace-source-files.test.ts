@@ -190,3 +190,124 @@ test('cancelled source views release reads while the file owner remains usable u
         assert.equal((await app.services.files.read('note', {}, app.access)).text, 'still here');
     } finally { await app.close(); }
 });
+
+test('RC2 Files search stays in the bound source and applies literal exclusions and authorization', async () => {
+    const app = await fixture();
+    try {
+        for (const file of ['match.txt', 'match[2].txt', '.match.txt']) await writeFile(join(app.root, file), 'test');
+        await writeFile(join(app.directory, 'match-outside.txt'), 'test');
+        const request = { query: 'match', excludedPaths: ['match[2].txt'], includeHidden: false, respectGitignore: false };
+        const result = await app.services.files.search(request, app.access);
+        assert.deepEqual(result.matches.map(item => item.path), ['match.txt']);
+        await assert.rejects(app.services.files.search(request, { ...app.access, assertAllowed() { throw denied(); } }), error => error instanceof RemoteError && error.code === "remote-access/denied");
+    } finally { await app.close(); }
+});
+
+test('source Git writes check the reviewed index, literal file and operation receipt before committing', async () => {
+    const { execFileSync } = await import('node:child_process');
+    const app = await fixture();
+    try {
+        const git = (...args: string[]) => execFileSync('git', args, { cwd: app.root, encoding: 'utf8' }).trim();
+        git('init', '-q', '-b', 'main'); git('config', 'user.name', 'Tester'); git('config', 'user.email', 'test@example.invalid');
+        git('config', 'commit.gpgsign', 'false');
+        git('commit', '--allow-empty', '-qm', 'base');
+        const file = '笔记 [a].txt';
+        const write = (text: string) => writeFile(join(app.root, file), text);
+        const revision = async (path?: string) => (await app.services.documents.git(path ? { kind: 'diff', path } : { kind: 'status' }, app.access)).revision!;
+        const apply = async (operationId: string, operation: import('../src/workbench-types.ts').WorkspaceGitOperation) =>
+            app.services.mutations!.manage({ target: app.binding.target, operationId, operation }, app.access);
+        await write('one');
+        const old = await revision(file);
+        await write('two');
+        assert.equal((await apply('stale', { action: 'git', command: 'stage', path: file, revision: old })).status, 'conflict');
+        const op = { action: 'git', command: 'stage', path: file, revision: await revision(file) } as const;
+        assert.equal((await apply('stage', op)).status, 'applied');
+        assert.equal((await apply('undo', { ...op, command: 'unstage', revision: await revision(file) })).status, 'applied');
+        assert.equal((await apply('stage', op)).status, 'applied');
+        assert.equal(git('diff', '--cached', '--name-only'), '');
+        const prior = await revision();
+        assert.equal((await apply('stage2', op)).status, 'applied');
+        const commit = { action: 'git', command: 'commit', message: 'reviewed files', path: '.', revision: prior } as const;
+        assert.equal((await apply('stale-commit', commit)).status, 'conflict');
+        assert.equal((await apply('commit', { ...commit, revision: await revision() })).status, 'applied');
+        await write('three');
+        assert.equal((await apply('restore', { ...op, command: 'restore', revision: await revision(file) })).status, 'applied');
+        assert.equal(await readFile(join(app.root, file), 'utf8'), 'two');
+        assert.equal((await apply('new', { action: 'git', command: 'branch', name: 'feature/test', path: '.', revision: await revision() })).status, 'applied');
+        assert.equal(git('branch', '--show-current'), 'feature/test');
+        assert.equal((await apply('escape', { ...op, path: '../outside' })).status, 'rejected');
+    } finally { await app.close(); }
+});
+
+test('native Git previews new files, bounds large diffs, switches only known tips and pushes the confirmed branch', async () => {
+    const { execFileSync } = await import('node:child_process');
+    const app = await fixture();
+    try {
+        const git = (...args: string[]) => execFileSync('git', args, { cwd: app.root, encoding:'utf8', stdio:'pipe' }).trim();
+        const access = { ...app.access, gitOwner:true };
+        const read = app.services.documents.git;
+        const apply = (operationId: string, operation: import('../src/workbench-types.ts').WorkspaceGitOperation) =>
+            app.services.mutations!.manage({target:app.binding.target,operationId,operation},access);
+        const remote = join(app.directory,'publish.git');
+        git('init','--bare',remote); git('init','-b','main'); git('config','user.name','Fixture'); git('config','user.email','git@example.invalid');
+        git('config','commit.gpgsign','false'); git('remote','add','origin',remote);
+        await writeFile(join(app.root,'新文件.txt'),'new line\n');
+        const initial = await read({kind:'diff',path:'新文件.txt'},access);
+        assert.match(initial.stdout,/\+new line/);
+        git('add','新文件.txt');git('commit','-m','base'); git('branch','feature');git('branch','feature2');
+        const info = await read({kind:'branches'},access);
+        assert.equal(info.destination,remote);assert.equal(info.current,'main');
+        assert.equal((await read({kind:'branches'},app.access)).exitCode,1);
+        const op = {action:'git',command:'switch',path:'.',name:'feature',revision:info.revision!,head:info.branches!.find(b=>b.name==='feature')!.head} as const;
+        assert.equal((await apply('wrong',{...op,head:'0'.repeat(40)})).status,'conflict');
+        assert.equal((await apply('switch',op)).status,'applied');
+        assert.equal(git('branch','--show-current'),'feature');
+        const revision = (await read({kind:'branches'},access)).revision!;
+        const push = {action:'git',command:'push',path:'.',name:'feature',destination:remote,revision} as const;
+        assert.equal((await apply('wrong-dest',{...push,destination:'other'})).status,'conflict');
+        assert.equal((await apply('push',push)).status,'applied');
+        assert.equal(git('--git-dir',remote,'rev-parse','refs/heads/feature'),git('rev-parse','HEAD'));
+        assert.equal((await apply('push',push)).status,'applied');
+        await writeFile(join(app.root,'large.txt'),'x\n'.repeat(1200000));
+        const preview=await read({kind:'diff',path:'large.txt'},access);
+        assert.ok(preview.limited);assert.ok(!preview.revision);assert.ok(preview.stdout.length<=240000);
+        assert.equal((await read({kind:'status'},access)).exitCode,0);
+    } finally {await app.close()}
+});
+
+test('Forge binds origin and pull head; stale or unauthorized review cannot publish; repeated operation is idempotent', async () => {
+    const {execFileSync}=await import('node:child_process');
+    const app=await fixture();
+    try {
+        const git=(...args:string[])=>execFileSync('git',args,{cwd:app.root,stdio:'pipe'});
+        git('init','-b','main');git('remote','add','origin','https://example.invalid/team/app.git');
+        const repository={host:'example.invalid',forge:'github',owner:'team',name:'app'};
+        const ref={repository,number:3};
+        let headSha='f'.repeat(40), sent=0;
+        const snapshot=()=>({ref,title:'Test PR',checksRollup:'success',headSha});
+        const access:WorkspaceAccess={...app.access,gitOwner:true,forge:{
+            repositoryFromRemote:url=>url==='https://example.invalid/team/app.git'?repository:undefined,
+            readiness:async()=>({state:'ready'}),findByHead:async()=>[ref],
+            listForViewer:async(_provider,q)=>{assert.equal(q.repository.name,'app');return {items:[snapshot()],total:1}},
+            fetchChecks:async()=>snapshot(),readDescription:async()=>({body:'Summary'}),
+            readReview:async()=>({headSha,reviewEvents:['comment'],viewerCanReview:true,threads:[],truncated:false}),
+            diff:async()=>'+change',submitReview:async(r,write)=>{assert.equal(r.number,3);assert.equal(write.body,'Good');sent++;return {ok:true}},
+        }};
+        const read=app.services.documents.git;
+        assert.equal((await read({kind:'pulls'},access)).pulls?.[0]?.number,3);
+        assert.equal((await read({kind:'pulls',filter:'authored'},access)).repository,'example.invalid/team/app');
+        const review=await read({kind:'review',number:3},access);
+        assert.equal(review.stdout,'+change');
+        const request={target:app.binding.target,operationId:'review',operation:{action:'git',command:'review',path:'.',revision:review.revision!,
+            head:headSha,number:3,repository:review.repository!,event:'comment',body:'Good'}} as const;
+        const manage=app.services.mutations!.manage;
+        headSha='e'.repeat(40);
+        assert.equal((await manage({...request,operationId:'stale'},access)).status,'conflict');
+        headSha=request.operation.head;
+        assert.equal((await manage({...request,operationId:'denied'},app.access)).status,'rejected');
+        assert.equal(sent,0);
+        assert.equal((await manage(request,access)).status,'applied');
+        assert.equal((await manage(request,access)).status,'applied');
+        assert.equal(sent,1);
+    } finally {await app.close()}
+});

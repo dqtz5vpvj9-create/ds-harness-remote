@@ -1,3 +1,4 @@
+import type { NativeTurnChanges } from './turn-changes.ts';
 import { capturePendingCall, pendingCallEvidence, type PendingCallAnchor } from './codex-pending-history.ts';
 import { acceptNativeQuestions, acceptNativeSkips, type NativeQuestionState } from './codex-async-questions.ts';
 import { nativeQuestionReply, NATIVE_ASYNC_QUESTION, sourceQuestionCallId } from '../shared/native-async-questions.ts';
@@ -24,9 +25,36 @@ import { CodexAttachments } from './codex-attachments.ts';
 import { CodexToolDetails } from './codex-tool-details.ts';
 import { CodexImageReader } from './codex-image-reader.ts';
 import { SourceEventIndex } from './event-index.ts';
+import { recordWideCardinality } from './wide-trace.ts';
 import { OperationLedger, CreationLedger } from './operation-ledger.ts';
 import { isRecord, itemListSchema, loadedListSchema, nativeItemSchema, nativeThreadSchema, nativeThreadTitle, nativeTurnSchema, threadListSchema, threadResponseSchema, turnListSchema, type NativeItemEntry, type NativeThread } from './codex-native.ts';
-import { parseSourceSessionId, sourceSessionId, type DirectCodexConfig, type SourceAdapter, type SourceChanges, type SourceChangesRequest, type SourceCreateRequest, type SourceCreationReceipt, type SourceOperation, type SourcePage, type SourceReadRequest, type SourceReceipt, type SourceResource, type SourceResourceRequest, type SourceSession } from './protocol.ts';
+import { parseSourceSessionId, sourceSessionId, type DirectCodexConfig, type SourceAdapter, type SourceChanges, type SourceChangesRequest, type SourceCreateRequest, type SourceCreationReceipt, type SourceOperation, type SourceOperationId, type DeliveryReceiptReader, type SourcePage, type SourceReadRequest, type SourceReceipt, type SourceResource, type SourceResourceRequest, catalogCreatedAt, type SourceSession } from './protocol.ts';
+
+interface CodexReadDiagnostic {
+    prepareMs: number;
+    refreshMs: number;
+    metadataMs: number;
+    rpcReads: number;
+    rpcMs: number;
+    sqliteMs: number;
+    before?: number;
+    entries?: number;
+}
+const codexReadDiagnostics = new WeakMap<SourceReadRequest, CodexReadDiagnostic>();
+export function getCodexReadDiagnostic(request: SourceReadRequest): Record<string, unknown> | undefined {
+    const diag = codexReadDiagnostics.get(request);
+    if (!diag) return undefined;
+    return {
+        prepareMs: Math.round(diag.prepareMs),
+        refreshMs: Math.round(diag.refreshMs),
+        metadataMs: Math.round(diag.metadataMs),
+        rpcReads: diag.rpcReads,
+        rpcMs: Math.round(diag.rpcMs),
+        sqliteMs: Math.round(diag.sqliteMs),
+        ...(diag.before !== undefined ? { before: diag.before } : {}),
+        ...(diag.entries !== undefined ? { entries: diag.entries } : {}),
+    };
+}
 
 interface ThreadOwner {
     native: NativeThread; session: SourceSession; history?: CodexHistory; attachments?: CodexAttachments; details?: CodexToolDetails;
@@ -40,6 +68,10 @@ interface ThreadOwner {
     /** Directory membership only; retained history/receipts and exact reads survive. */
     catalogRetired?: boolean;
     asyncQuestions?: NativeQuestionState;
+    lastIdlePollAt?: number;
+    liveSubscribeRetryAt?: number;
+    /** Codex app-server pauses queue auto-drain after turn/interrupt; explicit next send while idle must call thread/queue/start. */
+    pausedAfterInterrupt?: boolean;
 }
 interface PendingApproval { request: NativeRequest; sessionId: string; acknowledged: Promise<void>; resolve(): void; submitted: boolean; recovered?: boolean; visible?: boolean }
 interface CachedPendingApproval { version: 1; daemon: string; epoch: string; id: string; request: NativeRequest; anchor: PendingCallAnchor; submitted: boolean; resolved: boolean }
@@ -55,6 +87,7 @@ interface NativeHistoryCheckpoint {
     statusType: string;
 }
 interface AdapterOptions {
+    changes?: NativeTurnChanges | undefined;
     localImageFiles?: boolean;
     rpc?: CodexRpc; pollMs?: number; readImage?: (path: string, signal: AbortSignal) => Promise<unknown>;
     now?: () => number; random?: () => number;
@@ -65,6 +98,11 @@ const MAX_CATALOG = 10_000;
 const MAX_NATIVE_PAGES = 10_000;
 const ACK_TIMEOUT = 15_000;
 const MAX_BUFFER_BYTES = 8 * 1024 * 1024;
+const LIVE_SUBSCRIBE_RETRY_COOLDOWN_MS = 5_000;
+const MAX_RESOLVED_REQUEST_CACHE = 512;
+const hasWaitingActiveFlag = (status: NativeThread['status'] | undefined): boolean =>
+    status?.type === 'active' && Array.isArray(status.activeFlags)
+    && status.activeFlags.some(flag => flag === 'waitingOnApproval' || flag === 'waitingOnUserInput');
 const NATIVE_PENDING_REQUESTS = 'native-pending-requests:v1';
 const NATIVE_ASYNC_QUESTIONS = 'native-async-questions:v1';
 const NATIVE_HISTORY_CHECKPOINT = 'native-history-checkpoint:v1';
@@ -75,11 +113,12 @@ const delay = (ms: number, signal: AbortSignal): Promise<void> => new Promise((r
     signal.addEventListener('abort', abort, { once: true }); if (signal.aborted) abort();
 });
 
-export class DirectCodexAdapter implements SourceAdapter {
+export class DirectCodexAdapter implements DeliveryReceiptReader, SourceAdapter {
     readonly id: string; readonly machineId: string; readonly engine = 'codex';
     private readonly rpc: CodexRpc;
     readonly nativeAccess: CodexAccessBridge;
     private readonly imageReader: CodexImageReader;
+    private readonly changesTracker: NativeTurnChanges | undefined;
     private readonly localImageFiles: boolean;
     private readonly metadataReader: NativeMetadataReader;
     private readonly readMetadata: (request: NativeMetadataRequest, signal: AbortSignal) => Promise<NativeMetadataPage>;
@@ -92,7 +131,9 @@ export class DirectCodexAdapter implements SourceAdapter {
     private readonly subscriptions = new Map<string, number>();
     private readonly subscriptionJoins = new Map<string, { generation: number; work: Promise<void> }>();
     private readonly approvals = new Map<string, PendingApproval>();
+    private readonly resolvedRequests = new Set<string>();
     private readonly receiptReads = new Map<string, Promise<void>>();
+    private readonly questionRecoveries = new Map<string, Promise<void>>();
     private readonly lifetime = new AbortController();
     private readonly attention = new SourceAttentionJournal(this.lifetime.signal);
     private readonly sourceAttention = new SourceAttentionAggregateJournal(this.lifetime.signal);
@@ -119,6 +160,7 @@ export class DirectCodexAdapter implements SourceAdapter {
         this.now = options.now ?? Date.now;
         this.random = options.random ?? Math.random;
         this.rpc = options.rpc ?? new CodexRpc(config);
+        this.changesTracker = options.changes;
         this.localImageFiles = options.localImageFiles === true;
         this.imageReader = new CodexImageReader(config, 30_000, options.localImageFiles === true);
         this.metadataReader = new NativeMetadataReader(config);
@@ -136,10 +178,11 @@ export class DirectCodexAdapter implements SourceAdapter {
                 if (method === 'thread/resume' && this.config.ownership !== 'exclusive' && this.config.writerLock !== 'native') {
                     throw new SourceError('UNSUPPORTED', 'Resuming shared history requires verified native writer locking.');
                 }
-                if (method === 'thread/queue/add') {
-                    if (typeof params?.threadId !== 'string' || !Array.isArray(params.input) || !params.input.length) throw new SourceError('INVALID_REQUEST', 'A native thread and nonempty queue input are required.');
+                if (method === 'thread/queue/add' || method === 'thread/queue/start') {
+                    if (typeof params?.threadId !== 'string') throw new SourceError('INVALID_REQUEST', 'A native thread ID is required.');
+                    if (method === 'thread/queue/add' && (!Array.isArray(params.input) || !params.input.length)) throw new SourceError('INVALID_REQUEST', 'Nonempty queue input is required.');
                     const owner = await this.owner(sourceSessionId({ machineId: this.machineId, sourceId: this.id, engine: this.engine, nativeId: params.threadId }));
-                    await this.ensureExecutionOwner(owner, true);
+                    await this.ensureExecutionOwner(owner, true, false, method === 'thread/queue/start');
                 }
                 // Explicit continuation/settings may acquire the exact native owner;
                 // steering and cancellation still require an already-loaded thread.
@@ -164,12 +207,29 @@ export class DirectCodexAdapter implements SourceAdapter {
                     }
                 }
                 const owner = typeof params?.threadId === 'string' ? this.threads.get(params.threadId) : undefined;
-                if (method === 'thread/archive' || method === 'thread/unarchive') { this.forceFullCatalog = true; this.catalogInvalidation++; }
-                if (owner && (method === 'thread/archive' || method === 'thread/unarchive')) {
+                if (owner && method === 'turn/interrupt') owner.pausedAfterInterrupt = true;
+                if (owner && method === 'thread/queue/start') owner.pausedAfterInterrupt = false;
+                if (method === 'thread/archive' || method === 'thread/unarchive' || method === 'thread/delete') {
+                    this.forceFullCatalog = true;
+                    this.catalogInvalidation++;
+                }
+                if (owner && method === 'thread/delete') {
+                    owner.observation.invalidateHistory();
+                    owner.deleted = true;
+                    this.markOffline(owner);
+                } else if (owner && (method === 'thread/archive' || method === 'thread/unarchive')) {
                     owner.observation.invalidateHistory();
                     owner.archived = method === 'thread/archive';
                     if (owner.archived) this.markOffline(owner);
                     else this.metadata(owner, this.descriptor(owner.native));
+                }
+                if (owner && (method === 'thread/revert' || method === 'thread/compact/start')) {
+                    owner.observation.invalidateHistory();
+                    owner.pendingCompletions.clear();
+                    owner.attachments?.revoke(true);
+                    owner.rewrite = true;
+                    owner.full = true;
+                    if (owner.observers > 0) void this.refresh(owner, true).catch(() => undefined);
                 }
                 this.catalogAt = 0;
             },
@@ -211,7 +271,11 @@ export class DirectCodexAdapter implements SourceAdapter {
                 }
                 if (owner.observers === 0) continue;
                 if (!owner.history || !owner.ready || owner.preparing) continue;
-                if (owner.dirty || owner.full || owner.pendingCompletions.size || owner.session.status === 'running' || owner.session.status === 'waiting') {
+                const unsubscribedIdleDue = owner.session.status === 'idle'
+                    && this.subscriptions.get(owner.native.id) !== this.rpc.currentGeneration
+                    && now - (owner.lastIdlePollAt ?? 0) >= 2_000;
+                if (owner.dirty || owner.full || owner.pendingCompletions.size || owner.session.status === 'running' || owner.session.status === 'waiting' || unsubscribedIdleDue) {
+                    if (unsubscribedIdleDue) owner.lastIdlePollAt = now;
                     void this.refresh(owner, owner.full).catch(() => { if (!this.rpc.online) this.markOffline(owner); });
                 }
             }
@@ -236,7 +300,7 @@ export class DirectCodexAdapter implements SourceAdapter {
         let cursor: string | null = null;
         const cursors = new Set<string>();
         do {
-            const page: unknown = await this.rpc.request('thread/queue/list', { threadId: params.threadId, limit: 1, cursor }, { signal: this.lifetime.signal });
+            const page: unknown = await this.rpc.request('thread/queue/list', { threadId: params.threadId, limit: 100, cursor }, { signal: this.lifetime.signal });
             if (!isRecord(page) || !Array.isArray(page.data)) throw new SourceError('TARGET_UNAVAILABLE', 'The original queue row could not be read. Nothing was changed.');
             const row = page.data.find(row => isRecord(row) && row.id === params.queuedSubmissionId);
             if (isRecord(row) && typeof row.clientUserMessageId === 'string') {
@@ -338,7 +402,7 @@ export class DirectCodexAdapter implements SourceAdapter {
         // being loaded here. The native writer lock decides execution ownership.
         const resumable = this.config.ownership === 'exclusive' || this.config.writerLock === 'native';
         return { id, sourceId: this.id, machineId: this.machineId, engine: this.engine, nativeId,
-            title: nativeThreadTitle(thread), cwd: thread.cwd, updatedAt: thread.updatedAt * 1000,
+            title: nativeThreadTitle(thread), cwd: thread.cwd, [catalogCreatedAt]: thread.createdAt * 1000, updatedAt: thread.updatedAt * 1000,
             status: blockingRequests.length || running && Array.isArray(thread.status.activeFlags) && thread.status.activeFlags.some(flag => flag === 'waitingOnUserInput' || flag === 'waitingOnApproval') ? 'waiting' : running ? 'running' : 'idle',
             connection: this.rpc.online ? sourceOnlineConnection(previous, this.now()) : { state: 'offline', observedAt: this.now() },
             activeTurnId: running ? previous?.activeTurnId ?? null : null,
@@ -367,9 +431,10 @@ export class DirectCodexAdapter implements SourceAdapter {
         });
     }
     private metadata(owner: ThreadOwner, session: SourceSession): void {
-        if (JSON.stringify(owner.session) !== JSON.stringify(session)) owner.observation.invalidate();
+        const stable = (s: SourceSession) => ({ ...s, updatedAt: 0, connection: { ...s.connection, observedAt: 0 } });
+        if (JSON.stringify(stable(owner.session)) !== JSON.stringify(stable(session))) owner.observation.invalidate();
         owner.session = session;
-        if (owner.history) owner.history.index.edit(session, () => {});
+        if (owner.history && owner.history.index.sessionChanged(session)) owner.history.index.edit(session, () => {});
     }
     private markOffline(owner: ThreadOwner): void {
         owner.observation.invalidateHistory();
@@ -381,10 +446,10 @@ export class DirectCodexAdapter implements SourceAdapter {
         this.attention.reset(); this.sourceAttention.reset(); this.attentionConnection.abort(new Error('The native notification connection changed'));
         this.attentionConnection = new AbortController();
         this.readFailed();
-        this.catalogAt = 0; this.loaded.clear(); this.subscriptions.clear(); this.subscriptionJoins.clear(); this.approvals.clear();
+        this.catalogAt = 0; this.loaded.clear(); this.subscriptions.clear(); this.subscriptionJoins.clear(); this.approvals.clear(); this.resolvedRequests.clear();
         this.forceFullCatalog = true; this.fullCatalogAt = 0; this.catalogWatermarkSec = 0;
         this.loadedCheckedAt = 0; this.loadedGeneration = -1; this.catalogInvalidation++;
-        for (const owner of this.threads.values()) { owner.observation.invalidateHistory(); owner.pending.length = 0; owner.pendingBytes = 0; this.markOffline(owner); }
+        for (const owner of this.threads.values()) { owner.observation.invalidateHistory(); owner.pending.length = 0; owner.pendingBytes = 0; owner.pendingOverflow = false; this.markOffline(owner); }
     }
     private catalogSessions(): SourceSession[] {
         // Native ephemeral threads reject both paginated history and thread/read(includeTurns).
@@ -396,7 +461,7 @@ export class DirectCodexAdapter implements SourceAdapter {
     }
     async list(signal?: AbortSignal): Promise<SourceSession[]> {
         this.lifetime.signal.throwIfAborted(); signal?.throwIfAborted();
-        if (this.rpc.online && this.catalogAt > 0 && this.now() - this.catalogAt < 15_000) return this.catalogSessions();
+        if (this.rpc.online && this.catalogAt > 0 && this.now() - this.catalogAt < 30_000) return this.catalogSessions();
         if (!this.catalogRead) {
             const work = this.readCatalog().then(sessions => { this.readRecovered(); return sessions; }, (error: unknown) => {
                 this.forceFullCatalog = true; this.readFailed(); throw error;
@@ -451,14 +516,22 @@ export class DirectCodexAdapter implements SourceAdapter {
         if (generation !== this.rpc.currentGeneration) throw new SourceError('TARGET_UNAVAILABLE', 'The native catalog connection was replaced.');
         // Ephemeral loaded native threads may be absent from the persisted catalog.
         for (const id of loaded) if (!accepted.has(id)) {
-            const known = incremental ? this.threads.get(id) : undefined;
-            if (known) this.metadata(known, this.descriptor(known.native));
-            else {
+            const existing = this.threads.get(id);
+            if (existing?.deleted || existing?.archived) continue;
+            const known = incremental ? existing : undefined;
+            if (known) {
+                this.metadata(known, this.descriptor(known.native));
+                accepted.add(id);
+            } else {
                 const response = threadResponseSchema.parse(await this.rpc.request('thread/read', { threadId: id, includeTurns: false }, { signal }));
                 if (response.thread.id !== id) throw new SourceError('INVALID_REQUEST', 'The native source returned another loaded thread.');
-                if (generation === this.rpc.currentGeneration && observations.get(id)?.() !== false) this.remember(response.thread);
+                const archivedPath = typeof response.thread.path === 'string' && /[\\/]archived_sessions[\\/]/.test(response.thread.path);
+                if (generation === this.rpc.currentGeneration && observations.get(id)?.() !== false) {
+                    const remembered = this.remember(response.thread);
+                    if (archivedPath) remembered.archived = true;
+                }
+                if (!archivedPath && response.thread.ephemeral === true) accepted.add(id);
             }
-            accepted.add(id);
         }
         // An omission can be a transient catalog gap. Hide only IDs the native
         // archived directory explicitly confirms, never every absent owner.
@@ -501,7 +574,7 @@ export class DirectCodexAdapter implements SourceAdapter {
                     && owner.native.status.type === 'idle' && !owner.pendingCompletions.size
                     && !owner.native.preview?.trim() && !(typeof owner.native.path === 'string' && owner.native.path)
                     && !owner.native.turns?.length && !owner.native.parentThreadId
-                    && !owner.history?.index.read({ sessionId: owner.session.id, limit: 1 }).entries.length;
+                    && !owner.history?.index.count;
             }).slice(0, 32).map(id => ({ threadId: id, createdAt: this.threads.get(id)!.native.createdAt }));
             if (candidates.length) {
                 const initialized = await this.rpc.connect(signal);
@@ -523,6 +596,12 @@ export class DirectCodexAdapter implements SourceAdapter {
             if (invalidation === this.catalogInvalidation) this.forceFullCatalog = false;
         }
         this.catalogAt = invalidation === this.catalogInvalidation ? this.now() : 0;
+        for (const id of loaded) {
+            const owner = this.threads.get(id);
+            if (owner && hasWaitingActiveFlag(owner.native.status) && !this.hasVisibleBlockingApproval(owner.session.id)) {
+                void this.ensureLiveSubscription(owner);
+            }
+        }
         return this.catalogSessions();
     }
     private async owner(sessionId: string, signal?: AbortSignal): Promise<ThreadOwner> {
@@ -532,8 +611,16 @@ export class DirectCodexAdapter implements SourceAdapter {
             // A saved, canonical source identity is already enough to route a
             // read. Discovering every other thread must not gate this one.
             await waitFor(this.connectForRead(), signal);
-            const response = threadResponseSchema.parse(await this.rpc.request('thread/read',
-                { threadId: nativeId, includeTurns: false }, { ...(signal ? { signal } : {}) }));
+            let response;
+            try {
+                response = threadResponseSchema.parse(await this.rpc.request('thread/read',
+                    { threadId: nativeId, includeTurns: false }, { ...(signal ? { signal } : {}) }));
+            } catch (error) {
+                if (error instanceof CodexRpcError && (error.code === -32600 || /thread not loaded|not found/i.test(error.message))) {
+                    throw new SourceError('HISTORY_UNAVAILABLE', 'The native conversation is unavailable.', undefined, { cause: error });
+                }
+                throw error;
+            }
             if (response.thread.id !== nativeId) throw new SourceError('INVALID_REQUEST', 'The native source returned another thread.');
             owner = this.remember(response.thread);
         }
@@ -603,7 +690,7 @@ export class DirectCodexAdapter implements SourceAdapter {
             owner.attachments = attachments;
             const details = owner.details = new CodexToolDetails(index);
             history = new CodexHistory(index, { userContent: (turnId, item) => attachments.content(turnId, item),
-                toolContent: (turnId, item) => attachments.content(turnId, item), nativeOrder: true, toolPresentation: (turnId, item, tool) => details.project(turnId, item, tool) });
+                toolContent: (turnId, item) => attachments.content(turnId, item), nativeOrder: true, changes: this.changesTracker, toolPresentation: (turnId, item, tool) => details.project(turnId, item, tool) });
         }
         owner.history = history;
         return history;
@@ -615,7 +702,18 @@ export class DirectCodexAdapter implements SourceAdapter {
         const work = (async () => {
             const history = this.history(owner);
             try {
-                await this.refresh(owner, true, signal);
+                const cp = this.nativeHistoryCheckpoint(history.index.cached(NATIVE_HISTORY_CHECKPOINT));
+                const fastResume = !owner.rewrite
+                    && cp?.state === 'complete'
+                    && cp.updatedAt === owner.native.updatedAt
+                    && cp.statusType === owner.native.status.type
+                    && history.index.cached<NativeSourceRange>('native-source-tail') !== undefined;
+                if (fastResume) {
+                    owner.full = false;
+                    owner.dirty = true;
+                } else {
+                    await this.refresh(owner, true, signal);
+                }
                 // Only whole native items are buffered. Delta strings trigger a source reread, never double-apply over the baseline.
                 const buffered = owner.pending.splice(0); owner.pendingBytes = 0;
                 if (owner.pendingOverflow) {
@@ -651,17 +749,28 @@ export class DirectCodexAdapter implements SourceAdapter {
         for (let attempt = 0; ; attempt++) {
             signal?.throwIfAborted();
             try { return await read(); }
-            catch (error) { if (!(error instanceof SupersededObservation) || attempt >= 2) throw error; }
+            catch (error) {
+                if (!(error instanceof SupersededObservation) || attempt >= 6) throw error;
+                if (attempt >= 1) await delay(25, signal ?? this.lifetime.signal);
+            }
         }
     }
     async read(request: SourceReadRequest, signal?: AbortSignal): Promise<SourcePage> {
         return this.observeRead(() => this.readAcceptedPage(request, signal), signal);
     }
     private async readAcceptedPage(request: SourceReadRequest, signal?: AbortSignal): Promise<SourcePage> {
+        const diag: CodexReadDiagnostic = {
+            prepareMs: 0, refreshMs: 0, metadataMs: 0, rpcReads: 0, rpcMs: 0, sqliteMs: 0,
+            ...(request.before !== undefined ? { before: request.before } : {}),
+        };
+        codexReadDiagnostics.set(request, diag);
+        const prepareStart = performance.now();
         const owner = await this.owner(request.sessionId, signal);
         owner.observers++;
         try {
         await this.prepare(owner, signal); signal?.throwIfAborted();
+        diag.prepareMs += performance.now() - prepareStart;
+        recordWideCardinality(owner.history!.index.count);
         // A fixed older page validates its own source revisions. Tail dirtiness
         // stays with the live reader instead of adding a head read to this cursor.
         const cachedTail = owner.history!.index.cached<NativeSourceRange>('native-source-tail');
@@ -671,13 +780,43 @@ export class DirectCodexAdapter implements SourceAdapter {
         // Recovery remains source-wide; a missing/older page still requires its
         // own successful read and must never be replaced with this cached tail.
         if (!cachedOfflineHead && (owner.dirty || owner.full || owner.rewrite) && !owner.preparing
-            && (request.before === undefined || owner.full || owner.rewrite)) await this.refresh(owner, owner.full, signal);
+            && (request.before === undefined || owner.full || owner.rewrite)) {
+            const refreshStart = performance.now();
+            try {
+            if (cachedTail !== undefined && !owner.full && !owner.rewrite) {
+                const bg = this.refresh(owner, false);
+                let refreshErr: unknown;
+                let settled = false;
+                const watched = bg.then(() => { settled = true; }, (error: unknown) => {
+                    settled = true;
+                    if (error instanceof SupersededObservation) { owner.dirty = true; return; }
+                    refreshErr = error;
+                });
+                const timerSignal = signal ? AbortSignal.any([signal, this.lifetime.signal]) : this.lifetime.signal;
+                await Promise.race([watched, delay(1_500, timerSignal).catch(() => {})]);
+                signal?.throwIfAborted();
+                if (settled && refreshErr !== undefined) throw refreshErr;
+                if (!settled) void bg.catch(() => { owner.dirty = true; });
+            } else {
+                try { await this.refresh(owner, owner.full, signal); }
+                catch (error) {
+                    if (!(error instanceof SupersededObservation) || cachedTail === undefined || owner.full || owner.rewrite) throw error;
+                    owner.dirty = true;
+                }
+            }
+            } finally {
+                diag.refreshMs += performance.now() - refreshStart;
+            }
+        }
         let range = owner.history!.index.cached<NativeSourceRange>('native-source-tail');
         if (request.before !== undefined || request.after !== undefined || request.around !== undefined || range === undefined) {
-            range = await this.readNativePage(owner, request, false, signal);
+            range = await this.readNativePage(owner, request, false, signal, diag);
         }
+        const sqliteStart = performance.now();
         const page = owner.history!.index.read(request, { from: range.first ?? Number.MAX_SAFE_INTEGER, through: range.last ?? 0,
             clippedBefore: !!range.clippedBefore, clippedAfter: !!range.clippedAfter });
+        diag.sqliteMs += performance.now() - sqliteStart;
+        diag.entries = page.entries.length;
         const directory = owner.history!.index.cached<NativeTurnDirectory>('native-turn-directory');
         if (directory?.length) {
             const materialized = new Map(page.turns?.map(turn => [turn.turn, turn]));
@@ -731,10 +870,14 @@ export class DirectCodexAdapter implements SourceAdapter {
         if (owner.refreshing) { owner.dirty = true; owner.full ||= full; return waitFor(owner.refreshing, callerSignal); }
         const signal = callerSignal ? AbortSignal.any([this.lifetime.signal, callerSignal]) : this.lifetime.signal;
         const work = waitFor(this.connectForRead(), signal).then(async () => {
-            try { await this.refreshNative(owner, full, signal); }
-            catch (error) {
-                if (!(error instanceof SupersededObservation)) throw error;
-                signal.throwIfAborted(); await this.refreshNative(owner, true, signal);
+            for (let attempt = 0; ; attempt++) {
+                const wasDirty = owner.dirty, wasFull = owner.full;
+                try { await this.refreshNative(owner, full || attempt > 0, signal); return; }
+                catch (error) {
+                    if (this.rpc.online) { owner.dirty ||= wasDirty; owner.full ||= wasFull; }
+                    if (!(error instanceof SupersededObservation) || attempt >= 6) throw error;
+                    if (attempt >= 1) await delay(25, signal ?? this.lifetime.signal);
+                }
             }
         }).then(() => { this.readRecovered(); }, (error: unknown) => {
             if (!this.rpc.online && !signal.aborted && !(error instanceof SupersededObservation)) this.readFailed(); throw error;
@@ -746,9 +889,20 @@ export class DirectCodexAdapter implements SourceAdapter {
         signal.throwIfAborted();
         const history = owner.history!;
         owner.dirty = false; owner.full = false;
-        const metadataCurrent = owner.observation.capture(() => this.rpc.currentGeneration, () => owner.history);
-        const response = threadResponseSchema.parse(await this.rpc.request('thread/read', { threadId: owner.native.id, includeTurns: false }, { signal }));
-        if (!metadataCurrent()) throw new SupersededObservation();
+        const startGeneration = this.rpc.currentGeneration;
+        const historyCurrent = owner.observation.captureHistory(() => this.rpc.currentGeneration, () => owner.history);
+        let response;
+        try {
+            response = threadResponseSchema.parse(await this.rpc.request('thread/read', { threadId: owner.native.id, includeTurns: false }, { signal }));
+        } catch (error) {
+            if (error instanceof CodexRpcError && (error.code === -32600 || /\b(?:thread not loaded|thread not found|not found|no rollout found)\b/i.test(error.message))) {
+                owner.deleted = true;
+                owner.catalogRetired = true;
+                throw new SourceError('HISTORY_UNAVAILABLE', 'The native owner removed this thread.', undefined, { cause: error });
+            }
+            throw error;
+        }
+        if (this.rpc.currentGeneration !== startGeneration || owner.history !== history || !historyCurrent()) throw new SupersededObservation();
         if (response.thread.id !== owner.native.id) throw new SourceError('INVALID_REQUEST', 'The native source returned another thread.');
         this.remember(response.thread); this.assertReadable(response.thread);
         if (owner.rewrite) {
@@ -762,12 +916,19 @@ export class DirectCodexAdapter implements SourceAdapter {
         this.setNativeHistoryCheckpoint(history, owner.session, { version: 1, state: owner.pendingCompletions.size ? 'building' : 'complete',
             updatedAt: response.thread.updatedAt, statusType: response.thread.status.type });
         await this.recoverPending(owner);
-        try { await this.recoverAsyncQuestions(owner, signal); }
+        if (owner.native.status.type === 'active' && this.subscriptions.get(owner.native.id) !== startGeneration) {
+            if (hasWaitingActiveFlag(owner.native.status) && !this.hasVisibleBlockingApproval(owner.session.id)) {
+                await this.ensureLiveSubscription(owner, signal);
+            } else if (owner.observers > 0) {
+                void this.ensureLiveSubscription(owner);
+            }
+        }
+        try { await this.recoverAsyncQuestions(owner, signal, 1); }
         catch (error) {
             // Optional interaction projection cannot make readable chat fail.
-            // Keep its last good state. Dispatch below performs a strict fresh
-            // confirmation and never authorizes a reply from this cached state.
-            if (signal.aborted || error instanceof SupersededObservation) throw error;
+            // Keep its last good state and mark dirty for the next poll if superseded.
+            if (signal.aborted) throw error;
+            if (error instanceof SupersededObservation) owner.dirty = true;
         }
         owner.attachments?.acceptRevision(owner.attachments.revisionToken);
     }
@@ -793,7 +954,7 @@ export class DirectCodexAdapter implements SourceAdapter {
     /** Fetch native metadata first, then only selected item bodies. History size
      * never determines the work needed to show a page. Native ordinals admit
      * older events before an existing window without changing any identity. */
-    private async readNativePage(owner: ThreadOwner, request: SourceReadRequest, userOnly = false, callerSignal?: AbortSignal): Promise<NativeSourceRange> {
+    private async readNativePage(owner: ThreadOwner, request: SourceReadRequest, userOnly = false, callerSignal?: AbortSignal, diag?: CodexReadDiagnostic): Promise<NativeSourceRange> {
         const signal = callerSignal ? AbortSignal.any([this.lifetime.signal, callerSignal]) : this.lifetime.signal, history = owner.history!, index = history.index;
         if (request.epoch !== undefined && request.epoch !== index.epoch) throw new SourceError('STALE_VERSION', 'The source replaced this history cursor.');
         const initialized = await this.rpc.connect(signal);
@@ -806,13 +967,27 @@ export class DirectCodexAdapter implements SourceAdapter {
         // native item even when a small event page asks for only one record.
         const aligned = !userOnly && (request.limit ?? 160) === 160
             && (request.before !== undefined || request.after !== undefined || request.around !== undefined);
-        const includeItems = !this.fileUploads().hasImagePlans(owner.session.id);
+        const includeItems = true;
+        const timedPageMetadata = async (q: NativeMetadataRequest) => {
+            const t0 = performance.now();
+            try { return await this.readPageMetadata(q, signal); }
+            finally { if (diag) diag.metadataMs += performance.now() - t0; }
+        };
+        const timedMetadata = async (q: NativeMetadataRequest) => {
+            const t0 = performance.now();
+            try { return await this.readMetadata(q, signal); }
+            finally { if (diag) diag.metadataMs += performance.now() - t0; }
+        };
+        const canReuseTurnDir = !userOnly && request.before === undefined && request.after === undefined && request.around === undefined
+            && index.cached<NativeTurnDirectory>('native-turn-directory') !== undefined
+            && this.nativeHistoryCheckpoint(index.cached(NATIVE_HISTORY_CHECKPOINT))?.updatedAt === owner.native.updatedAt;
         let query: NativeMetadataRequest = { home: initialized.codexHome, threadId: owner.native.id, includeItems,
+            ...(canReuseTurnDir ? { includeTurnDirectory: false } : {}),
             limit: aligned ? TURN_PAGE_NATIVE_LIMIT : Math.max(2, Math.ceil((request.limit ?? 160) / 8)), ...(userOnly ? { userOnly: true } : {}),
             ...(request.before === undefined ? {} : { before: Math.floor((request.before - 1) / 8) }),
             ...(request.after === undefined ? {} : { after: Math.floor(request.after / 8) }),
             ...(request.around === undefined ? {} : { around: Math.floor(request.around / 8) }) };
-        let metadata = await this.readPageMetadata(query, signal);
+        let metadata = await timedPageMetadata(query);
         if (aligned && query.around !== undefined && (metadata.hasAfter || !metadata.items.length && !metadata.turns.length)) {
             // The native around selector looks backwards. Seek forward from the
             // first item of the anchor turn, or from a centered slice of a giant
@@ -830,7 +1005,7 @@ export class DirectCodexAdapter implements SourceAdapter {
                     : positions[Math.min(positions.length - 1, Math.floor(query.limit / 2))]!.ordinal;
             }
             query = { home: query.home, threadId: query.threadId, limit: query.limit, includeItems, after: start };
-            const forward = await this.readPageMetadata(query, signal);
+            const forward = await timedPageMetadata(query);
             if (forward.coordinates !== metadata.coordinates) throw new SupersededObservation();
             metadata = forward;
         }
@@ -844,12 +1019,15 @@ export class DirectCodexAdapter implements SourceAdapter {
         if (replaced && request.epoch !== undefined) throw new SourceError('STALE_VERSION', 'The native execution history changed.');
         const accepted: Array<{ items: typeof metadata.items; entries: NativeItemEntry[]; terminal: boolean }> = [];
         const ordered = [...metadata.items].sort((a, b) => a.ordinal - b.ordinal);
-        // An upload may have created an image plan during the metadata read.
-        const singleItems = !includeItems || this.fileUploads().hasImagePlans(owner.session.id);
+        // Only user messages with an active imagePlan need single-item RPC reads;
+        // every other item in the session can safely use inline SQLite bodies.
+        const hasImagePlans = this.fileUploads().hasImagePlans(owner.session.id);
         const inlineEntry = (row: NativeMetadataPage['items'][number]): NativeItemEntry | undefined => {
-            if (singleItems || row.item === undefined) return undefined;
+            if (row.item === undefined) return undefined;
             const parsed = nativeItemSchema.safeParse(row.item);
             if (!parsed.success || parsed.data.id !== row.itemId) return undefined;
+            if (hasImagePlans && parsed.data.type === 'userMessage' && typeof parsed.data.clientId === 'string'
+                && this.fileUploads().hasImagePlanFor(owner.session.id, parsed.data.clientId)) return undefined;
             return { turnId: row.turnId, item: parsed.data,
                 ...(row.startedAtMs != null && { startedAtMs: row.startedAtMs }),
                 ...(row.completedAtMs != null && { completedAtMs: row.completedAtMs }) };
@@ -860,7 +1038,7 @@ export class DirectCodexAdapter implements SourceAdapter {
         for (let offset = 0; offset < changed.length;) {
             const { item: first, entry } = changed[offset]!;
             let end = offset + 1;
-            while (!singleItems && end < changed.length && changed[end]!.item.turnId === first.turnId
+            while ((Boolean(entry) || !hasImagePlans) && end < changed.length && changed[end]!.item.turnId === first.turnId
                 && changed[end]!.item.predecessorId === changed[end - 1]!.item.itemId
                 && Boolean(changed[end]!.entry) === Boolean(entry)) end++;
             const group = changed.slice(offset, end);
@@ -869,10 +1047,18 @@ export class DirectCodexAdapter implements SourceAdapter {
             if (entry) entries = group.map(row => row.entry!);
             else {
                 usedRpcBodyRead = true;
-                const page = itemListSchema.parse(await this.rpc.request('thread/items/list', {
-                    threadId: owner.native.id, turnId: first.turnId, sortDirection: 'asc', limit: selected.length,
-                    ...(first.predecessorId ? { cursor: { type: 'item', itemId: first.predecessorId } } : {}),
-                }, { signal }));
+                const rpcStart = performance.now();
+                if (diag) diag.rpcReads++;
+                let rawPage: unknown;
+                try {
+                    rawPage = await this.rpc.request('thread/items/list', {
+                        threadId: owner.native.id, turnId: first.turnId, sortDirection: 'asc', limit: selected.length,
+                        ...(first.predecessorId ? { cursor: { type: 'item', itemId: first.predecessorId } } : {}),
+                    }, { signal });
+                } finally {
+                    if (diag) diag.rpcMs += performance.now() - rpcStart;
+                }
+                const page = itemListSchema.parse(rawPage);
                 if (page.data.length !== selected.length || page.data.some((entry, i) => entry.turnId !== selected[i]!.turnId || entry.item.id !== selected[i]!.itemId)) {
                     throw new SupersededObservation();
                 }
@@ -890,15 +1076,23 @@ export class DirectCodexAdapter implements SourceAdapter {
             const cached = replaced ? undefined : index.cached<NativeReviewStart>(`source-review-start:${turn.id}`);
             if (cached?.turnOrdinal === turn.ordinal) { reviewStarts.set(turn.id, cached); continue; }
             const prefixQuery: NativeMetadataRequest = { home: initialized.codexHome, threadId: owner.native.id, position: { turnId: turn.id }, limit: 1, includeItems };
-            const prefix = await this.readMetadata(prefixQuery, signal);
+            const prefix = await timedMetadata(prefixQuery);
             if (prefix.coordinates !== metadata.coordinates) throw new SupersededObservation();
             const first = prefix.items[0];
             if (!first || first.ordinal > turn.ordinal) continue;
             let entry = accepted.flatMap(group => group.entries).find(entry => entry.turnId === turn.id && entry.item.id === first.itemId) ?? inlineEntry(first);
             if (!entry) {
                 usedRpcBodyRead = true;
-                const page = itemListSchema.parse(await this.rpc.request('thread/items/list', { threadId: owner.native.id,
-                    turnId: turn.id, sortDirection: 'asc', limit: 1 }, { signal }));
+                const rpcStart = performance.now();
+                if (diag) diag.rpcReads++;
+                let rawPage: unknown;
+                try {
+                    rawPage = await this.rpc.request('thread/items/list', { threadId: owner.native.id,
+                        turnId: turn.id, sortDirection: 'asc', limit: 1 }, { signal });
+                } finally {
+                    if (diag) diag.rpcMs += performance.now() - rpcStart;
+                }
+                const page = itemListSchema.parse(rawPage);
                 if (page.data.length !== 1 || page.data[0]!.turnId !== turn.id || page.data[0]!.item.id !== first.itemId) {
                     throw new SupersededObservation();
                 }
@@ -910,7 +1104,7 @@ export class DirectCodexAdapter implements SourceAdapter {
         }
         const terminalReviews = new Map<string, NativeMetadataPage['turns'][number]>();
         let turns = metadata.turns.map(turn => {
-            const cached = replaced ? undefined : index.cached<NativeMetadataPage['turns'][number]>(`source-review-terminal:${turn.id}`);
+            const cached = replaced ? undefined : index.cached<NativeReviewStart & NativeMetadataPage['turns'][number]>(`source-review-terminal:${turn.id}`);
             return turn.status === 'inProgress' && cached?.ordinal === turn.ordinal && cached.status !== 'inProgress'
                 ? { ...turn, status: cached.status, startedAt: cached.startedAt, completedAt: cached.completedAt,
                     ...(cached.error === undefined ? {} : { error: cached.error }) } : { ...turn };
@@ -920,8 +1114,16 @@ export class DirectCodexAdapter implements SourceAdapter {
             // bounded native tail and adopt only exact terminal turn facts;
             // never infer an end ordinal from the idle header or Review result.
             usedRpcBodyRead = true;
-            const page = turnListSchema.parse(await this.rpc.request('thread/turns/list', { threadId: owner.native.id,
-                sortDirection: 'desc', limit: 100, itemsView: 'notLoaded' }, { signal }));
+            const rpcStart = performance.now();
+            if (diag) diag.rpcReads++;
+            let rawPage: unknown;
+            try {
+                rawPage = await this.rpc.request('thread/turns/list', { threadId: owner.native.id,
+                    sortDirection: 'desc', limit: 100, itemsView: 'notLoaded' }, { signal });
+            } finally {
+                if (diag) diag.rpcMs += performance.now() - rpcStart;
+            }
+            const page = turnListSchema.parse(rawPage);
             turns = turns.map(turn => {
                 const native = page.data.find(native => native.id === turn.id && native.status !== 'inProgress');
                 if (turn.status !== 'inProgress' || !native) return turn;
@@ -934,11 +1136,11 @@ export class DirectCodexAdapter implements SourceAdapter {
         }
         for (const group of accepted) group.terminal = turns.find(turn => turn.id === group.entries[0]?.turnId)?.status !== 'inProgress';
         if (usedRpcBodyRead || prefixes.length) {
-            const verified = await this.readMetadata({ ...query, includeItems: false }, signal);
+            const verified = await timedMetadata({ ...query, includeItems: false, includeTurnDirectory: false });
             const identity = (page: NativeMetadataPage) => JSON.stringify([page.coordinates, page.items.map(({ item: _body, ...row }) => row), page.turns, page.first, page.last, page.hasBefore, page.hasAfter]);
             if (verified.turnDirectory) metadata.turnDirectory = verified.turnDirectory;
             if (identity(metadata) !== identity(verified)) throw new SupersededObservation();
-            for (const prefix of prefixes) if (identity(prefix.page) !== identity(await this.readMetadata({ ...prefix.query, includeItems: false }, signal))) {
+            for (const prefix of prefixes) if (identity(prefix.page) !== identity(await timedMetadata({ ...prefix.query, includeItems: false }))) {
                 throw new SupersededObservation();
             }
         }
@@ -952,6 +1154,8 @@ export class DirectCodexAdapter implements SourceAdapter {
             hasBefore: metadata.hasBefore, hasAfter: metadata.hasAfter, nativeLimit: query.limit,
             clippedBefore: metadata.hasBefore && !ordered.some(item => item.ordinal === first && item.predecessorId === null),
             clippedAfter: metadata.hasAfter && !metadata.turns.some(turn => turn.endOrdinal === last) };
+        const commitStart = performance.now();
+        try {
         return owner.observation.commit(current, () => {
         // A concurrently accepted page may already hold a later revision of
         // one selected item. Never overwrite it with a delayed native response.
@@ -987,9 +1191,15 @@ export class DirectCodexAdapter implements SourceAdapter {
             const hash = createHash('sha256').update(owner.session.id).digest('hex');
             const legacyPaths = accepted.length ? ['.v8.sqlite', '.v7.sqlite', '.v6.sqlite', '.v5.sqlite', '.v4.sqlite', '.v3.sqlite', '.v2.sqlite', '.sqlite']
                 .map(suffix => join(this.directory, 'history', `${hash}${suffix}`)).filter(existsSync) : [];
-            for (const group of accepted) {
-                const entries = group.entries.map(entry => this.monotoneSnapshot(history, entry, group.terminal)).filter((entry): entry is NativeItemEntry => entry !== undefined);
-                retainSelectedLegacyImages(legacyPaths, index, owner.session, owner.native, entries);
+            const preparedGroups = accepted.map(group => ({
+                group,
+                entries: group.entries.map(entry => this.monotoneSnapshot(history, entry, group.terminal)).filter((entry): entry is NativeItemEntry => entry !== undefined),
+            }));
+            if (legacyPaths.length) {
+                const allEntries = preparedGroups.flatMap(g => g.entries);
+                if (allEntries.length) retainSelectedLegacyImages(legacyPaths, index, owner.session, owner.native, allEntries);
+            }
+            for (const { group, entries } of preparedGroups) {
                 history.acceptItems(session, entries, group.terminal);
                 for (const item of group.items) index.cache(`source-revision:${item.turnId}:${item.itemId}`, item.revision);
             }
@@ -999,9 +1209,16 @@ export class DirectCodexAdapter implements SourceAdapter {
             }
             if (latestRead) index.cache('native-source-tail', range);
         });
+        if (this.changesTracker) for (const turn of metadata.turns) {
+            if (turn.endOrdinal !== null && this.changesTracker.has(session.id, turn.id)) this.changesTracker.bind(session.id, turn.id, index.epoch,
+                index.sequence(JSON.stringify(['turn', turn.id, 'end'])), turn.ordinal);
+        }
         owner.session = session;
         return range;
         });
+        } finally {
+            if (diag) diag.sqliteMs += performance.now() - commitStart;
+        }
     }
     private nativeHistoryCheckpoint(value: unknown): NativeHistoryCheckpoint | undefined {
         if (!isRecord(value) || value.version !== 1 || (value.state !== 'building' && value.state !== 'complete')
@@ -1010,6 +1227,10 @@ export class DirectCodexAdapter implements SourceAdapter {
         return { version: 1, state: value.state, updatedAt: value.updatedAt, statusType: value.statusType };
     }
     private setNativeHistoryCheckpoint(history: CodexHistory, session: SourceSession, value: NativeHistoryCheckpoint): void {
+        const current = history.index.cached<NativeHistoryCheckpoint>(NATIVE_HISTORY_CHECKPOINT);
+        if (current && current.version === value.version && current.state === value.state
+            && current.updatedAt === value.updatedAt && current.statusType === value.statusType
+            && !history.index.sessionChanged(session)) return;
         history.index.edit(session, () => history.index.cache(NATIVE_HISTORY_CHECKPOINT, value));
     }
     private monotoneSnapshot(history: CodexHistory, entry: NativeItemEntry, terminal: boolean): NativeItemEntry | undefined {
@@ -1043,7 +1264,29 @@ export class DirectCodexAdapter implements SourceAdapter {
             if (parsed.success) this.remember(parsed.data);
         }
         const owner = this.threads.get(threadId);
-        if (!owner) { this.catalogAt = 0; return; }
+        // Snapshot only live notifications, never replayed index rows or catalog reads.
+        if (owner && this.changesTracker && frame.method === 'turn/started') {
+            const parsed = nativeTurnSchema.safeParse(frame.params.turn);
+            if (parsed.success) this.changesTracker.start(owner.session, parsed.data.id);
+        }
+        if (!owner) {
+            this.catalogAt = 0;
+            if (frame.method === 'serverRequest/resolved') {
+                const requestId = this.approvalId(frame.params.requestId, this.rpc.currentGeneration);
+                const pending = this.approvals.get(requestId);
+                this.recordResolvedRequest(requestId);
+                if (pending) {
+                    pending.resolve();
+                    this.approvals.delete(requestId);
+                }
+                return;
+            }
+            if (frame.method === 'thread/status/changed' && isRecord(frame.params.status) && hasWaitingActiveFlag(frame.params.status as NativeThread['status'])) {
+                const sessionId = sourceSessionId({ machineId: this.machineId, sourceId: this.id, engine: this.engine, nativeId: threadId });
+                void this.owner(sessionId).then(resolved => this.ensureLiveSubscription(resolved)).catch(() => {});
+            }
+            return;
+        }
         if (owner.preparing) {
             if (frame.method.includes('delta') || frame.method.includes('Delta')) { owner.dirty = true; return; }
             const bytes = Buffer.byteLength(JSON.stringify(frame));
@@ -1056,6 +1299,21 @@ export class DirectCodexAdapter implements SourceAdapter {
     }
     private applyNotification(owner: ThreadOwner, frame: NativeNotification): void {
         const { method, params } = frame;
+        if (method.includes('delta') || method.includes('Delta')) {
+            owner.dirty = true;
+            return;
+        }
+        const mutatesProjectedState = method === 'thread/settings/updated'
+            || method === 'thread/reverted' || method === 'thread/compacted'
+            || method === 'thread/deleted' || method === 'thread/archived'
+            || method === 'thread/unarchived' || method === 'thread/closed'
+            || method === 'serverRequest/resolved' || method === 'thread/status/changed'
+            || method === 'turn/started' || method === 'turn/completed'
+            || method === 'item/started' || method === 'item/completed';
+        if (!mutatesProjectedState) {
+            owner.dirty = true;
+            return;
+        }
         owner.observation.invalidate();
         if (['thread/reverted', 'thread/compacted', 'thread/deleted', 'thread/archived', 'thread/closed'].includes(method)) owner.observation.invalidateHistory();
         owner.dirty = true;
@@ -1065,23 +1323,35 @@ export class DirectCodexAdapter implements SourceAdapter {
                 this.metadata(owner, this.descriptor(owner.native)); return;
             }
             if (method === 'thread/reverted' || method === 'thread/compacted') { owner.pendingCompletions.clear(); owner.attachments?.revoke(true); owner.rewrite = true; owner.full = true; return; }
-            if (method === 'thread/deleted') { owner.deleted = true; this.markOffline(owner); this.catalogAt = 0; return; }
+            if (method === 'thread/deleted') { this.changesTracker?.forget(owner.session.id); owner.deleted = true; this.markOffline(owner); this.catalogAt = 0; return; }
             if (method === 'thread/archived') { owner.archived = true; this.markOffline(owner); this.catalogAt = 0; return; }
             if (method === 'thread/unarchived') { owner.archived = false; this.metadata(owner, this.descriptor(owner.native)); this.catalogAt = 0; return; }
             if (method === 'thread/closed') { this.subscriptions.delete(owner.native.id); this.markOffline(owner); this.catalogAt = 0; return; }
             if (method === 'serverRequest/resolved') {
                 const requestId = this.approvalId(params.requestId, this.rpc.currentGeneration), pending = this.approvals.get(requestId);
+                this.recordResolvedRequest(requestId);
                 if (pending?.sessionId === owner.session.id) { this.finishPending(owner, requestId); pending.resolve(); this.approvals.delete(requestId); this.metadata(owner, this.descriptor(owner.native)); }
                 return;
             }
             if (method === 'thread/status/changed' && isRecord(params.status) && typeof params.status.type === 'string') {
-                owner.native = { ...owner.native, status: params.status as NativeThread['status'] }; this.metadata(owner, this.descriptor(owner.native));
+                owner.native = { ...owner.native, status: params.status as NativeThread['status'] };
+                if (owner.native.status.type === 'active') this.loaded.add(owner.native.id);
+                this.metadata(owner, this.descriptor(owner.native));
+                if (owner.native.status.type === 'active'
+                    && this.subscriptions.get(owner.native.id) !== this.rpc.currentGeneration
+                    && (hasWaitingActiveFlag(owner.native.status) || owner.observers > 0)) {
+                    void this.ensureLiveSubscription(owner);
+                }
             }
             if (method === 'turn/started' || method === 'turn/completed') {
                 const parsed = nativeTurnSchema.safeParse(params.turn);
                 if (!parsed.success) { owner.full = true; return; }
                 const turn = parsed.data;
-                if (method === 'turn/completed') owner.pendingCompletions.add(turn.id);
+                if (method === 'turn/started') owner.pausedAfterInterrupt = false;
+                if (method === 'turn/completed') {
+                    owner.pendingCompletions.add(turn.id);
+                    if (turn.status === 'interrupted') owner.pausedAfterInterrupt = true;
+                }
                 owner.native.status = { type: method === 'turn/started' ? 'active' : 'idle' };
                 this.metadata(owner, { ...this.descriptor(owner.native), activeTurnId: method === 'turn/started' ? turn.id : null });
                 if (owner.history) {
@@ -1143,11 +1413,16 @@ export class DirectCodexAdapter implements SourceAdapter {
         }
         index.edit(owner.session, () => index.cache(NATIVE_PENDING_REQUESTS, records));
     }
-    private async recoverAsyncQuestions(owner: ThreadOwner, signal: AbortSignal): Promise<void> {
+    private async recoverAsyncQuestions(owner: ThreadOwner, signal: AbortSignal, maxInlinePages = MAX_NATIVE_PAGES): Promise<void> {
+        const existing = this.questionRecoveries.get(owner.native.id);
+        if (existing) {
+            if (maxInlinePages < MAX_NATIVE_PAGES) return;
+            await waitFor(existing, signal);
+        }
         const initialized = await this.rpc.connect(signal), index = this.history(owner).index;
         let state = index.cached<NativeQuestionState>(NATIVE_ASYNC_QUESTIONS);
-        const current = owner.observation.capture(() => this.rpc.currentGeneration, () => owner.history);
-        for (let pageNumber = 0; pageNumber < MAX_NATIVE_PAGES; pageNumber++) {
+        for (let pageNumber = 0; pageNumber < maxInlinePages; pageNumber++) {
+            const current = owner.observation.capture(() => this.rpc.currentGeneration, () => owner.history);
             const page = await this.readQuestions({ kind: 'questions', home: initialized.codexHome, threadId: owner.native.id,
                 ...(state ? { after: state.through, coordinates: state.coordinates,
                     known: [...new Set(state.active.flatMap(row => row.itemId ? [row.itemId] : []))] } : {}) }, signal);
@@ -1163,10 +1438,21 @@ export class DirectCodexAdapter implements SourceAdapter {
                 if (latest?.coordinates === state.coordinates) state = acceptNativeSkips(state, latest.skipped ?? []);
                 owner.asyncQuestions = state;
                 const session = this.descriptor(owner.native);
-                index.edit(session, () => index.cache(NATIVE_ASYNC_QUESTIONS, state));
+                if (JSON.stringify(latest) !== JSON.stringify(state) || index.sessionChanged(session)) {
+                    index.edit(session, () => index.cache(NATIVE_ASYNC_QUESTIONS, state));
+                }
                 this.metadata(owner, session);
                 return;
             }
+            // Persist incremental cursor progress after every page so giant rollouts never restart from 0.
+            index.edit(owner.session, () => index.cache(NATIVE_ASYNC_QUESTIONS, state));
+        }
+        if (maxInlinePages < MAX_NATIVE_PAGES) {
+            const bg = this.recoverAsyncQuestions(owner, this.lifetime.signal, MAX_NATIVE_PAGES)
+                .catch(() => { owner.dirty = true; })
+                .finally(() => { if (this.questionRecoveries.get(owner.native.id) === bg) this.questionRecoveries.delete(owner.native.id); });
+            this.questionRecoveries.set(owner.native.id, bg);
+            return;
         }
         throw new SourceError('HISTORY_UNAVAILABLE', 'Native questions exceeded their source read budget.');
     }
@@ -1243,14 +1529,68 @@ export class DirectCodexAdapter implements SourceAdapter {
         if (changed) this.savePending(owner, records);
         this.metadata(owner, this.descriptor(owner.native));
     }
+    private hasVisibleBlockingApproval(sessionId: string): boolean {
+        for (const pending of this.approvals.values()) {
+            if (pending.sessionId === sessionId && pending.visible !== false) return true;
+        }
+        return false;
+    }
+    private recordResolvedRequest(requestId: string): void {
+        this.resolvedRequests.add(requestId);
+        if (this.resolvedRequests.size > MAX_RESOLVED_REQUEST_CACHE) {
+            const oldest = this.resolvedRequests.values().next().value;
+            if (oldest !== undefined) this.resolvedRequests.delete(oldest);
+        }
+    }
+    /** Non-destructively rejoin an already-active thread so Codex app-server
+     * delivers live events and replays any pending ServerRequest approvals.
+     * Never cold-resumes unloaded or idle threads, and never fails callers. */
+    private async ensureLiveSubscription(owner: ThreadOwner, signal?: AbortSignal): Promise<void> {
+        if (this.disposed || !this.rpc.online) return;
+        if (this.config.ownership !== 'exclusive' && this.config.writerLock !== 'native') return;
+        if (owner.native.status.type !== 'active' || owner.native.ephemeral === true || owner.deleted || owner.archived) return;
+        const generation = this.rpc.currentGeneration;
+        if (this.subscriptions.get(owner.native.id) === generation) return;
+        if (owner.liveSubscribeRetryAt !== undefined && this.now() < owner.liveSubscribeRetryAt) return;
+        const prior = this.subscriptionJoins.get(owner.native.id);
+        if (prior?.generation === generation) {
+            try { await (signal ? waitFor(prior.work, signal) : prior.work); } catch {}
+            return;
+        }
+        const work = (async () => {
+            const resumed = threadResponseSchema.parse(await this.rpc.request(
+                'thread/resume',
+                { threadId: owner.native.id, excludeTurns: true },
+                { write: false, signal: this.lifetime.signal },
+            ));
+            if (resumed.thread.id !== owner.native.id || generation !== this.rpc.currentGeneration) return;
+            delete owner.liveSubscribeRetryAt;
+            this.subscriptions.set(owner.native.id, generation);
+            this.loaded.add(owner.native.id);
+            this.rememberResponse(resumed);
+        })().catch(() => {
+            owner.liveSubscribeRetryAt = this.now() + LIVE_SUBSCRIBE_RETRY_COOLDOWN_MS;
+        });
+        this.subscriptionJoins.set(owner.native.id, { generation, work });
+        try { await (signal ? waitFor(work, signal) : work); }
+        catch {}
+        finally { if (this.subscriptionJoins.get(owner.native.id)?.work === work) this.subscriptionJoins.delete(owner.native.id); }
+    }
     private approvalId(id: unknown, generation: number): string { return JSON.stringify([generation, typeof id, id]); }
-    private approval(request: NativeRequest): void {
-        const threadId = request.params.threadId;
-        // Source-level requests are handled by nativeAccess; thread requests stay with this owner.
-        if (typeof threadId !== 'string') return;
-        const owner = this.threads.get(threadId);
-        if (!owner) { void this.rpc.respond(request, undefined, { code: -32602, message: 'This native thread is not registered with the source.' }).catch(() => {}); return; }
-        const id = this.approvalId(request.id, request.generation), acknowledgement = Promise.withResolvers<void>();
+    private registerApproval(owner: ThreadOwner, request: NativeRequest): void {
+        const id = this.approvalId(request.id, request.generation);
+        if (this.resolvedRequests.has(id)) return;
+        const existing = this.approvals.get(id);
+        if (existing) {
+            if (existing.recovered) {
+                existing.recovered = false;
+                existing.visible = true;
+                existing.request = request;
+                this.metadata(owner, this.descriptor(owner.native));
+            }
+            return;
+        }
+        const acknowledgement = Promise.withResolvers<void>();
         const pending: PendingApproval = { request, sessionId: owner.session.id, acknowledged: acknowledgement.promise, resolve: acknowledgement.resolve, submitted: false };
         this.approvals.set(id, pending);
         void this.capturePending(owner, id, pending).catch(() => { /* No durable evidence means no automatic restoration. */ });
@@ -1260,6 +1600,98 @@ export class DirectCodexAdapter implements SourceAdapter {
                 ...(typeof request.params.itemId === 'string' ? { itemId: request.params.itemId } : {}) },
         });
         this.metadata(owner, this.descriptor(owner.native));
+    }
+    private approval(request: NativeRequest): void {
+        const threadId = request.params.threadId;
+        // Source-level requests are handled by nativeAccess; thread requests stay with this owner.
+        if (typeof threadId !== 'string') return;
+        const owner = this.threads.get(threadId);
+        if (!owner) {
+            // Never reply -32602 on a shared app-server: another client (e.g. Desktop) may own the thread,
+            // or this thread may simply not be in our local cache yet. Register an unscoped/provisional
+            // pending approval immediately so it cannot be dropped if owner lookup races or fails, then
+            // resolve & retry owner lookup (falling back to catalog refresh) so the user always sees it.
+            const sessionId = sourceSessionId({ machineId: this.machineId, sourceId: this.id, engine: this.engine, nativeId: threadId });
+            const id = this.approvalId(request.id, request.generation);
+            if (!this.resolvedRequests.has(id) && !this.approvals.has(id)) {
+                const acknowledgement = Promise.withResolvers<void>();
+                this.approvals.set(id, {
+                    request,
+                    sessionId,
+                    acknowledged: acknowledgement.promise,
+                    resolve: acknowledgement.resolve,
+                    submitted: false,
+                });
+                if (typeof request.params.turnId === 'string') {
+                    this.publishAttention(sessionId, {
+                        id: JSON.stringify(['request', id]),
+                        kind: 'request',
+                        requestId: id,
+                        createdAt: this.now(),
+                        position: {
+                            kind: 'native',
+                            turnId: request.params.turnId,
+                            ...(typeof request.params.itemId === 'string' ? { itemId: request.params.itemId } : {}),
+                        },
+                    });
+                }
+            }
+            const promoteOwner = (resolved: ThreadOwner) => {
+                if (this.disposed || request.generation !== this.rpc.currentGeneration || this.resolvedRequests.has(id)) return;
+                const existing = this.approvals.get(id);
+                if (existing) {
+                    void this.capturePending(resolved, id, existing).catch(() => {});
+                    this.metadata(resolved, this.descriptor(resolved.native));
+                } else {
+                    this.registerApproval(resolved, request);
+                }
+            };
+            void this.owner(sessionId).then(promoteOwner).catch(async firstError => {
+                console.warn('[codex-adapter] approval owner lookup failed for uncached thread; retrying', {
+                    threadId,
+                    method: request.method,
+                    requestId: id,
+                    error: firstError instanceof Error ? firstError.message : String(firstError),
+                });
+                if (this.disposed || request.generation !== this.rpc.currentGeneration || this.resolvedRequests.has(id)) return;
+                try {
+                    await delay(250, this.lifetime.signal);
+                } catch {
+                    return;
+                }
+                if (this.disposed || request.generation !== this.rpc.currentGeneration || this.resolvedRequests.has(id)) return;
+                try {
+                    const cached = this.threads.get(threadId) ?? await this.owner(sessionId);
+                    promoteOwner(cached);
+                    return;
+                } catch (retryError) {
+                    console.warn('[codex-adapter] approval owner retry failed; refreshing catalog fallback', {
+                        threadId,
+                        method: request.method,
+                        requestId: id,
+                        error: retryError instanceof Error ? retryError.message : String(retryError),
+                    });
+                }
+                if (this.disposed || request.generation !== this.rpc.currentGeneration || this.resolvedRequests.has(id)) return;
+                try {
+                    this.catalogAt = 0;
+                    await this.list(this.lifetime.signal);
+                    const discovered = this.threads.get(threadId);
+                    if (discovered) {
+                        promoteOwner(discovered);
+                    }
+                } catch (catalogError) {
+                    console.warn('[codex-adapter] approval catalog fallback failed; keeping provisional approval registered', {
+                        threadId,
+                        method: request.method,
+                        requestId: id,
+                        error: catalogError instanceof Error ? catalogError.message : String(catalogError),
+                    });
+                }
+            });
+            return;
+        }
+        this.registerApproval(owner, request);
     }
     async operate(operation: SourceOperation): Promise<SourceReceipt> {
         this.creations.invalidateProtection();
@@ -1289,6 +1721,19 @@ export class DirectCodexAdapter implements SourceAdapter {
         }
         return receipt;
     }
+    async receiptById(operation: SourceOperationId, signal?: AbortSignal): Promise<SourceReceipt | null> {
+        const threadId = this.assertScope(operation.sessionId);
+        signal?.throwIfAborted();
+        return waitFor(this.ledger.lookupById(operation, async prior => {
+            // Do not reconstruct queue/add from a missing prompt. The queue and
+            // history both carry the original clientUserMessageId.
+            const queued = await this.queuedInput(threadId, operation.operationId).catch(() => undefined);
+            return this.confirmFromHistory(operation, prior, queued ? {
+                ...prior, status: 'accepted', message: queued.message,
+                ownerAdmission: { localId: operation.operationId, state: 'queued' },
+            } : undefined);
+        }), signal);
+    }
     async receipt(operation: SourceOperation, signal?: AbortSignal): Promise<SourceReceipt | null> {
         const nativeId = this.assertScope(operation.sessionId);
         const receipt = await waitFor(this.ledger.lookup(operation, prior => this.reconcile(operation, prior)), signal);
@@ -1312,22 +1757,29 @@ export class DirectCodexAdapter implements SourceAdapter {
         this.receiptReads.set(nativeId, work);
     }
     /** These correlation reads never resume, dequeue or resubmit anything. */
-    private async reconcileNativeInput(method: string, params: Record<string, unknown> | null): Promise<CodexCallResult | undefined> {
-        if ((method !== 'thread/queue/add' && method !== 'turn/steer') || typeof params?.threadId !== 'string' || typeof params.clientUserMessageId !== 'string') return undefined;
-        const confirmed = (): CodexCallResult => ({ status: 'accepted', message: 'The original native input confirms admission.', resultUnavailable: true });
+    private async queuedInput(threadId: string, clientUserMessageId: string): Promise<CodexCallResult | undefined> {
         // Queue admission may be durable before a userMessage exists. Follow
         // opaque cursors, with a bounded lookup; absence never permits replay.
         const seen = new Set<string>();
         let cursor: string | null = null;
-        for (let pageNumber = 0; method === 'thread/queue/add' && pageNumber < 1600; pageNumber++) {
-            const page: unknown = await this.rpc.request('thread/queue/list', { threadId: params.threadId, limit: 1, cursor }, { signal: this.lifetime.signal });
+        for (let pageNumber = 0; pageNumber < 1600; pageNumber++) {
+            const page: unknown = await this.rpc.request('thread/queue/list', { threadId, limit: 100, cursor }, { signal: this.lifetime.signal });
             if (!isRecord(page) || !Array.isArray(page.data)) throw new SourceError('OUTCOME_UNKNOWN', 'The native queue could not confirm the original input.');
-            const queued = page.data.find(item => isRecord(item) && item.clientUserMessageId === params.clientUserMessageId);
+            const queued = page.data.find(item => isRecord(item) && item.clientUserMessageId === clientUserMessageId);
             if (isRecord(queued)) return typeof queued.id === 'string' ? { status: 'accepted', message: 'The original native queue item confirms admission.',
-                result: { queuedSubmission: { id: queued.id, clientUserMessageId: params.clientUserMessageId } } } : confirmed();
+                result: { queuedSubmission: { id: queued.id, clientUserMessageId } } } : { status: 'accepted', message: 'The original native input confirms admission.', resultUnavailable: true };
             cursor = typeof page.nextCursor === 'string' && page.nextCursor ? page.nextCursor : null;
             if (!cursor || seen.has(cursor)) break;
             seen.add(cursor);
+        }
+        return undefined;
+    }
+    private async reconcileNativeInput(method: string, params: Record<string, unknown> | null): Promise<CodexCallResult | undefined> {
+        if ((method !== 'thread/queue/add' && method !== 'turn/steer') || typeof params?.threadId !== 'string' || typeof params.clientUserMessageId !== 'string') return undefined;
+        const confirmed = (): CodexCallResult => ({ status: 'accepted', message: 'The original native input confirms admission.', resultUnavailable: true });
+        if (method === 'thread/queue/add') {
+            const queued = await this.queuedInput(params.threadId, params.clientUserMessageId);
+            if (queued) return queued;
         }
         const owner = await this.owner(sourceSessionId({ machineId: this.machineId, sourceId: this.id, engine: this.engine, nativeId: params.threadId }));
         await this.prepare(owner);
@@ -1361,6 +1813,9 @@ export class DirectCodexAdapter implements SourceAdapter {
             if (admission.status === 'accepted') admitted = { ...receipt, status: 'accepted', message: admission.message,
                 ownerAdmission: { localId: operation.operationId, state: 'queued' } };
         }
+        return this.confirmFromHistory(operation, receipt, admitted);
+    }
+    private async confirmFromHistory(operation: SourceOperationId, receipt: SourceReceipt, admitted?: SourceReceipt): Promise<SourceReceipt | undefined> {
         const owner = await this.owner(operation.sessionId), signal = this.lifetime.signal;
         let seq: number | undefined;
         try {
@@ -1391,12 +1846,12 @@ export class DirectCodexAdapter implements SourceAdapter {
     private operationInput(operation: SourceOperation, fileInputs: readonly unknown[]): unknown[] {
         return [...fileInputs, ...(operation.text?.trim() ? [{ type: 'text', text: operation.text, text_elements: [] }] : []), ...(operation.images ?? []).map(image => ({ type: 'image', url: `data:${image.mediaType};base64,${image.data}` }))];
     }
-    private async ensureExecutionOwner(owner: ThreadOwner, allowResume: boolean, requireLoaded = false): Promise<void> {
+    private async ensureExecutionOwner(owner: ThreadOwner, allowResume: boolean, requireLoaded = false, forceRefreshLoaded = false): Promise<void> {
         let loaded: Set<string>, generation: number;
         try {
             await this.rpc.connect(this.lifetime.signal);
             generation = this.rpc.currentGeneration;
-            loaded = this.loadedGeneration === generation && this.loaded.has(owner.native.id)
+            loaded = !forceRefreshLoaded && this.loadedGeneration === generation && this.loaded.has(owner.native.id)
                 && this.subscriptions.get(owner.native.id) === generation && this.now() - this.loadedCheckedAt < 10_000
                 ? this.loaded : await this.loadedThreads(this.lifetime.signal);
             if (generation !== this.rpc.currentGeneration) throw new Error('The native connection changed while checking its loaded threads.');
@@ -1463,11 +1918,21 @@ export class DirectCodexAdapter implements SourceAdapter {
             if (pending?.recovered) { await this.refresh(owner, true, signal); pending = this.approvals.get(operation.requestId!); }
             if (!pending || pending.sessionId !== operation.sessionId || pending.request.generation !== this.rpc.currentGeneration || pending.submitted || pending.visible === false) throw new SourceError('INVALID_REQUEST', 'The native approval is no longer available for this source session.');
             if (!operation.decision && !operation.response) throw new SourceError('INVALID_REQUEST', 'An explicit native response is required.');
-            if (operation.decision && !['item/commandExecution/requestApproval', 'item/fileChange/requestApproval'].includes(pending.request.method)) throw new SourceError('INVALID_REQUEST', 'This native request requires its typed answer, not an approval decision.');
+            if (operation.decision && !['item/commandExecution/requestApproval', 'item/fileChange/requestApproval', 'item/permissions/requestApproval'].includes(pending.request.method)) throw new SourceError('INVALID_REQUEST', 'This native request requires its typed answer, not an approval decision.');
+            const approvalPayload = operation.response ?? (
+                pending.request.method === 'item/permissions/requestApproval'
+                    ? {
+                        permissions: operation.decision === 'accept' || operation.decision === 'acceptForSession'
+                            ? (isRecord(pending.request.params.permissions) ? pending.request.params.permissions : {})
+                            : {},
+                        scope: operation.decision === 'acceptForSession' ? 'session' : 'turn',
+                    }
+                    : { decision: operation.decision }
+            );
             pending.submitted = true;
             const records = this.cachedPending(owner), saved = records.find(record => record.id === operation.requestId);
             if (saved) { saved.submitted = true; this.savePending(owner, records); }
-            try { await this.rpc.respond(pending.request, operation.response ?? { decision: operation.decision }); }
+            try { await this.rpc.respond(pending.request, approvalPayload); }
             catch (error) {
                 if (error instanceof SourceError && error.delivery === 'not-dispatched'
                     && this.approvals.get(operation.requestId!) === pending && pending.request.generation === this.rpc.currentGeneration) {
@@ -1509,12 +1974,28 @@ export class DirectCodexAdapter implements SourceAdapter {
                 const response = await this.nativeAccess.call({ sourceId: this.id, operationId: operation.operationId,
                     method: 'thread/queue/add', params: { threadId: owner.native.id, clientUserMessageId: operation.operationId, input } });
                 owner.dirty = true;
+                if (response.status === 'accepted' && owner.pausedAfterInterrupt
+                    && owner.native.status.type !== 'active' && !owner.session.activeTurnId) {
+                    const queuedId = isRecord(response.result) && isRecord(response.result.queuedSubmission)
+                        && typeof response.result.queuedSubmission.id === 'string'
+                        ? response.result.queuedSubmission.id : undefined;
+                    if (queuedId) {
+                        const started = await this.nativeAccess.call({
+                            sourceId: this.id,
+                            operationId: `${operation.operationId}:start`,
+                            method: 'thread/queue/start',
+                            params: { threadId: owner.native.id, queuedSubmissionId: queuedId },
+                        }).catch(() => undefined);
+                        if (started?.status === 'accepted') owner.pausedAfterInterrupt = false;
+                    }
+                }
                 return { ...receipt(response.status, response.message),
                     ...('retryable' in response && response.retryable === true ? { retryable: true as const } : {}),
                     ...(response.status === 'accepted' ? { ownerAdmission: { localId: operation.operationId, state: 'queued' as const } } : {}) };
             }
             if (!operation.turnId) throw new SourceError('INVALID_REQUEST', 'Cancel requires the exact native active turn.');
             await this.rpc.request('turn/interrupt', { threadId: owner.native.id, turnId: operation.turnId }, { write: true });
+            owner.pausedAfterInterrupt = true;
             return receipt('accepted', 'The native engine accepted the interrupt request.', operation.turnId);
         } catch (error) {
             if (error instanceof CodexRpcError) return receipt('rejected', error.message);
@@ -1523,14 +2004,15 @@ export class DirectCodexAdapter implements SourceAdapter {
     }
     private preflightFailure(error: unknown): unknown {
         if (error instanceof SourceError && ['INVALID_REQUEST', 'UNSUPPORTED'].includes(error.code)) return error;
-        if (error instanceof CodexRpcError) return new SourceError('UNSUPPORTED', error.message);
-        return new SourceError('TARGET_UNAVAILABLE', 'The native source could not be checked. No operation was dispatched.', 'not-dispatched');
+        if (error instanceof CodexRpcError) return new SourceError('UNSUPPORTED', error.message, undefined, { cause: error });
+        return new SourceError('TARGET_UNAVAILABLE', 'The native source could not be checked. No operation was dispatched.', 'not-dispatched', { cause: error });
     }
-    async create(request: SourceCreateRequest): Promise<SourceCreationReceipt> {
+    async create(request: SourceCreateRequest, prepareWorktree?: () => Promise<string>): Promise<SourceCreationReceipt> {
         this.lifetime.signal.throwIfAborted();
         if (request.sourceId !== this.id || !request.operationId) throw new SourceError('INVALID_REQUEST', 'A source and stable creation operation ID are required.');
         const receipt = await this.creations.run(request, async () => {
-            const cwd = request.cwd ?? this.config.cwd;
+            if (request.worktree && !prepareWorktree) throw new SourceError('UNSUPPORTED', 'Worktree creation requires the source workspace.');
+            const cwd = request.worktree ? await prepareWorktree!() : request.cwd ?? this.config.cwd;
             if (!cwd || !isAbsolute(cwd) || cwd.includes('\0')) throw new SourceError('INVALID_REQUEST', 'Native thread creation requires an absolute source working directory.');
             try {
                 // No browser-provided executable, configuration, permissions or auth overrides are forwarded.
@@ -1557,8 +2039,9 @@ export class DirectCodexAdapter implements SourceAdapter {
         if (this.disposed) return;
         this.disposed = true; this.nativeAccess.dispose(); clearInterval(this.timer); this.lifetime.abort();
         for (const stop of this.stops) stop();
-        await Promise.all([this.rpc.dispose(), this.metadataReader.dispose(), this.imageReader.dispose(), ...[...this.threads.values()].map(owner => owner.attachments?.dispose())]);
+        await Promise.all([this.rpc.dispose(), ...[...this.threads.values()].map(owner => owner.attachments?.dispose())]);
         await Promise.allSettled([...this.receiptReads.values(), ...[...this.threads.values()].flatMap(owner => [owner.preparing, owner.refreshing].filter((work): work is Promise<void> => Boolean(work)))]);
+        await Promise.all([this.metadataReader.dispose(), this.imageReader.dispose()]);
         for (const owner of this.threads.values()) owner.history?.index.dispose();
         this.uploads?.close();
         this.threads.clear(); this.approvals.clear();

@@ -4,13 +4,158 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
+import { SourceGateway } from '../src/remote/gateway.ts';
+import { sourceSessionId } from '../src/remote/protocol.ts';
 import { DirectCodexAdapter } from '../src/remote/codex-adapter.ts';
-import { CodexRpc, CodexRpcError } from '../src/remote/codex-rpc.ts';
+import { CodexRpc, CodexRpcError, type NativeNotification } from '../src/remote/codex-rpc.ts';
 import type { DirectCodexConfig, SourcePage } from '../src/remote/protocol.ts';
 import { SyntheticResponsesModel } from './fixtures/hhpi/model.ts';
 
 const script = process.env.HHPI_CODEX_TEST_SCRIPT;
 const command = process.env.HHPI_CODEX_TEST_COMMAND;
+
+test('Codex model aliases normalize native reads and replay a durable selection', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'hhpi-model-aliases-'));
+    const config: DirectCodexConfig = { id: 'codex', machineId: 'fixture', engine: 'codex', ownership: 'exclusive' };
+    const thread = { id: 'thread', cwd: root, createdAt: 1, updatedAt: 1, status: { type: 'idle' },
+        threadSettings: { model: 'codex-current', effort: 'high' } };
+    const calls: Array<{ method: string; params: unknown; write: boolean }> = [];
+    let settingsReadFails = false;
+    let nativeGoal: Record<string, unknown> | null = null;
+    const listeners = new Set<(value: NativeNotification) => void>();
+    const makeAdapter = () => new DirectCodexAdapter(config, root, {
+        readMetadata: async () => assert.fail('Model control must not read thread history'),
+        rpc: new class extends CodexRpc {
+            override onNotification(listener: (value: NativeNotification) => void) {
+                listeners.add(listener);
+                return () => { listeners.delete(listener); };
+            }
+            override get online() { return true; }
+            override async connect() { return { userAgent: 'Codex fixture', codexHome: root, platformOs: 'linux', platformFamily: 'unix' }; }
+            override async request<T>(method: string, params: unknown, options: { write?: boolean; signal?: AbortSignal } = {}): Promise<T> {
+                calls.push({ method, params, write: options.write === true });
+                switch (method) {
+                    case 'model/list': return { data: [
+                        { id: 'codex-next', displayName: 'Codex Next', supportedReasoningEfforts: [
+                            'low', { reasoningEffort: 'high', name: 'High', description: 'More reasoning' }, { id: 'medium' }, {},
+                        ] },
+                        { model: 'codex-current', name: 'Codex Current' },
+                    ] } as T;
+                    case 'thread/queue/list': throw new CodexRpcError(-32600, 'Thread is archived');
+                    case 'thread/read':
+                        if (settingsReadFails) throw new CodexRpcError(-32602, 'Thread settings unavailable');
+                        return { thread } as T;
+                    case 'thread/loaded/list': return { data: [thread.id], nextCursor: null } as T;
+                    case 'thread/resume':
+                    case 'thread/settings/update': return { thread } as T;
+                    case 'thread/goal/get': return { goal: nativeGoal } as T;
+                    case 'thread/goal/set': {
+                        const p = params as Record<string, unknown>;
+                        nativeGoal = {
+                            threadId: p.threadId,
+                            objective: p.objective ?? nativeGoal?.objective ?? '',
+                            status: p.status ?? 'active',
+                            tokenBudget: p.tokenBudget ?? null,
+                            tokensUsed: 0,
+                            timeUsedSeconds: 0,
+                            createdAt: 1,
+                            updatedAt: 2,
+                        };
+                        return { goal: nativeGoal } as T;
+                    }
+                    case 'thread/goal/clear':
+                        nativeGoal = null;
+                        return { cleared: true } as T;
+                    default: assert.fail(`Unexpected native method ${method}`);
+                }
+            }
+        }(config),
+    });
+    let adapter = makeAdapter();
+    try {
+        const caps = await adapter.nativeAccess.capabilities();
+        assert.equal(caps.methods['session/models'], 'read');
+        assert.equal(caps.methods['session/selectModel'], 'write');
+        const models = { sourceId: adapter.id, method: 'session/models', params: { sessionId: thread.id } };
+        assert.deepEqual(await adapter.nativeAccess.call(models), { status: 'accepted', message: 'Session models read.', result: {
+            current: { provider: 'codex', model: 'codex-current', reasoningEffort: 'high' }, routable: true,
+            groups: [{ id: 'codex', name: 'Codex', models: [
+                { id: 'codex-next', name: 'Codex Next', reasoning: { efforts: [
+                    { id: 'low', name: 'low' }, { id: 'high', name: 'High', description: 'More reasoning' }, { id: 'medium', name: 'medium' },
+                ], defaultEffort: 'low' } },
+                { id: 'codex-current', name: 'Codex Current' },
+            ] }], failures: [],
+        } });
+        assert.deepEqual(calls.splice(0), [
+            { method: 'model/list', params: {}, write: false },
+            { method: 'thread/read', params: { threadId: thread.id, includeTurns: false }, write: false },
+        ]);
+        const modelPage = { sourceId: adapter.id, method: 'model/list', params: { limit: 10 } };
+        await Promise.all([adapter.nativeAccess.call(modelPage), adapter.nativeAccess.call(modelPage)]);
+        assert.equal(calls.splice(0).filter(call => call.method === 'model/list').length, 1);
+        settingsReadFails = true;
+        const fallback = await adapter.nativeAccess.call(models);
+        assert.equal(fallback.status, 'accepted');
+        assert.deepEqual((fallback.result as { current: unknown }).current, { provider: 'codex', model: 'codex-next' });
+        assert.equal(calls.filter(call => call.method === 'model/list').length, 0);
+        assert.deepEqual(await adapter.nativeAccess.call({ sourceId: adapter.id, method: 'thread/queue/list', params: { threadId: thread.id } }),
+            { status: 'accepted', message: 'Archived thread queue is empty.', result: { data: [], nextCursor: null } });
+        settingsReadFails = false;
+        calls.length = 0;
+
+        const goalCall = (method: string, params: Record<string, unknown> = {}, operationId?: string) =>
+            adapter.nativeAccess.call({ method, sourceId: adapter.id, params: { threadId: thread.id, ...params }, ...(operationId ? { operationId } : {}) });
+        const setGoal = { objective: 'inspect history', tokenBudget: 10 };
+        const created = await goalCall('thread/goal/set', setGoal, 'goal-1');
+        assert.equal((created.result as { goal: { objective: string; status: string } }).goal.objective, 'inspect history');
+        assert.deepEqual(calls.filter(c => c.method === 'thread/goal/set'), [
+            { method: 'thread/goal/set', params: { threadId: thread.id, origin: 'user', objective: 'inspect history', tokenBudget: 10 }, write: true },
+        ]);
+        const fetched = await goalCall('thread/goal/get');
+        assert.equal((fetched.result as { goal: { objective: string } }).goal.objective, 'inspect history');
+        const cleared = await goalCall('thread/goal/clear', {}, 'goal-clear-1');
+        assert.equal((cleared.result as { goal: unknown }).goal, null);
+        assert.deepEqual(calls.filter(c => c.method === 'thread/goal/clear'), [
+            { method: 'thread/goal/clear', params: { threadId: thread.id, origin: 'user' }, write: true },
+        ]);
+        calls.length = 0;
+
+        const select = { sourceId: adapter.id, method: 'session/selectModel', operationId: 'select',
+            params: { threadId: thread.id, model: ' codex-next ', reasoningEffort: 'low' } };
+        const selected = { provider: 'codex', model: 'codex-next', reasoningEffort: 'low' };
+        await assert.rejects(adapter.nativeAccess.call({ ...select, params: { ...select.params, model: ' ' } }), { code: 'INVALID_REQUEST' });
+        const first = await adapter.nativeAccess.call(select);
+        assert.deepEqual(first, { status: 'accepted', message: 'Model selection updated.', result: { selected, thread } });
+        assert.deepEqual(await adapter.nativeAccess.call(select), first);
+        await assert.rejects(adapter.nativeAccess.call({ ...select, params: { ...select.params, model: 'different' } }), /reused/);
+        assert.deepEqual(calls.filter(call => call.write), [
+            { method: 'thread/resume', params: { threadId: thread.id, excludeTurns: true }, write: true },
+            { method: 'thread/settings/update', params: { threadId: thread.id, model: 'codex-next', effort: 'low' }, write: true },
+        ]);
+        await adapter.dispose();
+        adapter = makeAdapter();
+        calls.length = 0;
+        const receipt = await adapter.nativeAccess.call(select, true);
+        assert.equal(receipt.status, 'accepted');
+        assert.deepEqual(receipt.result, { selected });
+        assert.deepEqual(await adapter.nativeAccess.call(select), receipt);
+        assert.deepEqual(calls, []);
+    } finally { await adapter.dispose(); await rm(root, { recursive: true, force: true }); }
+});
+
+test('Codex changes disconnection propagates to the reader without an error trace', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'codex-stream-'));
+    const config = { id: 'codex', machineId: 'fixture', engine: 'codex' as const };
+    const adapter = new DirectCodexAdapter(config, directory);
+    adapter.changes = async function* () { throw new Error('INTERNAL_ERROR: Remote stream socket closed'); };
+    const sessionId = sourceSessionId({ ...config, sourceId: config.id, nativeId: 'thread' });
+    const failures: string[] = [];
+    const gateway = new SourceGateway([adapter], { onTrace: event => { if (!event.ok) failures.push(event.method); } });
+    try {
+        await assert.rejects(gateway.changes({ sessionId }, () => true).next(), /Remote stream socket closed/);
+        assert.deepEqual(failures, []);
+    } finally { await gateway.dispose(); await rm(directory, { recursive: true, force: true }); }
+});
 
 function isolatedNativeConfig(model: SyntheticResponsesModel): string {
     // Codex 0.165 gates startup marketplace/git warmups on features.plugins.

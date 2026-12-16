@@ -9,9 +9,9 @@ import type { WorkspaceTarget } from '../workbench-types.ts';
 import type { WorkspaceAccess, WorkspaceAction, WorkspaceBinding, WorkspaceProviders, WorkspaceServices } from '../workspace/service-types.ts';
 
 export function assertOrdinarySourceTarget(sessionId: string): void {
-    if (isSourceSessionId(sessionId)) throw new RemoteError('hhpi/source', 'This operation must use the exact native source capability. No central Host execution or path was used.', { outcome: 'rejected', sourceCode: 'UNSUPPORTED' });
+    if (isSourceSessionId(sessionId)) throw new RemoteError('hhpi/source', 'This action is not supported for this conversation.', { outcome: 'rejected', sourceCode: 'UNSUPPORTED' });
     if (isSourceDisplayId(sessionId) || sessionId.startsWith('hapi-codex-') || sessionId.startsWith('hapi-observed-')) {
-        throw new RemoteError('hhpi/source', 'This retired source requires an exact native alias or offline recovery. No central Host execution or path was used.', { outcome: 'rejected', sourceCode: 'UNSUPPORTED' });
+        throw new RemoteError('hhpi/source', 'This machine connection is offline or retired. Reconnect the machine to continue.', { outcome: 'rejected', sourceCode: 'UNSUPPORTED' });
     }
 }
 

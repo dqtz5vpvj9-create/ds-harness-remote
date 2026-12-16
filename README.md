@@ -3,6 +3,8 @@
   <img src="docs/logo.svg" alt="DeepSeek Harness Remote" width="600">
 </p>
 
+> **HHPI Runtime Fork (`hhpi-runtime` branch):** This branch extends upstream `ds-harness-remote` with `@dsh-remote/native-runtime`, the HHPI v1 wire protocol ([`docs/HHPI-PROTOCOL-V1.md`](docs/HHPI-PROTOCOL-V1.md)), and native source adapters for Codex, Antigravity (`agy`), and Claude Code. It serves as the shared backend for the Web workspace ([`dqtz5vpvj9-create/hapi-dsh`](https://github.com/dqtz5vpvj9-create/hapi-dsh)) and the Android client ([`dqtz5vpvj9-create/dsh-Go`](https://github.com/dqtz5vpvj9-create/dsh-Go)).
+
 <p align="center">
   <strong>English</strong>
   &nbsp;·&nbsp;

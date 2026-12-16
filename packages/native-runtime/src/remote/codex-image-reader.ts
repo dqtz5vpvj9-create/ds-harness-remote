@@ -67,9 +67,15 @@ export class CodexImageReader {
             }
             image = { dataBase64: result.dataBase64 };
         } finally {
-            if (rpc) { await rpc.dispose(); this.active.delete(rpc); }
-            this.slots--;
-            this.drain();
+            try {
+                if (rpc) {
+                    try { await rpc.dispose(); }
+                    finally { this.active.delete(rpc); }
+                }
+            } finally {
+                this.slots--;
+                this.drain();
+            }
         }
         scope.throwIfAborted();
         return image;

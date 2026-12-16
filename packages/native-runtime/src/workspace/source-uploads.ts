@@ -67,6 +67,8 @@ export class SourceUploads {
     }
     private async reconcile(binding: WorkspaceBinding, row: Row, access: WorkspaceAccess): Promise<WorkspaceUploadStatus> {
         const status = this.statusOf(row);
+        // Also collect bytes left by an older owner or a crash just after saving the receipt.
+        if (row.state === 'finished') await rm(this.path(row.id), { force: true });
         if (status.state !== 'finished' || status.result.status !== 'indeterminate' || !this.options.receipt) return status;
         const result = await this.options.receipt(binding, JSON.parse(row.request) as WorkspaceUploadStart, access);
         await this.check(binding, access);
@@ -149,8 +151,7 @@ export class SourceUploads {
                     try { result = await this.options.commit(binding, start, this.path(row.id), access); }
                     catch { result = unknown; }
                     this.db.prepare('UPDATE transfers SET state=\'finished\',result=? WHERE id=?').run(JSON.stringify(result), row.id);
-                    if (result.status !== 'indeterminate') await rm(this.path(row.id), { force: true });
-                    await this.check(binding, access);
+                    await rm(this.path(row.id), { force: true });
                     return result;
                 }, { signal: AbortSignal.any([access.signal, this.signal]) });
             },

@@ -15,6 +15,7 @@ export interface CodexHistoryOptions {
     toolContent?: (turnId: string, item: NativeItem) => ContentBlock[] | undefined;
     /** Source-native ordinals, persisted before projection; never browser offsets. */
     nativeOrder?: boolean;
+    changes?: import('./turn-changes.ts').NativeTurnChanges | undefined;
     toolPresentation?: (turnId: string, item: NativeItem, tool: NativeToolPresentation) => NativeToolPresentation;
 }
 interface ItemState { item: NativeItem; turnId: string; time: number; completed: boolean; completedAtMs?: number; presentationContent?: ContentBlock[] }
@@ -164,11 +165,15 @@ export class CodexHistory {
                 const callKey = key(nativeKey, 'tool/call');
                 this.index.put(callKey, this.event('tool/call', { turn, step, callId, name, arguments: argumentsText }, time), [...dependencies, key(nativeKey, 'message')], position(2));
                 if (state.completed) {
+                    const rawResultTime = state.completedAtMs ?? (typeof item.durationMs === 'number' && Number.isFinite(item.durationMs) ? time + item.durationMs : time);
+                    const resultTime = Math.max(time, rawResultTime);
+                    const resultSlot = position(3);
+                    if (resultSlot !== undefined) this.options.changes?.tool(session.id, turnId, resultSlot);
                     this.index.put(key(nativeKey, 'tool/result'), this.event('tool/result', { turn, step, message: freezeMessage({
                         id: MessageId(`${identity}:result`), role: 'tool', source: { kind: 'tool', callId }, toolCallId: callId,
                         content: tool.content,
                         ...(tool.isError ? { isError: true } : {}),
-                    }), ...(item.type === 'imageView' && typeof item.path === 'string' ? { meta: { path: item.path } } : {}) }, time), [...dependencies, key(nativeKey, 'message'), callKey], position(3));
+                    }), ...(item.type === 'imageView' && typeof item.path === 'string' ? { meta: { path: item.path } } : {}) }, resultTime), [...dependencies, key(nativeKey, 'message'), callKey], position(3));
                 }
             } else {
                 // Unknown native capabilities remain visible and do not masquerade as an executable DSH tool.

@@ -6,7 +6,7 @@ import type { SourceIdentity, SourceSession } from '../remote/protocol.ts';
 import type { SourceAccess, SourceGateway } from '../remote/gateway.ts';
 import type { WorkspaceTarget } from '../workbench-types.ts';
 import type { WorkspaceAccess, WorkspaceAction, WorkspaceBinding, WorkspaceProviders, WorkspaceServices } from './service-types.ts';
-import { waitFor } from '../remote/errors.ts';
+import { SourceError, waitFor } from '../remote/errors.ts';
 import type { SourceDirectoryIdentity, SourceDirectoryListing } from './source-api.ts';
 
 export interface SourceWorkspaceOwner {
@@ -25,8 +25,9 @@ export interface SourceWorkspaceRegistration {
     readonly signal: AbortSignal;
     /** The closure supplies real source FS/subprocess resources, never a fabricated Agent context. */
     create(binding: WorkspaceBinding, owner: SourceWorkspaceOwner): WorkspaceServices | Promise<WorkspaceServices>;
+    createWorktree?(cwd: string, sourceId: string, operationId: string, signal: AbortSignal): Promise<string>;
     /** Explicit source OS browse capability; a conversation root cannot authorize this wider read. */
-    directories?(path: string | undefined, signal: AbortSignal): Promise<Pick<SourceDirectoryListing, 'listing' | 'roots'>>;
+    directories?(path: string | undefined, signal: AbortSignal): Promise<Pick<SourceDirectoryListing, 'listing' | 'roots' | 'worktree'>>;
     dispose?(): void | Promise<void>;
 }
 const unavailable = (reason: 'unconfigured' | 'source-mismatch', message: string): RemoteError =>
@@ -49,10 +50,19 @@ export class SourceWorkspaceRegistry {
             await value.dispose?.();
         };
     }
-    async directories(source: SourceDirectoryIdentity, path: string | undefined, signal: AbortSignal): Promise<Pick<SourceDirectoryListing, 'listing' | 'roots'>> {
+    async createWorktree(source: SourceDirectoryIdentity, cwd: string, operationId: string): Promise<string> {
+        const registration = this.registrations.get(source.sourceId);
+        if (!registration?.value.createWorktree || registration.value.source.machineId !== source.machineId
+            || registration.value.source.engine !== source.engine) throw new SourceError('UNSUPPORTED', 'This source does not support Git worktrees.');
+        registration.owner.signal.throwIfAborted();
+        const path = await registration.value.createWorktree(cwd, source.sourceId, operationId, registration.owner.signal);
+        registration.owner.signal.throwIfAborted();
+        return path;
+    }
+    async directories(source: SourceDirectoryIdentity, path: string | undefined, signal: AbortSignal): Promise<Pick<SourceDirectoryListing, 'listing' | 'roots' | 'worktree'>> {
         this.signal.throwIfAborted(); signal.throwIfAborted();
         const registration = this.registrations.get(source.sourceId);
-        if (!registration?.value.directories) throw unavailable('unconfigured', 'Folder browsing is not enabled on this source machine. No central Host path was opened.');
+        if (!registration?.value.directories) throw unavailable('unconfigured', 'Folder browsing is not available on this machine.');
         if (registration.value.source.machineId !== source.machineId || registration.value.source.engine !== source.engine) {
             throw unavailable('source-mismatch', 'The folder browser does not belong to the selected source machine.');
         }
@@ -65,7 +75,7 @@ export class SourceWorkspaceRegistry {
     async resolve(session: SourceSession, target: WorkspaceTarget, access: WorkspaceAccess): Promise<WorkspaceServices> {
         this.signal.throwIfAborted(); access.signal.throwIfAborted();
         const registration = this.registrations.get(session.sourceId);
-        if (!registration) throw unavailable('unconfigured', 'The workspace service is not registered on this source. No central Host path was opened.');
+        if (!registration) throw unavailable('unconfigured', 'Workspace files are not available on this machine.');
         const source = registration.value.source;
         if (source.machineId !== session.machineId || source.engine !== session.engine || target.sessionId !== session.id) {
             throw unavailable('source-mismatch', 'The workspace owner does not match the original source identity.');

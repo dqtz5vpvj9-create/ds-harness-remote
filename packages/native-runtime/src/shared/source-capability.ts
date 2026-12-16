@@ -73,7 +73,9 @@ export function sourceFeature(feature: SourceFeature, input: SourceFeatureInput)
     else if (feature === 'send' || feature === 'steer' || feature === 'cancel' || feature === 'approve') registered = input.session.capabilities[feature]
   }
   if (feature === 'create') registered = input.create
-  if (input.native && Object.hasOwn(nativeFeatureMethods, feature)) {
+  if (feature === 'queue' && input.session?.capabilities.queueOwner && input.session.capabilities.queueOwner !== 'source') {
+    registered = input.session.capabilities.queueOwner === 'client' && input.session.capabilities.send
+  } else if (input.native && Object.hasOwn(nativeFeatureMethods, feature)) {
     const methods = nativeFeatureMethods[feature as NativeFeature]
     registered = methods.every(method => Object.hasOwn(input.native!.methods, method))
     unsupportedReason = methods.map(method => input.native!.unavailable[method]).find(Boolean)

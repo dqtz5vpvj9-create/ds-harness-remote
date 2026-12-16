@@ -119,8 +119,9 @@ export class SourceAttentionJournal implements SourceAttentionFeed {
             while (!lifetime.aborted) {
                 const first = state.entries[0]?.version ?? state.version + 1;
                 if (!cursor || cursor.epoch !== state.epoch || cursor.version > state.version || cursor.version < first - 1) {
+                    const base = cursor?.version ?? 0;
                     cursor = { epoch: state.epoch, version: state.version };
-                    yield { cursor, base: saved?.version ?? 0, reset: true, replay: true, events: [] };
+                    yield { cursor, base, reset: true, replay: true, events: [] };
                     continue;
                 }
                 const next = state.entries.find(entry => entry.version > cursor!.version);
@@ -214,7 +215,10 @@ export class SourceNotificationObserver {
                         }
                         cursor = batch.cursor; options.status?.('watching');
                     }
-                } catch { if (signal.aborted) break; options.status?.('recovering'); }
+                } catch (error) {
+                    if (signal.aborted || (error as { code?: unknown } | null)?.code === 'UNSUPPORTED') break;
+                    options.status?.('recovering');
+                }
                 if (!signal.aborted) await delay(this.options.reconnectMs ?? 1000, undefined, { signal }).catch(() => {});
             }
         };
@@ -263,7 +267,10 @@ export class SourceNotificationObserver {
                         }
                         cursor = batch.cursor; options.status?.('watching');
                     }
-                } catch { if (signal.aborted) break; options.status?.('recovering'); }
+                } catch (error) {
+                    if (signal.aborted || (error as { code?: unknown } | null)?.code === 'UNSUPPORTED') break;
+                    options.status?.('recovering');
+                }
                 if (!signal.aborted) await delay(this.options.reconnectMs ?? 1000, undefined, { signal }).catch(() => {});
             }
         };
@@ -280,5 +287,6 @@ export function attentionFromDshEvent(event: { type: string; seq: number; time: 
     if (event.type !== 'turn/end' || typeof event.data !== 'object' || event.data === null) return;
     const reason = (event.data as { reason?: { kind?: unknown } }).reason?.kind;
     if (reason !== 'completed' && reason !== 'error') return;
-    return { id: JSON.stringify(['turn/end', event.seq]), kind: reason === 'completed' ? 'completed' : 'failed', position, createdAt: event.time };
+    const createdAt = Math.max(0, Math.trunc(Number.isFinite(event.time) ? event.time : 0));
+    return { id: JSON.stringify(['turn/end', event.seq]), kind: reason === 'completed' ? 'completed' : 'failed', position, createdAt };
 }

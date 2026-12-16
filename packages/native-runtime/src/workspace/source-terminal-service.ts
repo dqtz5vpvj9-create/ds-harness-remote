@@ -38,6 +38,7 @@ function terminalService(controller: TerminalOwnerController, owner: WorkspaceTe
         environment: access => execute(access, () => controller.environment(signal(access))),
         shells: access => execute(access, () => controller.shells(signal(access))),
         list: access => execute(access, () => controller.list()),
+        watch: access => follow(access, lifetime => controller.watch(lifetime)),
         create: (request, access) => execute(access, () => controller.create(request, signal(access))),
         retain: (id, access) => follow(access, lifetime => controller.retain(id, lifetime)),
         attach(id, input, access, inputWindow) {
@@ -73,8 +74,9 @@ export class SourceTerminalOwners {
             const controller = createTerminalOwner(ctx, { id: binding.target.sessionId as SessionId, subprocess: this.resources.subprocess,
                 cwd: { get: () => binding.root, ensure: async signal => { await this.resources.ensureDirectory(binding.root, signal); return binding.root; } } }, this.config);
             service = terminalService(controller, owner);
-            const abort = (): void => { queueMicrotask(() => { void Promise.resolve(fiber.dispose()).then(() => { this.owners.delete(key); })
-                .catch(error => { ctx.logger.error('Source terminal owner cleanup failed', error); }); }); };
+            const abort = (): void => { queueMicrotask(() => { void Promise.resolve(fiber.dispose())
+                .catch(error => { ctx.logger.error('Source terminal owner cleanup failed', error); })
+                .finally(() => { if (this.owners.get(key)?.fiber === fiber) this.owners.delete(key); }); }); };
             sourceOwner.signal.addEventListener('abort', abort, { once: true });
             if (sourceOwner.signal.aborted) abort();
             ctx.effect(() => () => { sourceOwner.signal.removeEventListener('abort', abort); }, 'hhpi: terminal owner cancellation');
@@ -84,14 +86,21 @@ export class SourceTerminalOwners {
             if (!service) throw new Error('The source terminal owner did not mount');
             return service;
         });
+        void ready.catch(async () => {
+            if (this.owners.get(key)?.service === ready) {
+                this.owners.delete(key);
+                try { await fiber.dispose(); } catch { /* Preserve the mount failure. */ }
+            }
+        });
         this.owners.set(key, { fiber, service: ready });
         return ready;
     }
     async dispose(): Promise<void> {
-        const results = await Promise.allSettled([...this.owners.values()].map(async ({ fiber }) => { await fiber.dispose(); }));
+        const entries = [...this.owners.values()];
+        this.owners.clear();
+        const results = await Promise.allSettled(entries.map(async ({ fiber }) => { await fiber.dispose(); }));
         const failures = results.filter((value): value is PromiseRejectedResult => value.status === 'rejected');
         if (failures.length) throw new AggregateError(failures.map(value => value.reason), 'Source terminal owners could not close');
-        this.owners.clear();
     }
 }
 
@@ -160,6 +169,18 @@ export class SourceTerminalService extends TypertRemoteService {
     environment(sessionId: string, signal: AbortSignal) { return this.execute(sessionId, signal, (service, access) => service.environment(access)); }
     @Remote({ resources: { session: addressedSession } })
     shells(sessionId: string, signal: AbortSignal) { return this.execute(sessionId, signal, (service, access) => service.shells(access)); }
+    @Remote({ resources: { session: addressedSession } })
+    handBack(sessionId: string, id: WebTerminalId, confirmed: boolean) {
+        void confirmed;
+        // Owned terminals are always user-controlled and have no agent to hand back to.
+        return this.execute(sessionId, undefined, async (service, access) => {
+            const rows = await service.list(access);
+            if (!rows.some(row => row.id === id)) throw denial();
+            return 'unavailable' as const;
+        });
+    }
+    @Remote({ mode: 'stream', resources: { session: addressedSession } })
+    watch(sessionId: string, signal: AbortSignal) { return this.stream(sessionId, signal, (service, access) => service.watch(access)); }
     @Remote({ resources: { session: addressedSession } })
     list(sessionId: string) { return this.execute(sessionId, undefined, (service, access) => service.list(access)); }
     @Remote({ resources: { session: addressedSession } })

@@ -20,6 +20,7 @@ export function readNativeLifecycles({ home, candidates }) {
     let db;
     try {
         db = new DatabaseSync(join(home, 'state_5.sqlite'), { readOnly: true });
+        db.exec('PRAGMA busy_timeout = 5000');
         const query = db.prepare('SELECT id FROM threads WHERE id = ?');
         const eligible = new Map(), folders = new Set([join(home, 'archived_sessions')]);
         for (const candidate of candidates) {
@@ -54,17 +55,71 @@ export function readNativeLifecycles({ home, candidates }) {
     } catch { return { absent: [] }; }
     finally { db?.close(); }
 }
-/** Read-only sparse index. Body lookups are limited to selected items. */
+const persistentDbPool = new Map();
+const PERSISTENT_SERVE_MODE = typeof process !== 'undefined' && Array.isArray(process.argv) && process.argv.includes('--serve');
+
+/** Read-only sparse index. Body lookups are limited to selected items.
+ * In `--serve` mode, keeps a persistent read-only connection + O(1) prepared statement cache per home. */
 export function openNativeMetadata(home) {
     const path = join(home, 'thread_history_1.sqlite');
-    let database;
-    try { database = new DatabaseSync(path, { readOnly: true }); }
-    catch (error) {
-        if (statSync(path, { throwIfNoEntry: false }) === undefined) throw new NativeMetadataIndexMissing();
-        throw error;
+    const st = statSync(path, { throwIfNoEntry: false });
+    if (st === undefined) {
+        const stale = persistentDbPool.get(home);
+        if (stale) { persistentDbPool.delete(home); try { stale.raw.close(); } catch {} }
+        throw new NativeMetadataIndexMissing();
     }
+    if (PERSISTENT_SERVE_MODE) {
+        const fileId = `${st.dev}:${st.ino}:${st.birthtimeMs}`;
+        let pooled = persistentDbPool.get(home);
+        if (pooled && pooled.fileId !== fileId) {
+            persistentDbPool.delete(home);
+            try { pooled.raw.close(); } catch {}
+            pooled = undefined;
+        }
+        if (!pooled) {
+            const database = new DatabaseSync(path, { readOnly: true });
+            database.exec('PRAGMA busy_timeout = 5000; PRAGMA cache_size = -65536; PRAGMA temp_store = MEMORY');
+            const stmts = new Map();
+            const query = sql => {
+                if (sql === 'BEGIN') pooled.inTx = true;
+                else if (sql === 'COMMIT' || sql === 'ROLLBACK') pooled.inTx = false;
+                let stmt = stmts.get(sql);
+                if (!stmt) {
+                    stmt = database.prepare(sql);
+                    if (stmts.size >= 256) stmts.delete(stmts.keys().next().value);
+                    stmts.set(sql, stmt);
+                }
+                return stmt;
+            };
+            const resetTx = () => {
+                if (pooled.inTx) {
+                    pooled.inTx = false;
+                    try { database.exec('ROLLBACK'); } catch {}
+                }
+            };
+            pooled = { raw: database, fileId, inTx: false, handle: { home, query, close: resetTx } };
+            if (persistentDbPool.size >= 8) {
+                const oldestKey = persistentDbPool.keys().next().value;
+                const oldest = persistentDbPool.get(oldestKey);
+                persistentDbPool.delete(oldestKey);
+                try { oldest?.raw.close(); } catch {}
+            }
+            persistentDbPool.set(home, pooled);
+        }
+        return pooled.handle;
+    }
+    const database = new DatabaseSync(path, { readOnly: true });
     database.exec('PRAGMA busy_timeout = 5000');
-    return { home, query: sql => database.prepare(sql), close: () => database.close() };
+    const stmts = new Map();
+    return {
+        home,
+        query: sql => {
+            let stmt = stmts.get(sql);
+            if (!stmt) { stmt = database.prepare(sql); stmts.set(sql, stmt); }
+            return stmt;
+        },
+        close: () => database.close(),
+    };
 }
 const TURN_COLUMNS = 'turn_id, status, started_at, completed_at, rollout_ordinal, rollout_end_ordinal';
 const ITEM_COLUMNS = 'turn_id, item_id, rollout_ordinal, created_at_ms, started_at_ms, completed_at_ms, updated_at_ordinal';
@@ -75,7 +130,10 @@ export function nativeMetadataThreadId(threadId, rolloutPath) {
     return suffix ? suffix[1] : threadId;
 }
 const headerCache = new Map();
+const generationsCache = new Map();
 const turnDirectoryCache = new Map();
+const turnDirectoryGenCache = new Map();
+const turnDirectoryHeadPrefixCache = new Map();
 function cacheBounded(cache, key, value, limit) {
     cache.set(key, value);
     if (cache.size > limit) cache.delete(cache.keys().next().value);
@@ -139,7 +197,7 @@ function scanHomeRollouts(home) {
 function findRolloutLogicalPaths(home, id) {
     const now = Date.now(), needle = `-${id}`;
     let cached = rolloutScanCache.get(home);
-    if (!cached || now - cached.at > 2_500) {
+    if (!cached || now - cached.at > 15_000) {
         const files = scanHomeRollouts(home);
         if (files.length >= 32) {
             rolloutScanCache.delete(home);
@@ -166,6 +224,15 @@ function findRolloutLogicalPaths(home, id) {
 /** Session headers define replacement cutovers and inherited fork ranges.
  * Read only these headers, never transcript lines or SQLite item bodies. */
 export async function nativeMetadataGenerations(home, threadId, options = {}) {
+    const canCacheGen = PERSISTENT_SERVE_MODE && !options.allowLegacy && options.maxBytes === undefined;
+    const genKey = canCacheGen ? `${home}\0${threadId}` : undefined;
+    if (genKey) {
+        const hit = generationsCache.get(genKey);
+        if (hit && Date.now() - hit.at <= 2_000) {
+            options.signal?.throwIfAborted();
+            return { ids: [...hit.ids], cutovers: new Map(hit.cutovers), paths: new Map(hit.paths) };
+        }
+    }
     const ids = [];
     const cutovers = new Map();
     const paths = new Map();
@@ -179,12 +246,13 @@ export async function nativeMetadataGenerations(home, threadId, options = {}) {
         const logicalPaths = findRolloutLogicalPaths(home, id);
         if (logicalPaths.size > 128) throw new NativeMetadataUnavailable();
         const headers = [];
-        for (const path of [...logicalPaths].sort()) {
+        for (const path of [...logicalPaths].sort((a, b) => basename(a).localeCompare(basename(b)) || a.localeCompare(b))) {
             const actual = resolveRolloutPath(path) ?? path;
             const generationId = nativeMetadataThreadId(id, actual);
             headers.push({ id: generationId, header: await sessionHeader(actual, id, options) });
             paths.set(generationId, actual);
         }
+        headers.sort((a, b) => (a.id === id ? 0 : 1) - (b.id === id ? 0 : 1) || a.header.ordinal - b.header.ordinal);
         // A revert creates a replacement execution header with the reduced
         // inherited cutoff. The original fork header describes its old branch;
         // using it would expose parent items the native API no longer accepts.
@@ -210,6 +278,9 @@ export async function nativeMetadataGenerations(home, threadId, options = {}) {
         ancestry.delete(id);
     };
     await visit(threadId);
+    if (genKey) {
+        cacheBounded(generationsCache, genKey, { at: Date.now(), ids: [...ids], cutovers: new Map(cutovers), paths: new Map(paths) }, 128);
+    }
     return { ids, cutovers, paths };
 }
 export async function nativeMetadataThreadIds(home, threadId) {
@@ -217,6 +288,11 @@ export async function nativeMetadataThreadIds(home, threadId) {
 }
 export async function nativeMetadataCutovers(home, threadId) {
     return (await nativeMetadataGenerations(home, threadId)).cutovers;
+}
+// A sparse fork can close a turn with a single terminal record. It owns
+// the outcome, but the retained parent header still owns the start.
+function terminalMarker(row) {
+    return row.rollout_ordinal != null && row.rollout_ordinal === row.rollout_end_ordinal;
 }
 export class NativeHistoryMetadata {
     database;
@@ -279,7 +355,12 @@ export class NativeHistoryMetadata {
         throw new NativeMetadataUnavailable();
     }
     turn(turnId) {
-        const row = this.latest('thread_turns', 'turn_id = ?', [turnId]);
+        let row = this.latest('thread_turns', 'turn_id = ?', [turnId]);
+        if (row && this.generations.length > 1 && terminalMarker(row)) {
+            const start = this.latest('thread_turns',
+                'turn_id = ? AND rollout_ordinal IS NOT rollout_end_ordinal', [turnId]);
+            if (start) row = { ...row, rollout_ordinal: start.rollout_ordinal, started_at: start.started_at ?? row.started_at };
+        }
         if (!row || !['inProgress', 'completed', 'interrupted', 'failed'].includes(row.status)
             || (row.started_at == null && row.completed_at == null) || !Number.isSafeInteger(row.rollout_ordinal)
             || (row.status !== 'inProgress' && !Number.isSafeInteger(row.rollout_end_ordinal)))
@@ -332,30 +413,91 @@ export class NativeHistoryMetadata {
         if (cached) return cached.map(turn => ({ ...turn }));
         const turns = new Map();
         const hasItemJson = this.hasItemJson;
+        const latestHeadTurn = this.database.query(`SELECT turn_id, rollout_ordinal FROM thread_turns WHERE thread_id = ? ORDER BY rollout_ordinal DESC LIMIT 1`).get(head);
+        const activeHeadTurnId = latestHeadTurn?.turn_id;
         for (const [i, generation] of this.generations.entries()) {
             const newer = this.generations.slice(i + 1);
-            const visible = newer.map(g => `(n.thread_id = ? ${g.cutoff === undefined ? '' : `AND n.rollout_ordinal < ${g.cutoff}`})`).join(' OR ');
-            const cutoff = generation.cutoff === undefined ? '' : `AND rollout_ordinal < ${generation.cutoff}`;
-            const shadow = visible ? `AND NOT EXISTS (SELECT 1 FROM thread_items n WHERE (${visible})
-                AND n.turn_id = thread_items.turn_id AND n.item_id = thread_items.item_id)` : '';
-            const titleSelect = hasItemJson
-                ? `, (SELECT substr(coalesce(json_extract(u.item_json, '$.content[0].text'), json_extract(u.item_json, '$.content[1].text'), ''), 1, 160)
-                    FROM thread_items u WHERE u.thread_id = ? AND u.turn_id = items.turn_id AND u.rollout_ordinal = items.first_user AND json_valid(u.item_json) LIMIT 1) AS user_title`
-                : '';
-            const rows = this.database.query(`WITH items AS (
-                SELECT turn_id, MIN(rollout_ordinal) AS first_item,
-                    MIN(CASE WHEN item_type = 'userMessage' THEN rollout_ordinal END) AS first_user,
-                    MIN(CASE WHEN item_type = 'enteredReviewMode' THEN rollout_ordinal END) AS first_review,
-                    SUM(item_type NOT IN ('userMessage','agentMessage','reasoning')) AS tools
-                FROM thread_items WHERE thread_id = ? ${cutoff} ${shadow} GROUP BY turn_id
-            ), headers AS (
-                SELECT turn_id, rollout_ordinal, rollout_end_ordinal, started_at, completed_at FROM thread_turns
-                WHERE thread_id = ? ${cutoff}
-            )
-            SELECT items.*, headers.rollout_ordinal, headers.rollout_end_ordinal, headers.started_at, headers.completed_at,
-                coalesce(items.turn_id, headers.turn_id) AS merged_turn_id${titleSelect}
-            FROM items FULL OUTER JOIN headers USING (turn_id)`)
-                .all(generation.id, ...newer.map(g => g.id), generation.id, ...(hasItemJson ? [generation.id] : []));
+            const genCacheKey = generation.cutoff !== undefined
+                ? `${this.database.home}\0${generation.id}\0${generation.cutoff}\0${newer.map(g => `${g.id}:${g.cutoff ?? 'h'}`).join('|')}\0${hasItemJson}`
+                : undefined;
+            let cachedGen = genCacheKey ? turnDirectoryGenCache.get(genCacheKey) : undefined;
+            if (cachedGen && activeHeadTurnId && cachedGen.turnIds.has(activeHeadTurnId)) {
+                cachedGen = undefined;
+            }
+            let rows = cachedGen?.rows;
+            if (!rows && generation.cutoff === undefined && newer.length === 0 && activeHeadTurnId) {
+                const priorItemsStamp = this.database.query(`SELECT COUNT(*) AS c, COALESCE(MAX(updated_at_ordinal), -1) AS rev FROM thread_items WHERE thread_id = ? AND turn_id != ?`).get(generation.id, activeHeadTurnId);
+                const priorTurnsStamp = this.database.query(`SELECT COUNT(*) AS c, COALESCE(MAX(rollout_end_ordinal), -1) AS end FROM thread_turns WHERE thread_id = ? AND turn_id != ?`).get(generation.id, activeHeadTurnId);
+                const prefixKey = `${this.database.home}\0${generation.id}\0${hasItemJson}\0${priorItemsStamp?.c}:${priorItemsStamp?.rev}:${priorTurnsStamp?.c}:${priorTurnsStamp?.end}`;
+                let priorRows = turnDirectoryHeadPrefixCache.get(prefixKey);
+                const titleSelect = hasItemJson
+                    ? `, (SELECT substr(coalesce(json_extract(u.item_json, '$.content[0].text'), json_extract(u.item_json, '$.content[1].text'), ''), 1, 160)
+                        FROM thread_items u WHERE u.thread_id = ? AND u.turn_id = items.turn_id AND u.rollout_ordinal = items.first_user AND json_valid(u.item_json) LIMIT 1) AS user_title`
+                    : '';
+                if (!priorRows) {
+                    priorRows = this.database.query(`WITH items AS (
+                        SELECT turn_id, MIN(rollout_ordinal) AS first_item,
+                            MIN(CASE WHEN item_type = 'userMessage' THEN rollout_ordinal END) AS first_user,
+                            MIN(CASE WHEN item_type = 'enteredReviewMode' THEN rollout_ordinal END) AS first_review,
+                            SUM(item_type NOT IN ('userMessage','agentMessage','reasoning')) AS tools
+                        FROM thread_items WHERE thread_id = ? AND turn_id != ? GROUP BY turn_id
+                    ), headers AS (
+                        SELECT turn_id, rollout_ordinal, rollout_end_ordinal, started_at, completed_at FROM thread_turns
+                        WHERE thread_id = ? AND turn_id != ?
+                    )
+                    SELECT items.*, headers.rollout_ordinal, headers.rollout_end_ordinal, headers.started_at, headers.completed_at,
+                        coalesce(items.turn_id, headers.turn_id) AS merged_turn_id${titleSelect}
+                    FROM items FULL OUTER JOIN headers USING (turn_id)`)
+                        .all(generation.id, activeHeadTurnId, generation.id, activeHeadTurnId, ...(hasItemJson ? [generation.id] : []));
+                    cacheBounded(turnDirectoryHeadPrefixCache, prefixKey, priorRows, 64);
+                }
+                const tailRows = this.database.query(`WITH items AS (
+                    SELECT turn_id, MIN(rollout_ordinal) AS first_item,
+                        MIN(CASE WHEN item_type = 'userMessage' THEN rollout_ordinal END) AS first_user,
+                        MIN(CASE WHEN item_type = 'enteredReviewMode' THEN rollout_ordinal END) AS first_review,
+                        SUM(item_type NOT IN ('userMessage','agentMessage','reasoning')) AS tools
+                    FROM thread_items WHERE thread_id = ? AND turn_id = ? GROUP BY turn_id
+                ), headers AS (
+                    SELECT turn_id, rollout_ordinal, rollout_end_ordinal, started_at, completed_at FROM thread_turns
+                    WHERE thread_id = ? AND turn_id = ?
+                )
+                SELECT items.*, headers.rollout_ordinal, headers.rollout_end_ordinal, headers.started_at, headers.completed_at,
+                    coalesce(items.turn_id, headers.turn_id) AS merged_turn_id${titleSelect}
+                FROM items FULL OUTER JOIN headers USING (turn_id)`)
+                    .all(generation.id, activeHeadTurnId, generation.id, activeHeadTurnId, ...(hasItemJson ? [generation.id] : []));
+                rows = [...priorRows, ...tailRows];
+            }
+            if (!rows) {
+                const visible = newer.map(g => `(n.thread_id = ? ${g.cutoff === undefined ? '' : `AND n.rollout_ordinal < ${g.cutoff}`})`).join(' OR ');
+                const cutoff = generation.cutoff === undefined ? '' : `AND rollout_ordinal < ${generation.cutoff}`;
+                const shadow = visible ? `AND NOT EXISTS (SELECT 1 FROM thread_items n WHERE (${visible})
+                    AND n.turn_id = thread_items.turn_id AND n.item_id = thread_items.item_id)` : '';
+                const titleSelect = hasItemJson
+                    ? `, (SELECT substr(coalesce(json_extract(u.item_json, '$.content[0].text'), json_extract(u.item_json, '$.content[1].text'), ''), 1, 160)
+                        FROM thread_items u WHERE u.thread_id = ? AND u.turn_id = items.turn_id AND u.rollout_ordinal = items.first_user AND json_valid(u.item_json) LIMIT 1) AS user_title`
+                    : '';
+                rows = this.database.query(`WITH items AS (
+                    SELECT turn_id, MIN(rollout_ordinal) AS first_item,
+                        MIN(CASE WHEN item_type = 'userMessage' THEN rollout_ordinal END) AS first_user,
+                        MIN(CASE WHEN item_type = 'enteredReviewMode' THEN rollout_ordinal END) AS first_review,
+                        SUM(item_type NOT IN ('userMessage','agentMessage','reasoning')) AS tools
+                    FROM thread_items WHERE thread_id = ? ${cutoff} ${shadow} GROUP BY turn_id
+                ), headers AS (
+                    SELECT turn_id, rollout_ordinal, rollout_end_ordinal, started_at, completed_at FROM thread_turns
+                    WHERE thread_id = ? ${cutoff}
+                )
+                SELECT items.*, headers.rollout_ordinal, headers.rollout_end_ordinal, headers.started_at, headers.completed_at,
+                    coalesce(items.turn_id, headers.turn_id) AS merged_turn_id${titleSelect}
+                FROM items FULL OUTER JOIN headers USING (turn_id)`)
+                    .all(generation.id, ...newer.map(g => g.id), generation.id, ...(hasItemJson ? [generation.id] : []));
+                if (genCacheKey) {
+                    const turnIds = new Set(rows.map(r => r.merged_turn_id ?? r.turn_id));
+                    const shadowedByActive = activeHeadTurnId && this.database.query(`SELECT 1 FROM thread_items WHERE thread_id = ? AND turn_id = ? LIMIT 1`).get(head, activeHeadTurnId) && turnIds.has(activeHeadTurnId);
+                    if (!shadowedByActive) {
+                        cacheBounded(turnDirectoryGenCache, genCacheKey, { rows, turnIds }, 256);
+                    }
+                }
+            }
             for (const row of rows) {
                 const turnId = row.merged_turn_id ?? row.turn_id;
                 const turn = turns.get(turnId) ?? { tools: 0 };
@@ -369,11 +511,14 @@ export class NativeHistoryMetadata {
                 }
                 turn.tools += row.tools ?? 0;
                 if (row.rollout_ordinal != null) {
-                    // Later generations replace the header independently of the items.
-                    turn.ordinal = row.rollout_ordinal + generation.offset;
+                    if (!terminalMarker(row) || turn.ordinal === undefined || turn.marker) {
+                        turn.ordinal = row.rollout_ordinal + generation.offset;
+                        turn.started = row.started_at;
+                        turn.marker = terminalMarker(row);
+                    }
                     turn.end = row.rollout_end_ordinal == null || (generation.cutoff !== undefined && row.rollout_end_ordinal >= generation.cutoff)
                         ? undefined : row.rollout_end_ordinal + generation.offset;
-                    turn.time = Math.round((row.started_at ?? row.completed_at ?? 0) * 1000);
+                    turn.time = Math.round((turn.started ?? row.started_at ?? row.completed_at ?? 0) * 1000);
                 }
                 turns.set(turnId, turn);
             }
@@ -438,6 +583,7 @@ export async function readNativeMetadata(request) {
     if (typeof home !== 'string' || typeof threadId !== 'string' || !threadId || threadId.includes('\0')
         || !Number.isSafeInteger(limit) || limit < 1 || limit > 500
         || request.includeItems !== undefined && typeof request.includeItems !== 'boolean'
+        || request.includeTurnDirectory !== undefined && typeof request.includeTurnDirectory !== 'boolean'
         || unmaterialized !== undefined && unmaterialized !== true
         || position !== undefined && (!position || typeof position.turnId !== 'string' || !position.turnId || position.turnId.includes('\0')
             || position.itemId !== undefined && (typeof position.itemId !== 'string' || !position.itemId || position.itemId.includes('\0')))
@@ -516,7 +662,7 @@ export async function readNativeMetadata(request) {
         const first = sources.length ? Math.min(...sources.map(source => source.ordinal)) : null;
         const last = sources.length ? Math.max(...sources.map(source => source.ordinal)) : null;
         const result = { items, turns, coordinates: index.coordinates, first, last,
-            ...(!position && !userOnly && before === undefined ? { turnDirectory: index.turnDirectory() } : {}), ...(position ? { positionMissing } : {}),
+            ...(!position && !userOnly && before === undefined && request.includeTurnDirectory !== false ? { turnDirectory: index.turnDirectory() } : {}), ...(position ? { positionMissing } : {}),
             hasBefore: first !== null && (index.items(first - 1, 'desc', 1).length > 0 || index.turns(first - 1, 'desc', 1).length > 0),
             hasAfter: last !== null && (index.items(last + 1, 'asc', 1).length > 0 || index.turns(last + 1, 'asc', 1).length > 0) };
         db.query('COMMIT').get();
@@ -555,9 +701,9 @@ export async function readNativeQuestions({ home, threadId, after = -1, coordina
             // after the native typed discriminator or exact reply wrapper matches.
             const candidates = db.query(`SELECT turn_id, item_id, rollout_ordinal, MAX(rollout_ordinal, updated_at_ordinal) AS revision, item_json
                 FROM thread_items WHERE thread_id = ? AND (updated_at_ordinal > ? OR rollout_ordinal > ?) ${cutoff} ${shadow}
-                AND ((item_type = 'agentMessage' AND ((json_extract(item_json, '$.delivery') = 'async'
+                AND ((item_type = 'agentMessage' AND instr(item_json, '"async"') > 0 AND ((json_extract(item_json, '$.delivery') = 'async'
                     AND json_type(item_json, '$.questions') = 'array') ${known.length ? `OR item_id IN (${known.map(() => '?').join(',')})` : ''}))
-                  OR (item_type = 'userMessage' AND EXISTS (SELECT 1 FROM json_each(item_json, '$.content')
+                  OR (item_type = 'userMessage' AND instr(item_json, '<send_user_message_question_reply>') > 0 AND EXISTS (SELECT 1 FROM json_each(item_json, '$.content')
                     WHERE json_extract(value, '$.type') = 'text' AND instr(json_extract(value, '$.text'), '<send_user_message_question_reply>') > 0)))
                 ORDER BY revision, rollout_ordinal LIMIT 501`).all(generation.id, after - generation.offset, after - generation.offset, ...newer.map(value => value.id), ...known);
             for (const row of candidates) rows.push({ turnId: row.turn_id, itemId: row.item_id,

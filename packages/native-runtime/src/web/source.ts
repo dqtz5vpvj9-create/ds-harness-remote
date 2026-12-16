@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Extracted from HHPI runner/client.ts. Remote owns transport; DSH owns execution.
-import { request as httpRequest, type ClientRequest } from 'node:http';
-import { request as httpsRequest } from 'node:https';
+import { Agent as HttpAgent, request as httpRequest, type ClientRequest } from 'node:http';
+import { Agent as HttpsAgent, request as httpsRequest } from 'node:https';
 import WebSocket, { type RawData } from 'ws';
 import { CHUNK_BYTES, MAX_CHANNELS, MAX_SOCKET_BYTES, filterHeaders, safeSocketClose, validateUpstreamPath, type FederationFrame, type WireHeaders, type DataLane } from './protocol.ts';
 export interface WebTransport {
@@ -23,6 +23,8 @@ export class WebSource {
     private readonly lifetime = new AbortController();
     private readonly requests = new Map<string, HttpRequestState>();
     private readonly sockets = new Map<string, SocketState>();
+    private readonly httpAgent = new HttpAgent({ keepAlive: true, maxSockets: MAX_CHANNELS });
+    private readonly httpsAgent = new HttpsAgent({ keepAlive: true, maxSockets: MAX_CHANNELS });
     private cookie?: { value: string; expiresAt: number };
     private cookieRequest?: Promise<string>;
     constructor(private readonly options: WebSourceOptions) {
@@ -112,17 +114,27 @@ export class WebSource {
             const headers = Object.fromEntries(filterHeaders(frame.headers, 'request'));
             headers.cookie = cookie;
             headers.origin = this.options.origin;
-            const request = (url.protocol === 'https:' ? httpsRequest : httpRequest)(url, { method: frame.method, headers, signal: abort.signal });
+            const request = (url.protocol === 'https:' ? httpsRequest : httpRequest)(url, {
+                method: frame.method,
+                headers,
+                signal: abort.signal,
+                agent: url.protocol === 'https:' ? this.httpsAgent : this.httpAgent,
+            });
             request.on('error', fail);
             request.once('response', (response) => {
                 void (async () => {
                     const responseHeaders: WireHeaders = [];
                     for (let at = 0; at < response.rawHeaders.length; at += 2) responseHeaders.push([response.rawHeaders[at]!, response.rawHeaders[at + 1]!]);
                     await tunnel.send({ type: 'http-head', id: frame.id, status: response.statusCode ?? 502, headers: filterHeaders(responseHeaders, 'response') });
+                    const inflight: Promise<void>[] = [];
                     for await (const raw of response) {
                         const data = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
-                        for (let at = 0; at < data.byteLength; at += CHUNK_BYTES) await tunnel.sendData(frame.id, 'response', data.subarray(at, at + CHUNK_BYTES));
+                        for (let at = 0; at < data.byteLength; at += CHUNK_BYTES) {
+                            inflight.push(tunnel.sendData(frame.id, 'response', data.subarray(at, at + CHUNK_BYTES)));
+                            if (inflight.length >= 4) await inflight.shift();
+                        }
                     }
+                    await Promise.all(inflight);
                     state.done = true;
                     this.requests.delete(frame.id);
                     await tunnel.send({ type: 'http-end', id: frame.id, lane: 'response' });
@@ -171,6 +183,8 @@ export class WebSource {
     close(): void {
         this.lifetime.abort();
         this.cancelChannels();
+        this.httpAgent.destroy();
+        this.httpsAgent.destroy();
         delete this.cookie;
     }
 }

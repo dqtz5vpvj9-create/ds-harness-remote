@@ -192,3 +192,38 @@ test('idle eviction drops the least recently used excess owner and keeps observe
         } finally { signal.abort(); await stream.return(undefined); }
     } finally { await source.dispose(); }
 });
+
+test('a fork interrupt closes the inherited turn without moving its start past the retained messages', async t => {
+    const { db, home, query } = await forkFixture(t);
+    // The parent completed after the fork cutoff. The child only wrote an interrupt.
+    db.exec(`DELETE FROM thread_items WHERE thread_id='leaf';
+        DELETE FROM thread_turns WHERE thread_id='leaf';
+        UPDATE thread_turns SET rollout_end_ordinal=120 WHERE thread_id='middle';
+        INSERT INTO thread_turns VALUES('leaf','middle0','interrupted',200,NULL,101,101,NULL)`);
+    const rpc = { online: true, currentGeneration: 1, connect: async () => ({ codexHome: home }), dispose: async () => {},
+        onNotification: () => () => {}, onRequest: () => () => {}, onDisconnect: () => () => {},
+        request: async (method: string) => {
+            assert.equal(method, 'thread/read');
+            return { thread: { id: 'leaf', cwd: home, createdAt: 1, updatedAt: 2, status: { type: 'idle' } } };
+        } } as unknown as CodexRpc;
+    const source = new DirectCodexAdapter({ machineId: 'test', id: 'codex', engine: 'codex' }, join(home, 'projection'), { rpc });
+    const sessionId = sourceSessionId({ machineId: 'test', sourceId: 'codex', engine: 'codex', nativeId: 'leaf' });
+    try {
+        const head = await source.read({ sessionId, limit: 160 });
+        const events = head.entries.map(row => row.event);
+        assert.ok(events.some(e => e.type === 'turn/start' && e.seq === 6 * 8));
+        assert.ok(events.some(e => e.type === 'user/message' && e.seq === 7 * 8 + 1));
+        assert.ok(events.some(e => e.type === 'turn/end' && e.seq === 110 * 8 + 7 && e.data.turn === 6));
+        const around = await source.read({ sessionId, around: 7 * 8 + 1, limit: 32, epoch: head.epoch });
+        assert.ok(around.entries.some(row => row.event.seq === 7 * 8 + 1));
+    } finally { await source.dispose(); }
+
+    const tail = await readNativeMetadata({ ...query, limit: 1 });
+    assert.deepEqual(tail.turns, [{ id: 'middle0', ordinal: 6, endOrdinal: 110, status: 'interrupted', startedAt: 200, completedAt: null }]);
+    assert.equal(tail.turnDirectory?.at(-1)?.turn, 6);
+    assert.equal(tail.turnDirectory?.at(-1)?.anchorSeq, 7 * 8 + 1);
+    for (const window of [{ before: 9 }, { position: { turnId: 'middle0' } }, { userOnly: true }]) {
+        const page = await readNativeMetadata({ ...query, ...window, limit: 1 });
+        assert.deepEqual(page.turns, tail.turns);
+    }
+});

@@ -7,6 +7,8 @@ import type { WebTransport } from './source.ts';
  * Sequence numbers belong to this connection only. No input is replayed. */
 export interface WebPacket { sequence: number; data: string; final: boolean }
 export const WEB_PACKET_BYTES = 128 * 1024;
+const BATCH_MAGIC = 0xf0;
+const MAX_BATCH_FRAMES = 64;
 export class WebPeer implements WebTransport {
     private closed = false;
     private output: Buffer[] = [];
@@ -16,19 +18,30 @@ export class WebPeer implements WebTransport {
     private incoming = 0;
     private input: Buffer[] = [];
     private inputBytes = 0;
+    private readerScheduled = false;
     private reader?: { resolve(value: WebPacket): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> };
     private pending = new Map<string, { resolve(): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> }>();
+    private receiveChains = new Map<string, Promise<void>>();
     constructor(private readonly receive: (frame: FederationFrame) => Promise<void> | void, private readonly ended: () => void) {}
     get isOpen(): boolean { return !this.closed; }
+
+    private flushReader(): void {
+        this.readerScheduled = false;
+        if (this.closed || !this.reader || !this.output.length) return;
+        const reader = this.reader;
+        delete this.reader;
+        clearTimeout(reader.timer);
+        reader.resolve(this.take()!);
+    }
 
     private enqueueBytes(bytes: Buffer): void {
         if (bytes.length > MAX_FRAME_BYTES || this.outputBytes + bytes.length > MAX_FRAME_BYTES) {
             this.close(); throw new Error('Web transport buffer limit exceeded');
         }
         this.output.push(bytes); this.outputBytes += bytes.length;
-        if (this.reader) {
-            const reader = this.reader; delete this.reader; clearTimeout(reader.timer);
-            reader.resolve(this.take()!);
+        if (this.reader && !this.readerScheduled) {
+            this.readerScheduled = true;
+            queueMicrotask(() => this.flushReader());
         }
     }
 
@@ -67,14 +80,72 @@ export class WebPeer implements WebTransport {
     }
 
     private take(): WebPacket | undefined {
-        const bytes = this.output[0];
-        if (!bytes) return undefined;
-        const end = Math.min(bytes.length, this.offset + WEB_PACKET_BYTES);
-        const chunk = bytes.subarray(this.offset, end);
+        const first = this.output[0];
+        if (!first) return undefined;
+        // Coalesce multiple complete small frames (e.g. http-open + data + http-end + acks)
+        // into a single 128 KiB WebPacket so N frames do not require N sequential RPC round-trips.
+        if (this.offset === 0 && this.output.length > 1 && 3 + 4 + first.length + 4 + this.output[1]!.length <= WEB_PACKET_BYTES) {
+            let count = 0;
+            let totalBytes = 3;
+            while (count < this.output.length && count < MAX_BATCH_FRAMES) {
+                const candidate = this.output[count]!;
+                if (totalBytes + 4 + candidate.length > WEB_PACKET_BYTES) break;
+                totalBytes += 4 + candidate.length;
+                count++;
+            }
+            if (count >= 2) {
+                const batch = Buffer.allocUnsafe(totalBytes);
+                batch[0] = BATCH_MAGIC;
+                batch.writeUInt16BE(count, 1);
+                let pos = 3;
+                for (let i = 0; i < count; i++) {
+                    const frame = this.output.shift()!;
+                    this.outputBytes -= frame.length;
+                    batch.writeUInt32BE(frame.length, pos);
+                    pos += 4;
+                    frame.copy(batch, pos);
+                    pos += frame.length;
+                }
+                return { sequence: ++this.outgoing, data: batch.toString('base64'), final: true };
+            }
+        }
+        const end = Math.min(first.length, this.offset + WEB_PACKET_BYTES);
+        const chunk = first.subarray(this.offset, end);
         this.offset = end;
-        const final = end === bytes.length;
-        if (final) { this.output.shift(); this.offset = 0; this.outputBytes -= bytes.length; }
+        const final = end === first.length;
+        if (final) { this.output.shift(); this.offset = 0; this.outputBytes -= first.length; }
         return { sequence: ++this.outgoing, data: chunk.toString('base64'), final };
+    }
+
+    private dispatchFrame(raw: Buffer): void {
+        if (!raw.length || this.closed) return;
+        let frame: FederationFrame;
+        try { frame = (raw[0]! & 0x80) !== 0 ? parseDataFrame(raw) : parseFrame(raw.toString('utf8')); }
+        catch (error) { this.close(); throw error; }
+        if (frame.type === 'ack') {
+            const pending = this.pending.get(frame.ticket);
+            if (pending) { clearTimeout(pending.timer); this.pending.delete(frame.ticket); pending.resolve(); }
+            return;
+        }
+        // The carrier acknowledges delivery before awaiting the handler, which
+        // may itself wait for a data acknowledgement from the opposite lane.
+        const channelKey = 'id' in frame ? frame.id : '';
+        const previous = this.receiveChains.get(channelKey) ?? Promise.resolve();
+        const next = previous.then(() => {
+            if (this.closed) return;
+            return this.receive(frame);
+        }).then(async () => {
+            if (!this.closed && frame.type === 'data') await this.send({ type: 'ack', ticket: frame.ticket });
+        }).catch(async () => {
+            if (this.closed) return;
+            if ((frame.type === 'data' && frame.lane === 'socket') || frame.type === 'ws-open' || frame.type === 'ws-close') {
+                await this.send({ type: 'ws-close', id: frame.id, code: 1011, reason: 'WebSocket channel failed' }).catch(() => {});
+                if (frame.type === 'data') await this.send({ type: 'ack', ticket: frame.ticket }).catch(() => {});
+            } else this.close();
+        }).finally(() => {
+            if (this.receiveChains.get(channelKey) === next) this.receiveChains.delete(channelKey);
+        });
+        this.receiveChains.set(channelKey, next);
     }
 
     async write(value: unknown): Promise<void> {
@@ -94,29 +165,29 @@ export class WebPeer implements WebTransport {
         const assembled = Buffer.concat(this.input);
         this.input = []; this.inputBytes = 0;
         if (!assembled.length) return;
-        let frame: FederationFrame;
-        try { frame = (assembled[0]! & 0x80) !== 0 ? parseDataFrame(assembled) : parseFrame(assembled.toString('utf8')); }
-        catch (error) { this.close(); throw error; }
-        if (frame.type === 'ack') {
-            const pending = this.pending.get(frame.ticket);
-            if (pending) { clearTimeout(pending.timer); this.pending.delete(frame.ticket); pending.resolve(); }
+        if (assembled[0] === BATCH_MAGIC) {
+            if (assembled.length < 3) { this.close(); throw new Error('Invalid Web batch packet'); }
+            const count = assembled.readUInt16BE(1);
+            if (count < 2 || count > MAX_BATCH_FRAMES) { this.close(); throw new Error('Invalid Web batch count'); }
+            let pos = 3;
+            for (let i = 0; i < count; i++) {
+                if (pos + 4 > assembled.length) { this.close(); throw new Error('Truncated Web batch header'); }
+                const len = assembled.readUInt32BE(pos);
+                pos += 4;
+                if (len < 1 || pos + len > assembled.length) { this.close(); throw new Error('Truncated Web batch frame'); }
+                this.dispatchFrame(assembled.subarray(pos, pos + len));
+                pos += len;
+            }
+            if (pos !== assembled.length) { this.close(); throw new Error('Trailing Web batch bytes'); }
             return;
         }
-        // The carrier acknowledges delivery before awaiting the handler, which
-        // may itself wait for a data acknowledgement from the opposite lane.
-        void Promise.resolve().then(() => this.receive(frame)).then(async () => {
-            if (frame.type === 'data') await this.send({ type: 'ack', ticket: frame.ticket });
-        }).catch(async () => {
-            if ((frame.type === 'data' && frame.lane === 'socket') || frame.type === 'ws-open' || frame.type === 'ws-close') {
-                await this.send({ type: 'ws-close', id: frame.id, code: 1011, reason: 'WebSocket channel failed' }).catch(() => {});
-                if (frame.type === 'data') await this.send({ type: 'ack', ticket: frame.ticket }).catch(() => {});
-            } else this.close();
-        });
+        this.dispatchFrame(assembled);
     }
 
     close(): void {
         if (this.closed) return;
         this.closed = true;
+        this.receiveChains.clear();
         const error = new Error('Web connection closed; operation delivery is not retried');
         if (this.reader) { clearTimeout(this.reader.timer); this.reader.reject(error); delete this.reader; }
         for (const pending of this.pending.values()) { clearTimeout(pending.timer); pending.reject(error); }
