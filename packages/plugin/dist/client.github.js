@@ -3157,7 +3157,7 @@ If a code was sent, recover the original submission without changing it.`,
     return feed.subscribe((status) => {
       let recovered = status.mode === "remote" && status.connected === !0 && previous?.mode === "remote" && previous.target?.deviceId === status.target?.deviceId && status.recoveryGeneration !== void 0 && status.recoveryGeneration !== previous.recoveryGeneration;
       previous = status, recovered && reconnect();
-    });
+    }, !0);
   }
 
   // packages/plugin/src/client/control-result.ts
@@ -4438,18 +4438,22 @@ If a code was sent, recover the original submission without changing it.`,
       }
   }
   function createStatusFeed(options) {
-    let listeners = /* @__PURE__ */ new Set(), pollIntervalMs = options.pollIntervalMs ?? 1500, openTimeoutMs = options.openTimeoutMs ?? 4e3, createSource = options.createSource ?? ((url) => new EventSource(url)), status, source, openTimer, pollTimer, publish = (next) => {
+    let listeners = /* @__PURE__ */ new Map(), pollIntervalMs = options.pollIntervalMs ?? 1500, openTimeoutMs = options.openTimeoutMs ?? 4e3, createSource = options.createSource ?? ((url) => new EventSource(url)), status, source, openTimer, pollTimer, polling, publish = (next) => {
       status = next;
-      for (let listener of [...listeners]) listener(next);
+      for (let listener of [...listeners.keys()]) listener(next);
     }, teardown = () => {
-      openTimer !== void 0 && (clearTimeout(openTimer), openTimer = void 0), pollTimer !== void 0 && (clearInterval(pollTimer), pollTimer = void 0), source?.close(), source = void 0;
-    }, poll = () => {
-      options.readStatus().then((next) => {
-        pollTimer !== void 0 && publish(next);
-      }).catch(() => {
-      });
+      openTimer !== void 0 && (clearTimeout(openTimer), openTimer = void 0), polling = void 0, pollTimer !== void 0 && (clearTimeout(pollTimer), pollTimer = void 0), source?.close(), source = void 0;
+    }, backgroundDelay = () => status !== void 0 && ![...listeners.values()].includes(!1) ? options.backgroundIntervalMs?.(status) : void 0, poll = async (owner) => {
+      pollTimer = void 0;
+      try {
+        let next = await options.readStatus();
+        owner === polling && publish(next);
+      } catch {
+      } finally {
+        owner === polling && (pollTimer = setTimeout(() => void poll(owner), backgroundDelay() ?? pollIntervalMs));
+      }
     }, fallbackToPolling = (reason) => {
-      pollTimer !== void 0 || listeners.size === 0 || (openTimer !== void 0 && (clearTimeout(openTimer), openTimer = void 0), source?.close(), source = void 0, options.onFallback?.(reason), poll(), pollTimer = setInterval(poll, pollIntervalMs));
+      polling || listeners.size === 0 || (openTimer !== void 0 && (clearTimeout(openTimer), openTimer = void 0), source?.close(), source = void 0, options.onFallback?.(reason), polling = {}, poll(polling));
     }, openStream = () => {
       let opened;
       try {
@@ -4463,18 +4467,22 @@ If a code was sent, recover the original submission without changing it.`,
       openTimer = setTimeout(() => {
         received || fallbackToPolling("silent");
       }, openTimeoutMs), opened.onmessage = (event) => {
+        if (source !== opened) return;
         received = !0, openTimer !== void 0 && (clearTimeout(openTimer), openTimer = void 0);
         let next = parseStatus(event.data);
         next !== void 0 && publish(next);
       }, opened.onerror = () => {
-        opened.readyState === 2 && fallbackToPolling("unavailable");
+        source === opened && opened.readyState === 2 && fallbackToPolling("unavailable");
       };
     };
     return {
       getSnapshot: () => status,
-      subscribe: (listener) => (listeners.add(listener), status !== void 0 && listener(status), listeners.size === 1 && openStream(), () => {
-        listeners.delete(listener), listeners.size === 0 && teardown();
-      }),
+      subscribe: (listener, background = !1) => {
+        let first = listeners.size === 0, wake = !background && backgroundDelay() !== void 0;
+        return listeners.set(listener, background), status !== void 0 && listener(status), first ? openStream() : wake && polling && pollTimer !== void 0 && (clearTimeout(pollTimer), poll(polling)), () => {
+          listeners.delete(listener), listeners.size === 0 && teardown();
+        };
+      },
       close: () => {
         listeners.clear(), teardown();
       }
@@ -4536,6 +4544,9 @@ If a code was sent, recover the original submission without changing it.`,
         }, statusFeed = createStatusFeed({
           url: STATUS_STREAM_PATH.slice(1),
           readStatus: () => control("status"),
+          // Local mode has no remote carrier to recover. Opening plugin settings
+          // wakes the feed immediately, remote connections keep the normal cadence.
+          backgroundIntervalMs: (status) => status.mode === "local" ? 3e4 : void 0,
           onFallback: (reason) => {
             console.warn("ds-harness-remote: status event stream unavailable, polling status instead:", reason);
           }

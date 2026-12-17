@@ -78238,7 +78238,7 @@ function isRecord3(value) {
 }
 
 // packages/plugin/src/acp/antigravity-engine-host.ts
-import { randomUUID as randomUUID15 } from "node:crypto";
+import { randomUUID as randomUUID16 } from "node:crypto";
 import { readdir as readdir3, realpath as realpath2, stat as stat6 } from "node:fs/promises";
 import { homedir as homedir11 } from "node:os";
 import { basename as basename6, isAbsolute as isAbsolute6, join as join18, relative as relative2, resolve as resolve4 } from "node:path";
@@ -82763,16 +82763,160 @@ async function isUninitializedAntigravityTranscript(conversationId, baseDir) {
 
 // packages/plugin/src/acp/adapters/antigravity-tmux/antigravity-tmux-client.ts
 import { AsyncLocalStorage } from "node:async_hooks";
-import { randomUUID as randomUUID14 } from "node:crypto";
-import { execFile as execFile3 } from "node:child_process";
+import { randomUUID as randomUUID15 } from "node:crypto";
+import { execFile as execFile4 } from "node:child_process";
 import { realpath, stat as stat5 } from "node:fs/promises";
 import { homedir as homedir10 } from "node:os";
 import { isAbsolute as isAbsolute5, join as join17 } from "node:path";
 import { setTimeout as delay3 } from "node:timers/promises";
-import { promisify as promisify3, stripVTControlCharacters as stripVTControlCharacters4 } from "node:util";
+import { promisify as promisify4, stripVTControlCharacters as stripVTControlCharacters4 } from "node:util";
+
+// packages/plugin/src/acp/adapters/antigravity/usage.ts
+import { execFile as execFile2 } from "node:child_process";
+import { promisify as promisify3 } from "node:util";
+var execFileAsync = promisify3(execFile2);
+var USAGE_CACHE_TTL_MS = 6e4;
+function asRecord(value) {
+  return value && typeof value === "object" && !Array.isArray(value) ? value : void 0;
+}
+function asNonEmptyString(value) {
+  return typeof value === "string" && value.trim() ? value.trim() : void 0;
+}
+function parseAgyUsage(stdout, fetchedAt = (/* @__PURE__ */ new Date()).toISOString()) {
+  const trimmed = stdout.trim();
+  if (!trimmed) throw new Error("Antigravity usage CLI returned empty output.");
+  const parsed = asRecord(JSON.parse(trimmed));
+  const command = asRecord(parsed?.command);
+  const data2 = asRecord(command?.data);
+  const rawGroups = Array.isArray(data2?.groups) ? data2.groups : [];
+  const groups = [];
+  for (const item of rawGroups) {
+    const group = asRecord(item);
+    const name2 = asNonEmptyString(group?.name);
+    if (!name2) continue;
+    const rawBuckets = Array.isArray(group?.buckets) ? group.buckets : [];
+    const buckets = [];
+    for (const rawBucket of rawBuckets) {
+      const bucket = asRecord(rawBucket);
+      const id4 = asNonEmptyString(bucket?.id);
+      const bucketName = asNonEmptyString(bucket?.name);
+      const window = asNonEmptyString(bucket?.window);
+      const fractionRaw = bucket?.remaining_fraction;
+      if (!id4 || !bucketName || !window || typeof fractionRaw !== "number" || !Number.isFinite(fractionRaw)) continue;
+      const remainingFraction = Math.max(0, Math.min(1, fractionRaw));
+      const usedPercent = Math.round((1 - remainingFraction) * 1e3) / 10;
+      const resetTime = asNonEmptyString(bucket?.reset_time);
+      const description3 = asNonEmptyString(bucket?.description);
+      buckets.push({
+        id: id4,
+        name: bucketName,
+        window,
+        remainingFraction,
+        usedPercent,
+        ...resetTime ? { resetTime } : {},
+        ...description3 ? { description: description3 } : {}
+      });
+    }
+    if (!buckets.length) continue;
+    const description2 = asNonEmptyString(group?.description);
+    groups.push({
+      name: name2,
+      ...description2 ? { description: description2 } : {},
+      buckets
+    });
+  }
+  if (!groups.length) throw new Error("Antigravity usage CLI returned no quota groups.");
+  const description = asNonEmptyString(data2?.description);
+  return {
+    provider: "antigravity",
+    fetchedAt,
+    ...description ? { description } : {},
+    groups
+  };
+}
+var cache = /* @__PURE__ */ new Map();
+var inFlight = /* @__PURE__ */ new Map();
+function listedAgyUsage(emails, preferredBinary) {
+  const binary = resolveAntigravityBinary(preferredBinary);
+  const now = Date.now();
+  return emails.flatMap((email3) => {
+    const entry = cache.get(`${binary}
+${email3}`);
+    return entry && entry.expiresAt > now && entry.value.account === email3 ? [entry.value] : [];
+  });
+}
+async function readAgyUsage(preferredBinary, options = {}) {
+  const binary = resolveAntigravityBinary(preferredBinary);
+  const expected = options.account?.email ?? options.account?.accounts.capture();
+  const key = `${binary}
+${expected ?? ""}`;
+  const now = Date.now();
+  const pending = inFlight.get(key);
+  if (pending) return pending;
+  const hit = cache.get(key);
+  if (!options.force && hit && hit.expiresAt > now) return hit.value;
+  cache.delete(key);
+  const timeoutMs = options.timeoutMs ?? 2e4;
+  const abort = new AbortController();
+  const { signal } = abort;
+  let timer2;
+  const expired = new Promise((_, reject) => {
+    timer2 = setTimeout(() => {
+      const error62 = new Error("Antigravity quota query timed out.");
+      abort.abort(error62);
+      reject(error62);
+    }, timeoutMs);
+  });
+  const run = async (args, env) => {
+    signal.throwIfAborted();
+    if (options.run) return env ? options.run(binary, args, env) : options.run(binary, args);
+    const { stdout, stderr } = await execFileAsync(binary, args, {
+      signal,
+      maxBuffer: 1024 * 1024,
+      encoding: "utf8",
+      windowsHide: true,
+      env: env ?? antigravitySpawnEnv()
+    });
+    return args[0] === "login" ? stdout + "\n" + stderr : stdout;
+  };
+  const query = (async () => {
+    const accounts = options.account?.accounts;
+    const stdout = expected && accounts ? await accounts.withUsageProfile(expected, async (home) => {
+      const env = antigravitySpawnEnv({ ...process.env, HOME: home, USERPROFILE: home }, home);
+      if (process.platform === "win32") env.SSH_CONNECTION ||= "127.0.0.1 0 127.0.0.1 22";
+      const [login2, usage] = await Promise.allSettled([run(["login", "--status"], env), run(["usage", "--json"], env)]);
+      if (login2.status === "rejected") throw new Error("Antigravity login unavailable.");
+      const ids = login2.value.match(/[\w.+%-]+@[\w.-]+/g);
+      if (ids?.length !== 1 || ids[0] !== expected) throw new Error("Antigravity login mismatch.");
+      if (usage.status === "rejected") throw usage.reason;
+      return usage.value;
+    }) : await run(["usage", "--json"]);
+    signal.throwIfAborted();
+    if (options.account && !options.account.email && accounts?.capture() !== expected) {
+      throw new Error("Antigravity account changed during quota query.");
+    }
+    const value = { ...parseAgyUsage(stdout), ...expected ? { account: expected } : {} };
+    cache.set(key, { value, expiresAt: Date.now() + USAGE_CACHE_TTL_MS });
+    return value;
+  })();
+  const work = Promise.race([query, expired]).finally(() => {
+    clearTimeout(timer2);
+    if (inFlight.get(key) === work) inFlight.delete(key);
+  });
+  inFlight.set(key, work);
+  return work;
+}
+function modelQuota(usage, model) {
+  const pool = /gemini/i.test(model) ? "gemini" : /claude|gpt/i.test(model) ? "3p" : void 0;
+  if (!pool) return;
+  const buckets = usage.groups.flatMap((g) => g.buckets).filter((b) => b.id.startsWith(pool + "-"));
+  if (!buckets.some((b) => b.window === "weekly") || !buckets.some((b) => b.window === "5h")) return;
+  return buckets.reduce((a, b) => a.remainingFraction <= b.remainingFraction ? a : b);
+}
 
 // packages/plugin/src/acp/adapters/antigravity/accounts.ts
-import { closeSync as closeSync2, existsSync as existsSync4, fsyncSync, mkdirSync, openSync as openSync2, readFileSync as readFileSync2, readdirSync as readdirSync2, renameSync, statSync as statSync5, writeSync } from "node:fs";
+import { randomUUID as randomUUID13 } from "node:crypto";
+import { closeSync as closeSync2, existsSync as existsSync4, fsyncSync, mkdirSync, mkdtempSync, openSync as openSync2, readFileSync as readFileSync2, readdirSync as readdirSync2, renameSync, rmSync, statSync as statSync5, writeSync } from "node:fs";
 import { homedir as homedir7 } from "node:os";
 import { dirname as dirname8, join as join10 } from "node:path";
 var EMAIL = /^[^\s@/\\]+@[^\s@/\\]+\.[^\s@/\\]+$/;
@@ -82852,7 +82996,12 @@ var AgyAccounts = class {
       const value = JSON.parse(readFileSync2(this.prefsPath, "utf8"));
       const sessions = {};
       for (const [id4, email3] of Object.entries(value.sessions ?? {})) if (typeof email3 === "string" && EMAIL.test(email3)) sessions[id4] = email3;
+      const plans = /* @__PURE__ */ Object.create(null);
+      for (const [id4, plan] of Object.entries(value.plans ?? {})) {
+        if (/^[a-zA-Z0-9_-]{1,256}$/.test(id4) && plan && EMAIL.test(plan.from) && EMAIL.test(plan.to) && plan.from !== plan.to) plans[id4] = plan;
+      }
       const prefs = {
+        plans,
         ...typeof value.default === "string" && EMAIL.test(value.default) ? { default: value.default } : {},
         sessions,
         ...value.panes && typeof value.panes === "object" && !Array.isArray(value.panes) ? { panes: value.panes } : {}
@@ -82888,16 +83037,47 @@ var AgyAccounts = class {
     delete panes[id4];
     atomicWrite(this.prefsPath, JSON.stringify({ ...prefs, panes }, null, 2));
   }
+  plan(id4) {
+    return this.prefs().plans?.[id4];
+  }
+  monitoredSessions() {
+    return Object.entries(this.prefs().plans ?? {}).filter(([, p]) => ["armed", "waiting", "restarting"].includes(p.stage)).map(([id4]) => id4);
+  }
+  setFallback(id4, to) {
+    if (!/^[a-zA-Z0-9_-]{1,256}$/.test(id4) || !this.supported()) throw new Error("Invalid conversation.");
+    const state2 = this.state(id4);
+    const from2 = state2.effectiveEmail;
+    const prefs = structuredClone(this.prefs());
+    prefs.plans ??= {};
+    if (to === null) delete prefs.plans[id4];
+    else {
+      if (!from2 || to === from2 || !state2.accounts.includes(to)) throw new Error("Choose another signed-in account.");
+      prefs.sessions[id4] = from2;
+      prefs.plans[id4] = { key: randomUUID13(), from: from2, to, stage: "armed" };
+    }
+    atomicWrite(this.prefsPath, JSON.stringify(prefs, null, 2));
+    return this.state(id4);
+  }
+  advance(id4, expected, next) {
+    const prefs = this.prefs();
+    if (prefs.plans?.[id4]?.key !== expected.key || prefs.plans[id4].stage !== expected.stage) throw new Error("Recovery policy changed.");
+    const sessions = { ...prefs.sessions };
+    if (next.stage === "restarting") sessions[id4] = next.recovered ? next.from : next.to;
+    atomicWrite(this.prefsPath, JSON.stringify({ ...prefs, sessions, plans: { ...prefs.plans, [id4]: next } }, null, 2));
+    return this.plan(id4);
+  }
   state(sessionId) {
     const supported = this.supported();
     const storeEmail = supported ? this.capture() ?? null : null;
     const prefs = this.prefs();
+    const plan = sessionId ? prefs.plans?.[sessionId] : void 0;
     const sessionEmail = sessionId ? prefs.sessions[sessionId] ?? null : null;
     return {
       supported,
       accounts: this.accounts(),
       defaultEmail: prefs.default ?? null,
       sessionEmail,
+      ...sessionId ? { fallbackEmail: plan && ["armed", "waiting"].includes(plan.stage) ? plan.to : null, recoveryStatus: plan?.stage } : {},
       effectiveEmail: this.preferred(sessionId) ?? storeEmail,
       storeEmail
     };
@@ -82908,6 +83088,7 @@ var AgyAccounts = class {
     if (email3 !== null && !this.accounts().includes(email3)) throw new Error("This account has no saved sign-in on this host.");
     const prefs = structuredClone(this.prefs());
     if (sessionId) {
+      if (prefs.plans) delete prefs.plans[sessionId];
       prefs.panes ??= {};
       prefs.panes[sessionId] ??= null;
       if (email3 === null) delete prefs.sessions[sessionId];
@@ -82916,6 +83097,24 @@ var AgyAccounts = class {
     else prefs.default = email3;
     atomicWrite(this.prefsPath, JSON.stringify(prefs, null, 2));
     return this.state(sessionId);
+  }
+  /** A quota reader never changes the login used by a concurrent AGY launch.
+   * Give the CLI just the requested sign-in, in a private, short-lived home. */
+  async withUsageProfile(email3, fn) {
+    this.capture();
+    if (!this.accounts().includes(email3)) throw new Error("Antigravity login unavailable.");
+    const saved = readFileSync2(this.snapshotPath(email3));
+    if (this.parse(saved) !== email3) throw new Error("Antigravity login mismatch.");
+    const home = mkdtempSync(join10(this.dir, ".usage-"));
+    const path2 = join10(home, ".gemini", "antigravity-cli", "antigravity-oauth-token");
+    try {
+      atomicWrite(path2, saved);
+      const result = await fn(home);
+      if (this.parse(readFileSync2(path2)) !== email3) throw new Error("Antigravity login mismatch.");
+      return result;
+    } finally {
+      rmSync(home, { recursive: true, force: true, maxRetries: 2 });
+    }
   }
   /**
    * Runs `fn` while the store holds `email` (when a snapshot exists). Calls are
@@ -82930,7 +83129,14 @@ var AgyAccounts = class {
       if (!email3 || email3 === current || !this.accounts().includes(email3)) return fn(current);
       atomicWrite(this.storePath, readFileSync2(this.snapshotPath(email3)));
       this.capture();
-      return fn(email3);
+      try {
+        return await fn(email3);
+      } finally {
+        if (current && this.capture() === email3) {
+          atomicWrite(this.storePath, readFileSync2(this.snapshotPath(current)));
+          this.capture();
+        }
+      }
     };
     const next = this.chain.then(run, run);
     this.chain = next.catch(() => void 0);
@@ -83353,8 +83559,8 @@ async function bootstrapNativeSession(binary, cwd2, signal, start = launch) {
 }
 
 // packages/plugin/src/acp/adapters/antigravity-tmux/mux-driver.ts
-import { execFile as execFile2 } from "node:child_process";
-import { randomUUID as randomUUID13 } from "node:crypto";
+import { execFile as execFile3 } from "node:child_process";
+import { randomUUID as randomUUID14 } from "node:crypto";
 
 // packages/plugin/src/acp/adapters/antigravity-tmux/terminal-frame.ts
 import { stripVTControlCharacters } from "node:util";
@@ -83691,7 +83897,7 @@ var MuxServer = class {
 var DEFAULT_WIDTH = "160";
 var DEFAULT_HEIGHT = "45";
 var execute = (binary, args, stdin, env) => new Promise((resolve8, reject) => {
-  const child = execFile2(binary, args, {
+  const child = execFile3(binary, args, {
     env,
     encoding: "utf8",
     timeout: 15e3,
@@ -83993,7 +84199,7 @@ var MuxDriver = class {
       await this.command(server, ["send-paste", "-t", target2, Buffer.from(text, "utf8").toString("base64")]);
       return;
     }
-    const buffer3 = "agy-" + randomUUID13();
+    const buffer3 = "agy-" + randomUUID14();
     await this.command(server, ["load-buffer", "-b", buffer3, "-"], text);
     try {
       await this.command(server, ["paste-buffer", "-p", "-r", "-d", "-b", buffer3, "-t", target2]);
@@ -84829,7 +85035,7 @@ var AntigravityTmuxClient = class {
   shutdown = new AbortController();
   creating = /* @__PURE__ */ new Set();
   locked = /* @__PURE__ */ new Map();
-  runtimeEpoch = randomUUID14();
+  runtimeEpoch = randomUUID15();
   nextRevision = 0;
   revisions = /* @__PURE__ */ new Map();
   inputMarks = /* @__PURE__ */ new Map();
@@ -84858,7 +85064,7 @@ var AntigravityTmuxClient = class {
     if (this.ready) return;
     launchArgs(this.options.args ?? []);
     if (!this.options.driver) {
-      await promisify3(execFile3)(this.binary, ["--version"], { timeout: 5e3, windowsHide: true, env: antigravitySpawnEnv() });
+      await promisify4(execFile4)(this.binary, ["--version"], { timeout: 5e3, windowsHide: true, env: antigravitySpawnEnv() });
     }
     if (this.closed) fail3("ACP_CLOSED", "The terminal observer is closed.");
     this.ready = true;
@@ -84872,7 +85078,8 @@ var AntigravityTmuxClient = class {
       }
       for (const id4 of this.watches.keys()) void this.poll(id4);
       if (maintenance) {
-        for (const id4 of this.managed.keys()) if (!this.watches.has(id4)) void this.poll(id4);
+        const ids = /* @__PURE__ */ new Set([...this.managed.keys(), ...this.accounts?.monitoredSessions() ?? []]);
+        for (const id4 of ids) if (!this.watches.has(id4)) void this.poll(id4);
       }
     }, 750);
     this.timer.unref();
@@ -85005,13 +85212,13 @@ var AntigravityTmuxClient = class {
         existing.turnId = effectiveTurnId;
         modal2 = existing;
       } else if (existing.turnId !== effectiveTurnId) {
-        modal2 = { kind: state2.phase === "awaiting_approval" ? "approval" : "question", handle: randomUUID14(), paneId: state2.paneId, pid: state2.pid, id: state2.modalId, turnId: effectiveTurnId, emitted: false, sent: false };
+        modal2 = { kind: state2.phase === "awaiting_approval" ? "approval" : "question", handle: randomUUID15(), paneId: state2.paneId, pid: state2.pid, id: state2.modalId, turnId: effectiveTurnId, emitted: false, sent: false };
         this.modals.set(id4, modal2);
       } else {
         modal2 = existing;
       }
     } else {
-      modal2 = { kind: state2.phase === "awaiting_approval" ? "approval" : "question", handle: randomUUID14(), paneId: state2.paneId, pid: state2.pid, id: state2.modalId, turnId: effectiveTurnId, emitted: false, sent: false };
+      modal2 = { kind: state2.phase === "awaiting_approval" ? "approval" : "question", handle: randomUUID15(), paneId: state2.paneId, pid: state2.pid, id: state2.modalId, turnId: effectiveTurnId, emitted: false, sent: false };
       this.modals.set(id4, modal2);
     }
     if (modal2.sent || !initial && modal2.emitted) return;
@@ -85194,6 +85401,10 @@ var AntigravityTmuxClient = class {
         managed = void 0;
       }
       if (!pane) {
+        if (this.accounts?.plan(id4)?.stage === "restarting") {
+          await this.recoverQuota(id4);
+          return;
+        }
         this.revisions.set(id4, revision);
         if (this.lastState.delete(id4)) this.emit({ kind: "notification", method: "session/update", params: { sessionId: id4, update: { sessionUpdate: "terminal_state", phase: "dead", options: [], revision, runtimeEpoch: this.runtimeEpoch } } });
         this.modals.delete(id4);
@@ -85210,6 +85421,14 @@ var AntigravityTmuxClient = class {
       this.publish(id4, this.runtime(id4, state2, revision));
       if (pane.borrowed) {
         this.managed.delete(id4);
+        return;
+      }
+      const plan = this.accounts?.plan(id4);
+      if (plan?.stage === "waiting" && !state2.inputIssue && plan.input && this.inputIdentity(id4) && this.inputIdentity(id4) !== plan.input) {
+        this.accounts.advance(id4, plan, { ...plan, stage: "armed", exhausted: false, input: void 0, retryAt: void 0 });
+      }
+      if (plan && (plan.stage === "restarting" || state2.inputIssue && ["armed", "waiting"].includes(plan.stage))) {
+        await this.recoverQuota(id4, pane, state2);
         return;
       }
       if (this.accounts && managed?.account === void 0 && state2.phase === "idle" && !pane.attached) {
@@ -85255,6 +85474,103 @@ var AntigravityTmuxClient = class {
     } finally {
       if (this.activePolls.get(id4) === reading) this.activePolls.delete(id4);
     }
+  }
+  /** Runs on source maintenance even when no client is following the conversation. */
+  async recoverQuota(id4, pane, state2) {
+    const accounts = this.accounts;
+    let plan = accounts.plan(id4);
+    if (!plan || !["armed", "waiting", "restarting"].includes(plan.stage)) return false;
+    if (pane?.borrowed || pane?.inMode || this.modals.has(id4) || this.unconfirmedOps.get(id4)?.size) return true;
+    const input2 = this.inputIdentity(id4);
+    if (!input2) return true;
+    if (plan.input && plan.input !== input2) {
+      accounts.advance(id4, plan, { ...plan, stage: plan.stage === "restarting" ? "blocked" : "armed", exhausted: false, input: void 0, retryAt: void 0 });
+      return true;
+    }
+    if (plan.retryAt && plan.retryAt > Date.now()) return true;
+    const catalog = await this.models();
+    if (plan.stage !== "restarting") {
+      if (!pane || !state2 || state2.inputIssue !== "quota_exhausted" || state2.phase !== "idle" || state2.inputText !== "" || state2.modalId || accounts.paneAccount(id4, pane) !== plan.from || accounts.preferred(id4) !== plan.from) return true;
+      const selection = actualSelection(catalog, state2);
+      if (!selection || !state2.mode) return true;
+      const quota = async (email3) => {
+        const usage = await (this.options.readUsage ?? readAgyUsage)(this.binary, { force: true, timeoutMs: 3e4, account: { accounts, email: email3 } });
+        return usage.account === email3 ? modelQuota(usage, selection.model) : void 0;
+      };
+      const current = await quota(plan.from).catch(() => void 0);
+      const recovered = plan.stage === "waiting" && plan.exhausted && current && current.remainingFraction > 0;
+      const backup = recovered ? current : current?.remainingFraction === 0 ? await quota(plan.to).catch(() => void 0) : void 0;
+      if (!this.ready || this.inputIdentity(id4) !== input2) return true;
+      if (!backup || backup.remainingFraction <= 0) {
+        const reset = Math.min(...[current, backup].map((b) => Date.parse(b?.resetTime ?? "")).filter((t) => t > Date.now()), Date.now() + 3e5);
+        accounts.advance(id4, plan, { ...plan, stage: "waiting", input: input2, exhausted: plan.exhausted || current?.remainingFraction === 0, retryAt: backup ? reset : Date.now() + 6e4 });
+        return true;
+      }
+      plan = { ...plan, recovered: !!recovered, input: input2, model: selection.model, effort: selection.reasoningEffort, mode: state2.mode };
+    }
+    const request = plan;
+    const destination = request.recovered ? request.from : request.to;
+    await this.exclusive(id4, async () => {
+      let saved = accounts.plan(id4);
+      if (!saved || saved.key !== request.key || saved.stage !== request.stage || !request.model || !request.mode || !["auto", "default", "plan", "accept-edits"].includes(request.mode)) return;
+      const wanted = agySelectionArgs(catalog, request.model, request.effort);
+      const same = (s) => {
+        const sel = actualSelection(catalog, s);
+        return s.phase === "idle" && s.inputText === "" && !s.modalId && !s.prompt && !s.options.length && !s.tooSmall && s.mode === request.mode && sel?.model === request.model && sel?.reasoningEffort === request.effort;
+      };
+      const guard = () => {
+        this.checkReady();
+        if (accounts.plan(id4)?.key !== request.key || this.inputIdentity(id4) !== input2 || this.modals.has(id4) || this.unconfirmedOps.get(id4)?.size) busy();
+      };
+      const cwd2 = await this.writable(id4);
+      let live = await this.driver.find(id4);
+      if (live) {
+        if (live.borrowed || live.inMode || live.dead) return;
+        const email3 = accounts.paneAccount(id4, live);
+        if (email3 === request.from && !(request.recovered && saved.stage === "restarting" && !state2?.inputIssue)) {
+          await this.verifyOwner(id4, live);
+          const final = await this.stableSample(live);
+          if (final.pane.inMode || !same(final.state) || final.state.inputIssue !== "quota_exhausted") return;
+          guard();
+          saved = accounts.advance(id4, saved, { ...request, stage: "restarting", retryAt: void 0 });
+          await this.driver.close(this.target(id4, live));
+          this.managed.delete(id4);
+          await this.waitForExit(live.pid);
+          live = await this.driver.find(id4);
+        }
+        if (live && (saved.stage !== "restarting" || accounts.paneAccount(id4, live) !== destination)) return;
+      }
+      if (saved.stage !== "restarting" || accounts.preferred(id4) !== destination) return;
+      guard();
+      const launched = await this.launch(id4, cwd2, [...wanted.args, "--mode", request.mode]);
+      const target2 = launched.pane;
+      if (target2.borrowed || accounts.paneAccount(id4, target2) !== destination) busy();
+      await this.verifyOwner(id4, target2);
+      const fresh = await this.until(target2, (s, p) => same(s) && !p.inMode, "ACP_MODEL_UNCONFIRMED", this.options.confirmMs ?? 12e3);
+      if (fresh.inputIssue) busy();
+      guard();
+      saved = accounts.advance(id4, saved, { ...saved, stage: "unconfirmed" });
+      const prompt = "\u8BF7\u4ECE\u989D\u5EA6\u4E2D\u65AD\u5904\u7EE7\u7EED\uFF0C\u5148\u6838\u5BF9\u8FDB\u5EA6\uFF0C\u907F\u514D\u91CD\u590D\u64CD\u4F5C\u3002";
+      await this.submit(id4, target2, prompt, false, () => {
+        guard();
+        const mark = (this.options.markInput ?? markNativeInput)(id4);
+        if (mark) this.inputMarks.set(id4, mark);
+      }, (s, p) => same(s) && !p.inMode && !s.inputIssue);
+      const ack = await this.until(
+        target2,
+        (s) => activeTurn(s) || !!this.inputMarks.get(id4)?.read(prompt),
+        "ACP_SUBMISSION_UNKNOWN",
+        this.options.confirmMs ?? 15e3
+      );
+      this.publishMutation(id4, ack);
+      accounts.advance(id4, saved, ack.inputIssue ? { ...saved, stage: "blocked" } : {
+        key: randomUUID15(),
+        stage: "armed",
+        from: destination,
+        to: request.recovered ? request.to : request.from
+      });
+    });
+    return true;
   }
   /** Restarts an idle HHPI-owned pane so it signs in with the conversation's chosen account. */
   async relaunchForAccount(id4, pane) {
@@ -85663,7 +85979,8 @@ var AntigravityTmuxClient = class {
     const intent = this.intent.getStore();
     intent?.setGoal(`${slash ? "run slash command" : "submit prompt"} (${text.length} chars, ${text.split("\n").length} lines)`);
     await this.verifyOwner(id4, pane);
-    const { state: state2, pane: geometry } = await this.prepareControl(id4, pane, {
+    const unattended = !slash && !!visible;
+    const { state: state2, pane: geometry } = unattended ? await this.stableSample(pane) : await this.prepareControl(id4, pane, {
       allowRunning: slash,
       recovery,
       signal: recovery?.signal
@@ -85686,6 +86003,7 @@ var AntigravityTmuxClient = class {
       try {
         await this.driver.paste(this.target(id4, pane), text);
       } catch (error62) {
+        if (unattended) throw error62;
         const probe = await this.sample(pane, recovery).catch(() => void 0);
         if (probe?.state.inputText === "" && !probe.pane.dead && (input2 === void 0 || this.inputIdentity(id4) === input2)) {
           await delay3(150);
@@ -85711,8 +86029,13 @@ var AntigravityTmuxClient = class {
       await this.verifyOwner(id4, pane);
       this.checkReady();
       this.checkWritablePane(pane);
+      if (unattended) {
+        const last = await this.sample(pane);
+        if (last.pane.inMode || !hasPastedInput(last.state) || this.inputIdentity(id4) !== input2) busy();
+      }
       recovery?.signal.throwIfAborted();
     } catch (cause) {
+      if (unattended) throw cause;
       if (cause instanceof RpcError && cause.code === "ACP_INPUT_UNCONFIRMED") {
         for (let step = 0; step < 3 && !enterApprovedByRecovery; step++) {
           const latest = await this.sample(pane, recovery).catch(() => void 0);
@@ -85931,7 +86254,7 @@ var AntigravityTmuxClient = class {
       };
       if (method === "session/cancel") return interrupt();
       if (method === "session/prompt") {
-        const op = typeof p.operationId === "string" ? p.operationId : randomUUID14();
+        const op = typeof p.operationId === "string" ? p.operationId : randomUUID15();
         if (this.unconfirmedOps.get(id4)?.has(op)) fail3("ACP_SUBMISSION_UNKNOWN", "This operation may already have been submitted.");
         if (!Array.isArray(p.prompt) || !p.prompt.every((b) => record5(b).type === "text" && typeof record5(b).text === "string")) fail3("INVALID_MESSAGE", "The terminal accepts text only.");
         const rawText = p.prompt.map((b) => b.text).join("\n").replace(/\r\n?/g, "\n");
@@ -86736,7 +87059,7 @@ var AntigravityEngineHost = class {
         ensureOpen(signal);
         const client = this.requireClient();
         const id4 = nativeId(sessionId);
-        const streamId = randomUUID15();
+        const streamId = randomUUID16();
         const unsubscribe = client.onInbound((msg) => {
           if (isRecord5(msg.params) && msg.params.sessionId === id4) onFrame({ streamId, frame: { method: msg.method, params: msg.params } });
         });
@@ -87365,9 +87688,9 @@ function projectCanonicalTurnEvents(session, evidence) {
 
 // packages/plugin/src/acp/acp-ledger-db.ts
 import { createRequire as createRequire3 } from "node:module";
-import { openSync as openSync4, closeSync as closeSync4, existsSync as existsSync5, mkdirSync as mkdirSync2, readFileSync as readFileSync3, renameSync as renameSync2, statSync as statSync7, writeFileSync, rmSync } from "node:fs";
+import { openSync as openSync4, closeSync as closeSync4, existsSync as existsSync5, mkdirSync as mkdirSync2, readFileSync as readFileSync3, renameSync as renameSync2, statSync as statSync7, writeFileSync, rmSync as rmSync2 } from "node:fs";
 import { dirname as dirname9 } from "node:path";
-import { randomUUID as randomUUID16 } from "node:crypto";
+import { randomUUID as randomUUID17 } from "node:crypto";
 var { DatabaseSync: SQLite } = createRequire3(import.meta.url)("node:sqlite");
 function turnOutcome(reason, updatedAt, outcome) {
   const kind = reason.kind === "aborted" || reason.kind === "interrupted" || reason.kind === "error" ? reason.kind : "completed";
@@ -87635,7 +87958,7 @@ var AcpLedgerDb = class {
   savePersistedStateSync(data2, singleSessionId) {
     if (this.lastVersion < 0) this.load();
     this.db.exec("BEGIN IMMEDIATE");
-    const tmp = this.path?.endsWith(".json") ? this.path + "." + randomUUID16() + ".tmp" : void 0;
+    const tmp = this.path?.endsWith(".json") ? this.path + "." + randomUUID17() + ".tmp" : void 0;
     try {
       let next;
       let changedSingle;
@@ -87698,7 +88021,7 @@ var AcpLedgerDb = class {
       this.db.exec("ROLLBACK");
       throw e;
     } finally {
-      if (tmp) rmSync(tmp, { force: true });
+      if (tmp) rmSync2(tmp, { force: true });
     }
   }
 };
@@ -87711,7 +88034,7 @@ import { dirname as dirname14, join as join24 } from "node:path";
 
 // packages/plugin/src/acp/p0-interruption-trace.ts
 import { appendFileSync, existsSync as existsSync6, mkdirSync as mkdirSync3, readFileSync as readFileSync4, renameSync as renameSync3, statSync as statSync8 } from "node:fs";
-import { randomUUID as randomUUID17 } from "node:crypto";
+import { randomUUID as randomUUID18 } from "node:crypto";
 import { dirname as dirname10, join as join19 } from "node:path";
 var SINK_REGISTRY_KEY = Symbol.for("dsh.p0InterruptionSinks");
 var DEDUPE_MAX_ENTRIES = 4096;
@@ -87805,7 +88128,7 @@ function recordP0SessionInterruption(input2, storageDir) {
   const at = typeof input2.at === "number" && Number.isFinite(input2.at) ? input2.at : Date.now();
   const incident = {
     severity: "P0",
-    incidentId: `p0-${randomUUID17().slice(0, 12)}`,
+    incidentId: `p0-${randomUUID18().slice(0, 12)}`,
     at,
     iso: new Date(at).toISOString(),
     backend: input2.backend,
@@ -89255,7 +89578,7 @@ import { basename as basename8, extname as extname2, isAbsolute as isAbsolute7, 
 
 // packages/plugin/src/acp/virtual-state-machine.ts
 import { createHash as createHash11 } from "node:crypto";
-import { existsSync as existsSync7, mkdirSync as mkdirSync4, readFileSync as readFileSync5, renameSync as renameSync4, rmSync as rmSync2, writeFileSync as writeFileSync2 } from "node:fs";
+import { existsSync as existsSync7, mkdirSync as mkdirSync4, readFileSync as readFileSync5, renameSync as renameSync4, rmSync as rmSync3, writeFileSync as writeFileSync2 } from "node:fs";
 import { dirname as dirname11, join as join20 } from "node:path";
 function resolveAcpCapabilityTraits(backend, hasInteractiveApprove = false) {
   return {
@@ -89382,7 +89705,7 @@ var AcpDurableStateStore = class {
     } catch {
       this.forkDirEnsured = false;
       try {
-        rmSync2(tmpPath, { force: true });
+        rmSync3(tmpPath, { force: true });
       } catch {
       }
       return false;
@@ -90461,17 +90784,17 @@ async function cleanBackgroundTerminals(backend, session, terminated, homeDir = 
 }
 
 // packages/plugin/src/acp/adapters/transcript-surgery.ts
-import { execFile as execFile4 } from "node:child_process";
+import { execFile as execFile5 } from "node:child_process";
 import { existsSync as existsSync8, promises as fs5 } from "node:fs";
 import { createRequire as createRequire4 } from "node:module";
 import { dirname as dirname13, join as join22, resolve as resolve6 } from "node:path";
-import { promisify as promisify4 } from "node:util";
+import { promisify as promisify5 } from "node:util";
 var nodeRequire3 = createRequire4(import.meta.url);
-var execFileAsync = promisify4(execFile4);
+var execFileAsync2 = promisify5(execFile5);
 async function cleanAntigravityConversationOfficial(nativeId2) {
   try {
     const binary = resolveAntigravityBinary();
-    const { stdout } = await execFileAsync(binary, ["conversations", "clean", "--yes", nativeId2], {
+    const { stdout } = await execFileAsync2(binary, ["conversations", "clean", "--yes", nativeId2], {
       timeout: 8e3,
       maxBuffer: 256 * 1024,
       encoding: "utf8",
@@ -90571,128 +90894,6 @@ async function deleteTranscriptOnDisk(backend, nativeId2, _cwd, overrides) {
     return true;
   }, nativeId2);
   return { deletedOnDisk };
-}
-
-// packages/plugin/src/acp/adapters/antigravity/usage.ts
-import { execFile as execFile5 } from "node:child_process";
-import { promisify as promisify5 } from "node:util";
-var execFileAsync2 = promisify5(execFile5);
-var USAGE_CACHE_TTL_MS = 6e4;
-function asRecord(value) {
-  return value && typeof value === "object" && !Array.isArray(value) ? value : void 0;
-}
-function asNonEmptyString(value) {
-  return typeof value === "string" && value.trim() ? value.trim() : void 0;
-}
-function parseAgyUsage(stdout, fetchedAt = (/* @__PURE__ */ new Date()).toISOString()) {
-  const trimmed = stdout.trim();
-  if (!trimmed) throw new Error("Antigravity usage CLI returned empty output.");
-  const parsed = asRecord(JSON.parse(trimmed));
-  const command = asRecord(parsed?.command);
-  const data2 = asRecord(command?.data);
-  const rawGroups = Array.isArray(data2?.groups) ? data2.groups : [];
-  const groups = [];
-  for (const item of rawGroups) {
-    const group = asRecord(item);
-    const name2 = asNonEmptyString(group?.name);
-    if (!name2) continue;
-    const rawBuckets = Array.isArray(group?.buckets) ? group.buckets : [];
-    const buckets = [];
-    for (const rawBucket of rawBuckets) {
-      const bucket = asRecord(rawBucket);
-      const id4 = asNonEmptyString(bucket?.id);
-      const bucketName = asNonEmptyString(bucket?.name);
-      const window = asNonEmptyString(bucket?.window);
-      const fractionRaw = bucket?.remaining_fraction;
-      if (!id4 || !bucketName || !window || typeof fractionRaw !== "number" || !Number.isFinite(fractionRaw)) continue;
-      const remainingFraction = Math.max(0, Math.min(1, fractionRaw));
-      const usedPercent = Math.round((1 - remainingFraction) * 1e3) / 10;
-      const resetTime = asNonEmptyString(bucket?.reset_time);
-      const description3 = asNonEmptyString(bucket?.description);
-      buckets.push({
-        id: id4,
-        name: bucketName,
-        window,
-        remainingFraction,
-        usedPercent,
-        ...resetTime ? { resetTime } : {},
-        ...description3 ? { description: description3 } : {}
-      });
-    }
-    if (!buckets.length) continue;
-    const description2 = asNonEmptyString(group?.description);
-    groups.push({
-      name: name2,
-      ...description2 ? { description: description2 } : {},
-      buckets
-    });
-  }
-  if (!groups.length) throw new Error("Antigravity usage CLI returned no quota groups.");
-  const description = asNonEmptyString(data2?.description);
-  return {
-    provider: "antigravity",
-    fetchedAt,
-    ...description ? { description } : {},
-    groups
-  };
-}
-var cache = /* @__PURE__ */ new Map();
-var inFlight = /* @__PURE__ */ new Map();
-function listedAgyUsage(emails, preferredBinary) {
-  const binary = resolveAntigravityBinary(preferredBinary);
-  const now = Date.now();
-  return emails.flatMap((email3) => {
-    const entry = cache.get(`${binary}
-${email3}`);
-    return entry && entry.expiresAt > now && entry.value.account === email3 ? [entry.value] : [];
-  });
-}
-async function readAgyUsage(preferredBinary, options = {}) {
-  const binary = resolveAntigravityBinary(preferredBinary);
-  const expected = options.account?.email ?? options.account?.accounts.capture();
-  const key = `${binary}
-${expected ?? ""}`;
-  const now = Date.now();
-  const pending = inFlight.get(key);
-  if (pending) return pending;
-  const hit = cache.get(key);
-  if (!options.force && hit && hit.expiresAt > now) return hit.value;
-  const timeoutMs = options.timeoutMs ?? (process.platform === "win32" ? 12e3 : 2e4);
-  const abort = new AbortController();
-  const { signal } = abort;
-  let timer2;
-  const expired = new Promise((_, reject) => {
-    timer2 = setTimeout(() => {
-      const error62 = new Error("Antigravity quota query timed out.");
-      abort.abort(error62);
-      reject(error62);
-    }, timeoutMs);
-  });
-  const read = async (account) => {
-    signal.throwIfAborted();
-    if (account !== expected) throw new Error("Antigravity account changed before quota query.");
-    const stdout = options.run ? await options.run(binary, ["usage", "--json"]) : (await execFileAsync2(binary, ["usage", "--json"], {
-      signal,
-      maxBuffer: 1024 * 1024,
-      encoding: "utf8",
-      windowsHide: true,
-      env: antigravitySpawnEnv()
-    })).stdout;
-    signal.throwIfAborted();
-    if (account && options.account?.accounts.capture() !== account) {
-      throw new Error("Antigravity account changed during quota query.");
-    }
-    const value = { ...parseAgyUsage(stdout), ...account ? { account } : {} };
-    cache.set(key, { value, expiresAt: Date.now() + USAGE_CACHE_TTL_MS });
-    return value;
-  };
-  const query = options.account ? options.account.accounts.withAccount(options.account.email, read, signal) : read();
-  const work = Promise.race([query, expired]).finally(() => {
-    clearTimeout(timer2);
-    if (inFlight.get(key) === work) inFlight.delete(key);
-  });
-  inFlight.set(key, work);
-  return work;
 }
 
 // packages/plugin/src/acp/virtual-primitives.ts
@@ -91636,7 +91837,23 @@ async function dispatchAcpPrimitive(ctx, endpoint, request, signal) {
       const threadId = accountThreadId(ctx, request);
       if (endpoint === "account/list") {
         const state2 = accounts.state(threadId);
+        if (threadId && typeof request.monitorModel === "string" && state2.effectiveEmail) {
+          const usage = await readAgyUsage(void 0, { account: { accounts, email: state2.effectiveEmail } }).catch(() => void 0);
+          const latest = accounts.state(threadId);
+          const bucket = usage && usage.account === latest.effectiveEmail && modelQuota(usage, request.monitorModel);
+          return success2({ ...latest, ...bucket && bucket.remainingFraction <= 0.15 ? { warning: { window: bucket.window, remaining: bucket.remainingFraction } } : {} });
+        }
         return success2(request.includeUsage === true ? { ...state2, usage: listedAgyUsage(state2.accounts) } : state2);
+      }
+      if (Object.hasOwn(request, "fallbackEmail")) {
+        if (!threadId || Object.hasOwn(request, "email") || !(request.fallbackEmail === null || typeof request.fallbackEmail === "string")) {
+          return failure2("invalid-params", "A conversation and a backup account are required.");
+        }
+        try {
+          return success2(accounts.setFallback(threadId, request.fallbackEmail));
+        } catch {
+          return failure2("account-unavailable", "Choose another signed-in account.");
+        }
       }
       const email3 = request.email === null ? null : typeof request.email === "string" ? request.email.trim() : void 0;
       if (email3 === void 0) return failure2("invalid-params", "An account email, or null to clear the choice, is required.");
@@ -92329,7 +92546,7 @@ var AcpSessionTitles = class {
 
 // packages/plugin/src/acp/session-executor.ts
 import { execFileSync as execFileSync2 } from "node:child_process";
-import { createHash as createHash12, randomUUID as randomUUID18 } from "node:crypto";
+import { createHash as createHash12, randomUUID as randomUUID19 } from "node:crypto";
 import fs6 from "node:fs";
 import { createRequire as createRequire5 } from "node:module";
 import path from "node:path";
@@ -92627,7 +92844,7 @@ function spillBase64ImageToDisk(rawBase64, mimeType, spoolDir, existingAttachmen
   fs6.mkdirSync(spoolDir, { recursive: true });
   const targetPath = path.join(spoolDir, `${sha2562}.${ext}`);
   if (!fs6.existsSync(targetPath)) {
-    const tmpPath = `${targetPath}.${process.pid}.${randomUUID18()}.tmp`;
+    const tmpPath = `${targetPath}.${process.pid}.${randomUUID19()}.tmp`;
     fs6.writeFileSync(tmpPath, buf);
     try {
       fs6.renameSync(tmpPath, targetPath);
@@ -93161,7 +93378,7 @@ function createSessionExecutor(dbPathOrHandle = ":memory:", options = {}) {
       }
     }
   }
-  const brokerId = typeof options.brokerId === "string" && options.brokerId.trim() ? options.brokerId.trim() : `broker:${process.pid}:${randomUUID18()}`;
+  const brokerId = typeof options.brokerId === "string" && options.brokerId.trim() ? options.brokerId.trim() : `broker:${process.pid}:${randomUUID19()}`;
   const leaseTtlMs = Number.isFinite(options.leaseTtlMs) && options.leaseTtlMs >= 200 ? Math.floor(options.leaseTtlMs) : DEFAULT_LEASE_TTL_MS;
   const platform3 = typeof options.platform === "string" && options.platform ? options.platform : process.platform;
   const sampleProcessStartToken = typeof options.readProcessStartToken === "function" ? options.readProcessStartToken : readProcessStartToken;
@@ -93952,7 +94169,7 @@ function createSessionExecutor(dbPathOrHandle = ":memory:", options = {}) {
     const now = Date.now();
     const res = stmtReserveQueueItem.run(now, head.item_id, head.version);
     if (Number(res.changes) !== 1) return null;
-    const runId = `run:${randomUUID18()}`;
+    const runId = `run:${randomUUID19()}`;
     const sessRes = stmtUpdateSessionStartRun.run(brokerId, runId, head.operation_id, head.item_id, now, sourceSessionId, sess.writer_generation);
     if (Number(sessRes.changes) !== 1) {
       throw makeError("CAS_CONFLICT", `Session ${sourceSessionId} writer_generation changed during head reservation`);
@@ -94041,7 +94258,7 @@ function createSessionExecutor(dbPathOrHandle = ":memory:", options = {}) {
         }
       }
       const hadExistingQueued = Boolean(stmtGetHeadQueued.get(sourceSessionId));
-      const effectiveItemId = callerSuppliedItemId || `q:${randomUUID18()}`;
+      const effectiveItemId = callerSuppliedItemId || `q:${randomUUID19()}`;
       const nextSeq2 = Number(stmtMaxSeq.get(sourceSessionId)?.maxSeq ?? 0) + 1;
       const now = Date.now();
       stmtInsertQueue.run(
@@ -94121,7 +94338,7 @@ function createSessionExecutor(dbPathOrHandle = ":memory:", options = {}) {
       }
       const sess = ensureSessionInTx(sourceSessionId, engineKey, accessMode);
       const now = Date.now();
-      const effectiveItemId = typeof itemId === "string" && itemId.trim() ? itemId.trim() : `q:legacy:${randomUUID18()}`;
+      const effectiveItemId = typeof itemId === "string" && itemId.trim() ? itemId.trim() : `q:legacy:${randomUUID19()}`;
       const minRow = db.prepare("SELECT MIN(seq) AS minSeq FROM executor_queue WHERE source_session_id = ?").get(sourceSessionId);
       const frontSeq = Number(minRow?.minSeq ?? 1) - 1;
       db.prepare(`
@@ -94281,7 +94498,7 @@ function createSessionExecutor(dbPathOrHandle = ":memory:", options = {}) {
         if (headQueued) {
           return { outcome: "conflict", code: "QUEUE_NON_EMPTY", session: formatSessionRow(sess) };
         }
-        itemId = `q:direct:${randomUUID18()}`;
+        itemId = `q:direct:${randomUUID19()}`;
         createdRow = true;
         const nextSeq2 = Number(stmtMaxSeq.get(sourceSessionId)?.maxSeq ?? 0) + 1;
         stmtInsertQueue.run(
@@ -94297,7 +94514,7 @@ function createSessionExecutor(dbPathOrHandle = ":memory:", options = {}) {
           now
         );
       }
-      const runId = `run:${randomUUID18()}`;
+      const runId = `run:${randomUUID19()}`;
       const sessRes = stmtUpdateSessionStartRun.run(brokerId, runId, operationId, itemId, now, sourceSessionId, sess.writer_generation);
       if (Number(sessRes.changes) !== 1) {
         throw makeError("CAS_CONFLICT", `Session ${sourceSessionId} changed during direct prompt reservation`);
@@ -94898,7 +95115,7 @@ function createSessionExecutor(dbPathOrHandle = ":memory:", options = {}) {
       if (decision.action === "waiting_background") {
         stmtSetSessionLateWaitingBg.run(
           brokerId,
-          `run:late:${randomUUID18()}`,
+          `run:late:${randomUUID19()}`,
           targetItem.operation_id,
           targetSess.detached_bg_without_notice ? 1 : 0,
           bgEval.dbNotFullyIdle ? 1 : 0,
@@ -95590,7 +95807,7 @@ function createSessionExecutor(dbPathOrHandle = ":memory:", options = {}) {
       if (decision.action === "waiting_background") {
         stmtSetSessionLateWaitingBg.run(
           brokerId,
-          `run:late:${randomUUID18()}`,
+          `run:late:${randomUUID19()}`,
           item.operation_id,
           sess.detached_bg_without_notice ? 1 : 0,
           bgEval.dbNotFullyIdle ? 1 : 0,
@@ -96360,7 +96577,7 @@ function createSessionExecutor(dbPathOrHandle = ":memory:", options = {}) {
               waitingBackground = true;
               stmtSetSessionLateWaitingBg.run(
                 brokerId,
-                `run:late:${randomUUID18()}`,
+                `run:late:${randomUUID19()}`,
                 item.operation_id,
                 sess.detached_bg_without_notice ? 1 : 0,
                 bgEval.dbNotFullyIdle ? 1 : 0,
@@ -96399,8 +96616,8 @@ function createSessionExecutor(dbPathOrHandle = ":memory:", options = {}) {
           stmtMarkQueueStateCas.run("removed", null, null, now, itemId, item.version);
           let copyItem = null;
           if (choice === "resend_copy") {
-            const newItemId = resendItemId || `q:${randomUUID18()}`;
-            const newOpId = resendOperationId || `op:resend:${randomUUID18()}`;
+            const newItemId = resendItemId || `q:${randomUUID19()}`;
+            const newOpId = resendOperationId || `op:resend:${randomUUID19()}`;
             const minRow = db.prepare("SELECT MIN(seq) AS minSeq FROM executor_queue WHERE source_session_id = ? AND state = 'queued'").get(sourceSessionId);
             const frontSeq = Number(minRow?.minSeq ?? 1) - 1;
             stmtInsertQueue.run(

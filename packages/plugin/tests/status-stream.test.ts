@@ -173,6 +173,51 @@ describe('browser status feed', () => {
     )
   }, 20000)
 
+  it('serializes slow fallback reads and ignores results from a retired feed', async () => {
+    vi.useFakeTimers()
+    const pending: ((value: FakeStatus) => void)[] = []
+    const { feed, sources, readStatus } = stubFeed(() => new Promise(resolve => pending.push(resolve)))
+    const stop = feed.subscribe(() => {})
+    sources.latest.fail(CLOSED)
+    await vi.advanceTimersByTimeAsync(9_000)
+    expect(readStatus).toHaveBeenCalledTimes(1)
+    stop()
+    const seen: FakeStatus[] = []
+    feed.subscribe(next => seen.push(next))
+    sources.latest.fail(CLOSED)
+    pending[1]!({ mode: 'remote', seq: 2 })
+    pending[0]!({ mode: 'local', seq: 1 })
+    await vi.advanceTimersByTimeAsync(99)
+    expect(seen).toEqual([{ mode: 'remote', seq: 2 }])
+    expect(readStatus).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(readStatus).toHaveBeenCalledTimes(3)
+    feed.close()
+    pending[2]!({ mode: 'remote', seq: 3 })
+    await vi.advanceTimersByTimeAsync(500)
+    expect(readStatus).toHaveBeenCalledTimes(3)
+  })
+
+  it('slows down only background local reads and wakes when the settings panel opens', async () => {
+    vi.useFakeTimers()
+    let mode: FakeStatus['mode'] = 'local'
+    const { feed, sources, readStatus } = stubFeed(async () => ({ mode }), {
+      backgroundIntervalMs: status => status.mode === 'local' ? 30_000 : undefined,
+    })
+    feed.subscribe(() => {}, true)
+    sources.latest.fail(CLOSED)
+    await vi.advanceTimersByTimeAsync(29_999)
+    expect(readStatus).toHaveBeenCalledTimes(1)
+    const closePanel = feed.subscribe(() => {})
+    expect(readStatus).toHaveBeenCalledTimes(2)
+    mode = 'remote'
+    await vi.advanceTimersByTimeAsync(100)
+    closePanel()
+    await vi.advanceTimersByTimeAsync(100)
+    expect(readStatus).toHaveBeenCalledTimes(4)
+    feed.close()
+  })
+
   it('releases status listeners and transports on disposal', async () => {
     await runScenarios(
       [

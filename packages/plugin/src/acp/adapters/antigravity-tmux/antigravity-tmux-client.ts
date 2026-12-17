@@ -11,6 +11,7 @@ import { RpcError } from '../../../safe-error.js'
 import type { AcpInboundHandler, AcpInboundMessage, AcpProcessLike, AcpUnavailableHandler } from '../acp-json-lines.js'
 import { antigravityMuxEnvOverrides, antigravitySpawnEnv, resolveAntigravityBinary } from '../antigravity-process.js'
 import { agySelectionArgs, cachedAgyModels, readAgyModels, resolveAgyDisplayModel, type AgyCatalog, type AgySelection } from '../antigravity/models.js'
+import { modelQuota, readAgyUsage } from '../antigravity/usage.js'
 import { sharedAgyAccounts, type AgyAccounts } from '../antigravity/accounts.js'
 import { resolveAntigravityConversationRootSync } from '../antigravity/roots.js'
 import { effectiveAgySelection, resolveAntigravityBlankSession } from '../antigravity/transcript-loader.js'
@@ -51,6 +52,7 @@ interface Options {
   readModels?: () => Promise<AgyCatalog>
   resolveSession?: typeof resolveAntigravityBlankSession
   accounts?: AgyAccounts
+  readUsage?: typeof readAgyUsage
   confirmMs?: number
 }
 interface Modal {
@@ -198,7 +200,10 @@ export class AntigravityTmuxClient implements AcpProcessLike {
       if (maintenance) this.nextMaintenance = Date.now() + 15_000
       if (maintenance) try { this.accounts?.capture() } catch { /* The next pass retries. */ }
       for (const id of this.watches.keys()) void this.poll(id)
-      if (maintenance) for (const id of this.managed.keys()) if (!this.watches.has(id)) void this.poll(id)
+      if (maintenance) {
+        const ids = new Set([...this.managed.keys(), ...this.accounts?.monitoredSessions() ?? []])
+        for (const id of ids) if (!this.watches.has(id)) void this.poll(id)
+      }
     }, 750)
     this.timer.unref()
   }
@@ -529,6 +534,7 @@ export class AntigravityTmuxClient implements AcpProcessLike {
         managed = undefined
       }
       if (!pane) {
+        if (this.accounts?.plan(id)?.stage === 'restarting') { await this.recoverQuota(id); return }
         this.revisions.set(id, revision)
         if (this.lastState.delete(id)) this.emit({ kind: 'notification', method: 'session/update', params: { sessionId: id, update: { sessionUpdate: 'terminal_state', phase: 'dead', options: [], revision, runtimeEpoch: this.runtimeEpoch } } })
         this.modals.delete(id)
@@ -544,6 +550,15 @@ export class AntigravityTmuxClient implements AcpProcessLike {
       if (this.activePolls.get(id) !== reading || revision < (this.revisions.get(id) ?? 0) || !this.ready) return
       this.publish(id, this.runtime(id, state, revision))
       if (pane.borrowed) { this.managed.delete(id); return }
+      const plan = this.accounts?.plan(id)
+      if (plan?.stage === 'waiting' && !state.inputIssue && plan.input && this.inputIdentity(id) &&
+          this.inputIdentity(id) !== plan.input) {
+        this.accounts!.advance(id, plan, { ...plan, stage: 'armed', exhausted: false, input: undefined, retryAt: undefined })
+      }
+      if (plan && (plan.stage === 'restarting' || (state.inputIssue && ['armed', 'waiting'].includes(plan.stage)))) {
+        await this.recoverQuota(id, pane, state)
+        return
+      }
       if (this.accounts && managed?.account === undefined && state.phase === 'idle' && !pane.attached) {
         const account = this.accounts.paneAccount(id, pane)
         if (account !== undefined) {
@@ -583,6 +598,106 @@ export class AntigravityTmuxClient implements AcpProcessLike {
       }
     }
     finally { if (this.activePolls.get(id) === reading) this.activePolls.delete(id) }
+  }
+
+  /** Runs on source maintenance even when no client is following the conversation. */
+  private async recoverQuota(id: string, pane?: PaneInfo, state?: Runtime) {
+    const accounts = this.accounts!
+    let plan = accounts.plan(id)
+    if (!plan || !['armed', 'waiting', 'restarting'].includes(plan.stage)) return false
+    if (pane?.borrowed || pane?.inMode || this.modals.has(id) || this.unconfirmedOps.get(id)?.size) return true
+    const input = this.inputIdentity(id)
+    if (!input) return true
+    if (plan.input && plan.input !== input) {
+      accounts.advance(id, plan, { ...plan, stage: plan.stage === 'restarting' ? 'blocked' : 'armed', exhausted: false, input: undefined, retryAt: undefined })
+      return true
+    }
+    if (plan.retryAt && plan.retryAt > Date.now()) return true
+    const catalog = await this.models()
+    if (plan.stage !== 'restarting') {
+      if (!pane || !state || state.inputIssue !== 'quota_exhausted' || state.phase !== 'idle' || state.inputText !== '' ||
+          state.modalId || accounts.paneAccount(id, pane) !== plan.from || accounts.preferred(id) !== plan.from) return true
+      const selection = actualSelection(catalog, state)
+      if (!selection || !state.mode) return true
+      const quota = async (email: string) => {
+        const usage = await (this.options.readUsage ?? readAgyUsage)(this.binary, { force: true, timeoutMs: 30_000, account: { accounts, email } })
+        return usage.account === email ? modelQuota(usage, selection.model) : undefined
+      }
+      // Do not hold the pane lock while the two quota CLIs run.
+      const current = await quota(plan.from).catch(() => undefined)
+      const recovered = plan.stage === 'waiting' && plan.exhausted && current && current.remainingFraction > 0
+      const backup = recovered ? current : current?.remainingFraction === 0 ? await quota(plan.to).catch(() => undefined) : undefined
+      if (!this.ready || this.inputIdentity(id) !== input) return true
+      if (!backup || backup.remainingFraction <= 0) {
+        const reset = Math.min(...[current, backup].map(b => Date.parse(b?.resetTime ?? '')).filter(t => t > Date.now()), Date.now() + 300_000)
+        accounts.advance(id, plan, { ...plan, stage: 'waiting', input, exhausted: plan.exhausted || current?.remainingFraction === 0, retryAt: backup ? reset : Date.now() + 60_000 })
+        return true
+      }
+      plan = { ...plan, recovered: !!recovered, input, model: selection.model, effort: selection.reasoningEffort, mode: state.mode }
+    }
+    const request = plan
+    const destination = request.recovered ? request.from : request.to
+    await this.exclusive(id, async () => {
+      let saved = accounts.plan(id)
+      if (!saved || saved.key !== request.key || saved.stage !== request.stage || !request.model ||
+          !request.mode || !['auto', 'default', 'plan', 'accept-edits'].includes(request.mode)) return
+      const wanted = agySelectionArgs(catalog, request.model, request.effort)
+      const same = (s: ScreenState) => {
+        const sel = actualSelection(catalog, s)
+        return s.phase === 'idle' && s.inputText === '' && !s.modalId && !s.prompt && !s.options.length && !s.tooSmall &&
+          s.mode === request.mode && sel?.model === request.model && sel?.reasoningEffort === request.effort
+      }
+      const guard = () => {
+        this.checkReady()
+        if (accounts.plan(id)?.key !== request.key || this.inputIdentity(id) !== input || this.modals.has(id) ||
+            this.unconfirmedOps.get(id)?.size) busy()
+      }
+      const cwd = await this.writable(id)
+      let live = await this.driver.find(id)
+      if (live) {
+        if (live.borrowed || live.inMode || live.dead) return
+        const email = accounts.paneAccount(id, live)
+        if (email === request.from && !(request.recovered && saved.stage === 'restarting' && !state?.inputIssue)) {
+          await this.verifyOwner(id, live)
+          const final = await this.stableSample(live)
+          if (final.pane.inMode || !same(final.state) || final.state.inputIssue !== 'quota_exhausted') return
+          guard()
+          saved = accounts.advance(id, saved, { ...request, stage: 'restarting', retryAt: undefined })
+          // An attached psmux session may be showing a different window. Only
+          // close this HHPI-owned pane after verifying PID, owner and editor.
+          await this.driver.close(this.target(id, live))
+          this.managed.delete(id)
+          await this.waitForExit(live.pid)
+          live = await this.driver.find(id)
+        }
+        if (live && (saved.stage !== 'restarting' || accounts.paneAccount(id, live) !== destination)) return
+      }
+      if (saved.stage !== 'restarting' || accounts.preferred(id) !== destination) return
+      guard()
+      const launched = await this.launch(id, cwd, [...wanted.args, '--mode', request.mode])
+      const target = launched.pane
+      if (target.borrowed || accounts.paneAccount(id, target) !== destination) busy()
+      await this.verifyOwner(id, target)
+      const fresh = await this.until(target, (s, p) => same(s) && !p.inMode, 'ACP_MODEL_UNCONFIRMED', this.options.confirmMs ?? 12000)
+      if (fresh.inputIssue) busy()
+      guard()
+      // Persist before paste. A lost Enter acknowledgement must never replay the request.
+      saved = accounts.advance(id, saved, { ...saved, stage: 'unconfirmed' })
+      const prompt = '请从额度中断处继续，先核对进度，避免重复操作。'
+      await this.submit(id, target, prompt, false, () => {
+        guard()
+        const mark = (this.options.markInput ?? markNativeInput)(id)
+        if (mark) this.inputMarks.set(id, mark)
+      }, (s, p) => same(s) && !p.inMode && !s.inputIssue)
+      const ack = await this.until(target, s => activeTurn(s) || !!this.inputMarks.get(id)?.read(prompt),
+        'ACP_SUBMISSION_UNKNOWN', this.options.confirmMs ?? 15_000)
+      this.publishMutation(id, ack)
+      // Rearm only after acknowledgement. A fresh key invalidates stale work from this cycle.
+      accounts.advance(id, saved, ack.inputIssue ? { ...saved, stage: 'blocked' } : {
+        key: randomUUID(), stage: 'armed', from: destination, to: request.recovered ? request.to : request.from,
+      })
+    })
+    return true
   }
 
   /** Restarts an idle HHPI-owned pane so it signs in with the conversation's chosen account. */
@@ -1031,7 +1146,10 @@ export class AntigravityTmuxClient implements AcpProcessLike {
     const intent = this.intent.getStore()
     intent?.setGoal(`${slash ? 'run slash command' : 'submit prompt'} (${text.length} chars, ${text.split('\n').length} lines)`)
     await this.verifyOwner(id, pane)
-    const { state, pane: geometry } = await this.prepareControl(id, pane, {
+    // An unattended continuation must never run editor cleanup, retry paste
+    // or dismiss an intervention that appeared after the last observation.
+    const unattended = !slash && !!visible
+    const { state, pane: geometry } = unattended ? await this.stableSample(pane) : await this.prepareControl(id, pane, {
       allowRunning: slash,
       recovery,
       signal: recovery?.signal,
@@ -1055,6 +1173,7 @@ export class AntigravityTmuxClient implements AcpProcessLike {
       intent?.writing()
       try { await this.driver.paste(this.target(id, pane), text) }
       catch (error) {
+        if (unattended) throw error
         // Sample immediately so DeepSeek sees real post-paste editor state.
         const probe = await this.sample(pane, recovery).catch(() => undefined)
         if (probe?.state.inputText === '' && !probe.pane.dead && (input === undefined || this.inputIdentity(id) === input)) {
@@ -1086,8 +1205,13 @@ export class AntigravityTmuxClient implements AcpProcessLike {
       await this.verifyOwner(id, pane)
       this.checkReady()
       this.checkWritablePane(pane)
+      if (unattended) {
+        const last = await this.sample(pane)
+        if (last.pane.inMode || !hasPastedInput(last.state) || this.inputIdentity(id) !== input) busy()
+      }
       recovery?.signal.throwIfAborted()
     } catch (cause) {
+      if (unattended) throw cause
       if (cause instanceof RpcError && cause.code === 'ACP_INPUT_UNCONFIRMED') {
         // Unified DeepSeek echo-recovery loop: observe -> decide -> actually execute -> verify.
         for (let step = 0; step < 3 && !enterApprovedByRecovery; step++) {

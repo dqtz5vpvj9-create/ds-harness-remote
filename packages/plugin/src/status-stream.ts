@@ -1,6 +1,6 @@
 /**
  * Browser-side status feed. One EventSource subscription replaces the fixed
- * interval of unary `status` control calls, and degrades to that interval when
+ * interval of unary `status` control calls, and falls back to serialized reads when
  * the Host exposes no event stream — an older Host, or a carrier whose control
  * channel serves POST only.
  */
@@ -25,6 +25,8 @@ export interface StatusStreamOptions<T> {
   /** EventSource factory; tests supply a scripted source. */
   createSource?: (url: string) => StatusStreamSource
   pollIntervalMs?: number
+  /** Optional slower cadence when only a background observer is listening. */
+  backgroundIntervalMs?: (status: T) => number | undefined
   openTimeoutMs?: number
   /** Reports the one reason the stream yielded to the fallback. */
   onFallback?: (reason: StatusStreamFallback) => void
@@ -35,7 +37,7 @@ export interface StatusFeed<T> {
   /** Latest pushed status; the same reference until the next frame arrives. */
   getSnapshot(): T | undefined
   /** Listen to status frames; the first subscriber opens the stream, the last closes it. */
-  subscribe(listener: (status: T) => void): () => void
+  subscribe(listener: (status: T) => void, background?: boolean): () => void
   /** Stop streaming and forget every listener, keeping the latest snapshot. */
   close(): void
 }
@@ -66,7 +68,7 @@ function parseStatus<T>(data: unknown): T | undefined {
  * @returns feed with a stable snapshot accessor and a ref-counted subscription.
  */
 export function createStatusFeed<T>(options: StatusStreamOptions<T>): StatusFeed<T> {
-  const listeners = new Set<(status: T) => void>()
+  const listeners = new Map<(status: T) => void, boolean>()
   const pollIntervalMs = options.pollIntervalMs ?? STATUS_STREAM_POLL_INTERVAL_MS
   const openTimeoutMs = options.openTimeoutMs ?? STATUS_STREAM_OPEN_TIMEOUT_MS
   const createSource = options.createSource
@@ -74,11 +76,12 @@ export function createStatusFeed<T>(options: StatusStreamOptions<T>): StatusFeed
   let status: T | undefined
   let source: StatusStreamSource | undefined
   let openTimer: ReturnType<typeof setTimeout> | undefined
-  let pollTimer: ReturnType<typeof setInterval> | undefined
+  let pollTimer: ReturnType<typeof setTimeout> | undefined
+  let polling: object | undefined
 
   const publish = (next: T): void => {
     status = next
-    for (const listener of [...listeners]) listener(next)
+    for (const listener of [...listeners.keys()]) listener(next)
   }
 
   const teardown = (): void => {
@@ -86,23 +89,36 @@ export function createStatusFeed<T>(options: StatusStreamOptions<T>): StatusFeed
       clearTimeout(openTimer)
       openTimer = undefined
     }
+    polling = undefined
     if (pollTimer !== undefined) {
-      clearInterval(pollTimer)
+      clearTimeout(pollTimer)
       pollTimer = undefined
     }
     source?.close()
     source = undefined
   }
 
-  const poll = (): void => {
-    void options.readStatus().then(next => {
-      // A read that lands after teardown must not resurrect the subscription.
-      if (pollTimer !== undefined) publish(next)
-    }).catch(() => undefined)
+  const backgroundDelay = () => status !== undefined && ![...listeners.values()].includes(false)
+    ? options.backgroundIntervalMs?.(status) : undefined
+
+  // Schedule from completion, not from dispatch. A slow carrier must never
+  // fill the browser's request queue with duplicate status reads.
+  const poll = async (owner: object): Promise<void> => {
+    pollTimer = undefined
+    try {
+      const next = await options.readStatus()
+      if (owner === polling) publish(next)
+    } catch {
+      // Keep the last snapshot and retry only while this subscription is live.
+    } finally {
+      if (owner === polling) {
+        pollTimer = setTimeout(() => void poll(owner), backgroundDelay() ?? pollIntervalMs)
+      }
+    }
   }
 
   const fallbackToPolling = (reason: StatusStreamFallback): void => {
-    if (pollTimer !== undefined || listeners.size === 0) return
+    if (polling || listeners.size === 0) return
     if (openTimer !== undefined) {
       clearTimeout(openTimer)
       openTimer = undefined
@@ -110,8 +126,8 @@ export function createStatusFeed<T>(options: StatusStreamOptions<T>): StatusFeed
     source?.close()
     source = undefined
     options.onFallback?.(reason)
-    poll()
-    pollTimer = setInterval(poll, pollIntervalMs)
+    polling = {}
+    void poll(polling)
   }
 
   const openStream = (): void => {
@@ -130,6 +146,7 @@ export function createStatusFeed<T>(options: StatusStreamOptions<T>): StatusFeed
       if (!received) fallbackToPolling('silent')
     }, openTimeoutMs)
     opened.onmessage = event => {
+      if (source !== opened) return
       received = true
       if (openTimer !== undefined) {
         clearTimeout(openTimer)
@@ -143,16 +160,22 @@ export function createStatusFeed<T>(options: StatusStreamOptions<T>): StatusFeed
       // type) closes the source and never retries; a transient one stays
       // CONNECTING, and the browser's own reconnect delivers the current status
       // as the next first frame.
-      if (opened.readyState === SOURCE_CLOSED) fallbackToPolling('unavailable')
+      if (source === opened && opened.readyState === SOURCE_CLOSED) fallbackToPolling('unavailable')
     }
   }
 
   return {
     getSnapshot: () => status,
-    subscribe: listener => {
-      listeners.add(listener)
+    subscribe: (listener, background = false) => {
+      const first = listeners.size === 0
+      const wake = !background && backgroundDelay() !== undefined
+      listeners.set(listener, background)
       if (status !== undefined) listener(status)
-      if (listeners.size === 1) openStream()
+      if (first) openStream()
+      else if (wake && polling && pollTimer !== undefined) {
+        clearTimeout(pollTimer)
+        void poll(polling)
+      }
       return () => {
         listeners.delete(listener)
         if (listeners.size === 0) teardown()

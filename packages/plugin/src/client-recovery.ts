@@ -11,5 +11,5 @@ export function subscribeRemoteRecovery(feed: StatusFeed<RemoteStatus>, reconnec
       && status.recoveryGeneration !== previous.recoveryGeneration
     previous = status
     if (recovered) reconnect()
-  })
+  }, true)
 }

@@ -1,4 +1,5 @@
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, statSync, writeSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { closeSync, existsSync, fsyncSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 
@@ -28,10 +29,26 @@ export interface AgyAccountsState {
   sessionEmail: string | null
   effectiveEmail: string | null
   storeEmail: string | null
+  fallbackEmail?: string | null
+  recoveryStatus?: QuotaPlan['stage']
+}
+
+export interface QuotaPlan {
+  key: string
+  from: string
+  to: string
+  stage: 'armed' | 'waiting' | 'restarting' | 'unconfirmed' | 'resumed' | 'blocked'
+  input?: string
+  model?: string
+  effort?: string
+  mode?: string
+  retryAt?: number
+  exhausted?: boolean
+  recovered?: boolean
 }
 
 interface LaunchBinding { paneId: string; pid: number; email: string }
-interface Prefs { default?: string; sessions: Record<string, string>; panes?: Record<string, LaunchBinding | null> }
+interface Prefs { plans?: Record<string, QuotaPlan>; default?: string; sessions: Record<string, string>; panes?: Record<string, LaunchBinding | null> }
 
 function stateDir(home: string): string {
   if (process.platform === 'win32') return join(process.env.LOCALAPPDATA || join(home, 'AppData', 'Local'), 'hhpi', 'agy-accounts')
@@ -100,7 +117,11 @@ export class AgyAccounts {
       const value = JSON.parse(readFileSync(this.prefsPath, 'utf8')) as Partial<Prefs>
       const sessions: Record<string, string> = {}
       for (const [id, email] of Object.entries(value.sessions ?? {})) if (typeof email === 'string' && EMAIL.test(email)) sessions[id] = email
-      const prefs = { ...(typeof value.default === 'string' && EMAIL.test(value.default) ? { default: value.default } : {}), sessions,
+      const plans: Record<string, QuotaPlan> = Object.create(null)
+      for (const [id, plan] of Object.entries(value.plans ?? {})) {
+        if (/^[a-zA-Z0-9_-]{1,256}$/.test(id) && plan && EMAIL.test(plan.from) && EMAIL.test(plan.to) && plan.from !== plan.to) plans[id] = plan
+      }
+      const prefs = { plans, ...(typeof value.default === 'string' && EMAIL.test(value.default) ? { default: value.default } : {}), sessions,
         ...(value.panes && typeof value.panes === 'object' && !Array.isArray(value.panes) ? { panes: value.panes } : {}) }
       this.cachedPrefs = { stamp, value: prefs }
       return prefs
@@ -136,16 +157,51 @@ export class AgyAccounts {
     atomicWrite(this.prefsPath, JSON.stringify({ ...prefs, panes }, null, 2))
   }
 
+  plan(id: string) { return this.prefs().plans?.[id] }
+
+  monitoredSessions() {
+    return Object.entries(this.prefs().plans ?? {}).filter(([, p]) =>
+      ['armed', 'waiting', 'restarting'].includes(p.stage)).map(([id]) => id)
+  }
+
+  setFallback(id: string, to: string | null): AgyAccountsState {
+    if (!/^[a-zA-Z0-9_-]{1,256}$/.test(id) || !this.supported()) throw new Error('Invalid conversation.')
+    const state = this.state(id)
+    const from = state.effectiveEmail
+    const prefs = structuredClone(this.prefs())
+    prefs.plans ??= {}
+    if (to === null) delete prefs.plans[id]
+    else {
+      if (!from || to === from || !state.accounts.includes(to)) throw new Error('Choose another signed-in account.')
+      // Bind the pair to this conversation, independent of later default-account changes.
+      prefs.sessions[id] = from
+      prefs.plans[id] = { key: randomUUID(), from, to, stage: 'armed' }
+    }
+    atomicWrite(this.prefsPath, JSON.stringify(prefs, null, 2))
+    return this.state(id)
+  }
+
+  advance(id: string, expected: QuotaPlan, next: QuotaPlan) {
+    const prefs = this.prefs()
+    if (prefs.plans?.[id]?.key !== expected.key || prefs.plans[id].stage !== expected.stage) throw new Error('Recovery policy changed.')
+    const sessions = { ...prefs.sessions }
+    if (next.stage === 'restarting') sessions[id] = next.recovered ? next.from : next.to
+    atomicWrite(this.prefsPath, JSON.stringify({ ...prefs, sessions, plans: { ...prefs.plans, [id]: next } }, null, 2))
+    return this.plan(id)!
+  }
+
   state(sessionId?: string): AgyAccountsState {
     const supported = this.supported()
     const storeEmail = supported ? this.capture() ?? null : null
     const prefs = this.prefs()
+    const plan = sessionId ? prefs.plans?.[sessionId] : undefined
     const sessionEmail = sessionId ? prefs.sessions[sessionId] ?? null : null
     return {
       supported,
       accounts: this.accounts(),
       defaultEmail: prefs.default ?? null,
       sessionEmail,
+      ...(sessionId ? { fallbackEmail: plan && ['armed', 'waiting'].includes(plan.stage) ? plan.to : null, recoveryStatus: plan?.stage } : {}),
       effectiveEmail: this.preferred(sessionId) ?? storeEmail,
       storeEmail,
     }
@@ -157,6 +213,7 @@ export class AgyAccounts {
     if (email !== null && !this.accounts().includes(email)) throw new Error('This account has no saved sign-in on this host.')
     const prefs = structuredClone(this.prefs())
     if (sessionId) {
+      if (prefs.plans) delete prefs.plans[sessionId]
       prefs.panes ??= {}
       prefs.panes[sessionId] ??= null
       if (email === null) delete prefs.sessions[sessionId]
@@ -165,6 +222,25 @@ export class AgyAccounts {
     else prefs.default = email
     atomicWrite(this.prefsPath, JSON.stringify(prefs, null, 2))
     return this.state(sessionId)
+  }
+
+  /** A quota reader never changes the login used by a concurrent AGY launch.
+   * Give the CLI just the requested sign-in, in a private, short-lived home. */
+  async withUsageProfile<T>(email: string, fn: (home: string) => Promise<T>): Promise<T> {
+    this.capture()
+    if (!this.accounts().includes(email)) throw new Error('Antigravity login unavailable.')
+    const saved = readFileSync(this.snapshotPath(email))
+    if (this.parse(saved) !== email) throw new Error('Antigravity login mismatch.')
+    const home = mkdtempSync(join(this.dir, '.usage-'))
+    const path = join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token')
+    try {
+      atomicWrite(path, saved)
+      const result = await fn(home)
+      if (this.parse(readFileSync(path)) !== email) throw new Error('Antigravity login mismatch.')
+      return result
+    } finally {
+      rmSync(home, { recursive: true, force: true, maxRetries: 2 })
+    }
   }
 
   /**
@@ -180,7 +256,14 @@ export class AgyAccounts {
       if (!email || email === current || !this.accounts().includes(email)) return fn(current)
       atomicWrite(this.storePath, readFileSync(this.snapshotPath(email)))
       this.capture()
-      return fn(email)
+      try { return await fn(email) }
+      finally {
+        // A per-thread launch must not change the fallback for other conversations.
+        if (current && this.capture() === email) {
+          atomicWrite(this.storePath, readFileSync(this.snapshotPath(current)))
+          this.capture()
+        }
+      }
     }
     const next = this.chain.then(run, run)
     this.chain = next.catch(() => undefined)

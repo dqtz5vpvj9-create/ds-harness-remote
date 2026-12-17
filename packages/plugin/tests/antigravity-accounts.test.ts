@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -101,27 +101,45 @@ describe('per-conversation Antigravity accounts', () => {
     expect(f.accounts.paneAccount('c1', pane)).toBeUndefined()
   })
 
-  it('expires waiting quota reads before they can change the active login or launch a CLI', async () => {
+  it('reads a separate CLI profile for each login without changing the shared sign-in', async () => {
     const f = fixture()
-    f.login('a@x.com')
-    f.accounts.capture()
-    f.login('b@x.com')
-    let release!: () => void
-    const hold = new Promise<void>(resolve => { release = resolve })
-    const first = f.accounts.withAccount(undefined, () => hold)
-    let called = false
-    try {
-      await expect(readAgyUsage('queued-test-bin', {
-        account: { accounts: f.accounts, email: 'a@x.com' },
-        timeoutMs: 15,
-        run: async () => { called = true; return '' },
-      })).rejects.toThrow('timed out')
-    } finally {
-      release()
-      await first
-    }
-    await f.accounts.withAccount(undefined, async () => {})
-    expect(called).toBe(false)
+    f.login('a@x.com'); f.accounts.capture()
+    f.login('b@x.com'); f.accounts.capture()
+    const homes = new Set<string>()
+    const query = (email: string) => readAgyUsage('isolated-cli', {
+      force: true, account: { accounts: f.accounts, email },
+      run: async (_, args, env) => {
+        expect(f.storeEmail()).toBe('b@x.com')
+        const home = env!.HOME!
+        expect(env!.USERPROFILE).toBe(home)
+        homes.add(home)
+        const actual = JSON.parse(readFileSync(join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), 'utf8')).id_token_email
+        expect(actual).toBe(email)
+        if (args[0] === 'login') return 'Logged in as ' + actual
+        return JSON.stringify({ command: { data: { groups: [{ name:'Gemini', buckets: [
+          { name:'Weekly', window:'weekly', id:'gemini-weekly', remaining_fraction: actual==='a@x.com' ? 0.9 : 0 },
+        ] }] } } })
+      },
+    })
+    const rows = await Promise.all(['a@x.com','b@x.com'].map(query))
+    expect(rows.map(r => r.groups[0]!.buckets[0]!.remainingFraction)).toEqual([.9,0])
+    expect(homes.size).toBe(2)
+    for (const home of homes) expect(existsSync(home)).toBe(false)
     expect(f.storeEmail()).toBe('b@x.com')
+  })
+
+  it('rejects a different CLI identity and removes the temporary profile on failure', async () => {
+    const f = fixture()
+    f.login('a@x.com'); f.accounts.capture()
+    let home = ''
+    await expect(readAgyUsage('mismatched-cli', {
+      account: { accounts: f.accounts, email: 'a@x.com' },
+      run: async (_, args, env) => {
+        home = env!.HOME!
+        return args[0] === 'login' ? 'Logged in as aa@x.com' : ''
+      },
+    })).rejects.toThrow(/login mismatch/i)
+    expect(home).not.toBe('')
+    expect(existsSync(home)).toBe(false)
   })
 })

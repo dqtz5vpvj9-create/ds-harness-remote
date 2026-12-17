@@ -115,6 +115,9 @@ window.__ModuleLoader__.load({
       const statusFeed = createStatusFeed<RemoteStatus>({
         url: STATUS_STREAM_PATH.slice(1),
         readStatus: () => control<RemoteStatus>('status'),
+        // Local mode has no remote carrier to recover. Opening plugin settings
+        // wakes the feed immediately, remote connections keep the normal cadence.
+        backgroundIntervalMs: status => status.mode === 'local' ? 30_000 : undefined,
         onFallback: reason => {
           console.warn('ds-harness-remote: status event stream unavailable, polling status instead:', reason)
         },

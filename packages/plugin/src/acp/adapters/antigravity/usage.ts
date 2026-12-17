@@ -126,8 +126,8 @@ export async function readAgyUsage(
   options: {
     force?: boolean
     timeoutMs?: number
-    run?: (binary: string, args: string[]) => Promise<string>
-    /** Reads this account's quota by placing it in the credential store for the command. */
+    run?: (binary: string, args: string[], env?: NodeJS.ProcessEnv) => Promise<string>
+    /** Read only the quota of the requested, verified CLI login. */
     account?: { accounts: AgyAccounts; email?: string }
   } = {},
 ): Promise<AgyAccountUsage> {
@@ -135,15 +135,13 @@ export async function readAgyUsage(
   const expected = options.account?.email ?? options.account?.accounts.capture()
   const key = `${binary}\n${expected ?? ''}`
   const now = Date.now()
-  // Refresh bypasses a completed snapshot, but never queues another CLI
-  // behind a live read holding the same account's launch lock.
+  // Only coalesce reads of the same login.
   const pending = inFlight.get(key)
   if (pending) return pending
   const hit = cache.get(key)
   if (!options.force && hit && hit.expiresAt > now) return hit.value
-  // Include the account lock in the budget. A timed-out waiter must never
-  // switch the credential store when the previous launch eventually finishes.
-  const timeoutMs = options.timeoutMs ?? (process.platform === 'win32' ? 12_000 : 20_000)
+  cache.delete(key)
+  const timeoutMs = options.timeoutMs ?? 20_000
   const abort = new AbortController()
   const { signal } = abort
   let timer: ReturnType<typeof setTimeout>
@@ -154,31 +152,52 @@ export async function readAgyUsage(
       reject(error)
     }, timeoutMs)
   })
-  const read = async (account?: string) => {
+  const run = async (args: string[], env?: NodeJS.ProcessEnv) => {
     signal.throwIfAborted()
-    if (account !== expected) throw new Error('Antigravity account changed before quota query.')
-    const stdout = options.run
-      ? await options.run(binary, ['usage', '--json'])
-      : (await execFileAsync(binary, ['usage', '--json'], {
-          signal,
-          maxBuffer: 1024 * 1024,
-          encoding: 'utf8',
-          windowsHide: true,
-          env: antigravitySpawnEnv(),
-        })).stdout
+    if (options.run) return env ? options.run(binary, args, env) : options.run(binary, args)
+    const { stdout, stderr } = await execFileAsync(binary, args, {
+      signal, maxBuffer: 1024 * 1024, encoding: 'utf8', windowsHide: true, env: env ?? antigravitySpawnEnv(),
+    })
+    return args[0] === 'login' ? stdout + '\n' + stderr : stdout
+  }
+  const query = (async () => {
+    const accounts = options.account?.accounts
+    const stdout = expected && accounts
+      ? await accounts.withUsageProfile(expected, async home => {
+          // The headless CLI must use the selected profile even when the service
+          // account has an unrelated desktop login. Never export this env to a pane.
+          const env = antigravitySpawnEnv({ ...process.env, HOME: home, USERPROFILE: home }, home)
+          if (process.platform === 'win32') env.SSH_CONNECTION ||= '127.0.0.1 0 127.0.0.1 22'
+          // Neither command depends on the other. Keep the profile until both exit.
+          const [login, usage] = await Promise.allSettled([run(['login', '--status'], env), run(['usage', '--json'], env)])
+          if (login.status === 'rejected') throw new Error('Antigravity login unavailable.')
+          const ids = login.value.match(/[\w.+%-]+@[\w.-]+/g)
+          if (ids?.length !== 1 || ids[0] !== expected) throw new Error('Antigravity login mismatch.')
+          if (usage.status === 'rejected') throw usage.reason
+          return usage.value
+        })
+      : await run(['usage', '--json'])
     signal.throwIfAborted()
-    if (account && options.account?.accounts.capture() !== account) {
+    if (options.account && !options.account.email && accounts?.capture() !== expected) {
       throw new Error('Antigravity account changed during quota query.')
     }
-    const value = { ...parseAgyUsage(stdout), ...(account ? { account } : {}) }
+    const value = { ...parseAgyUsage(stdout), ...(expected ? { account: expected } : {}) }
     cache.set(key, { value, expiresAt: Date.now() + USAGE_CACHE_TTL_MS })
     return value
-  }
-  const query = options.account ? options.account.accounts.withAccount(options.account.email, read, signal) : read()
+  })()
   const work = Promise.race([query, expired]).finally(() => {
     clearTimeout(timer)
     if (inFlight.get(key) === work) inFlight.delete(key)
   })
   inFlight.set(key, work)
   return work
+}
+
+/** Both limits belong to the selected model pool. Unknown or incomplete quota never authorizes a switch. */
+export function modelQuota(usage: AgyAccountUsage, model: string) {
+  const pool = /gemini/i.test(model) ? 'gemini' : /claude|gpt/i.test(model) ? '3p' : undefined
+  if (!pool) return
+  const buckets = usage.groups.flatMap(g => g.buckets).filter(b => b.id.startsWith(pool + '-'))
+  if (!buckets.some(b => b.window === 'weekly') || !buckets.some(b => b.window === '5h')) return
+  return buckets.reduce((a, b) => a.remainingFraction <= b.remainingFraction ? a : b)
 }

@@ -1494,6 +1494,7 @@ describe('targeted native presence ownership', () => {
     const accounts = {
       preferred: vi.fn((_id?: string) => want),
       capture: vi.fn(() => undefined),
+      plan: () => undefined, monitoredSessions: () => [],
       paneAccount: vi.fn((): string | null | undefined => undefined),
       recordLaunch: vi.fn(),
       forgetPane: vi.fn(),

@@ -34,7 +34,7 @@ import {
   deleteTranscriptOnDisk,
   type TranscriptPathOverrides,
 } from './adapters/transcript-surgery.js'
-import { listedAgyUsage, readAgyUsage } from './adapters/antigravity/usage.js'
+import { listedAgyUsage, readAgyUsage, modelQuota } from './adapters/antigravity/usage.js'
 import { sharedAgyAccounts } from './adapters/antigravity/accounts.js'
 
 export interface AcpPrimitivesContext {
@@ -1165,7 +1165,21 @@ export async function dispatchAcpPrimitive(
       const threadId = accountThreadId(ctx, request)
       if (endpoint === 'account/list') {
         const state = accounts.state(threadId)
+        if (threadId && typeof request.monitorModel === 'string' && state.effectiveEmail) {
+          const usage = await readAgyUsage(undefined, { account: { accounts, email: state.effectiveEmail } }).catch(() => undefined)
+          const latest = accounts.state(threadId)
+          const bucket = usage && usage.account === latest.effectiveEmail && modelQuota(usage, request.monitorModel)
+          return success({ ...latest, ...(bucket && bucket.remainingFraction <= 0.15 ?
+            { warning: { window: bucket.window, remaining: bucket.remainingFraction } } : {}) })
+        }
         return success(request.includeUsage === true ? { ...state, usage: listedAgyUsage(state.accounts) } : state)
+      }
+      if (Object.hasOwn(request, 'fallbackEmail')) {
+        if (!threadId || Object.hasOwn(request, 'email') || !(request.fallbackEmail === null || typeof request.fallbackEmail === 'string')) {
+          return failure('invalid-params', 'A conversation and a backup account are required.')
+        }
+        try { return success(accounts.setFallback(threadId, request.fallbackEmail)) }
+        catch { return failure('account-unavailable', 'Choose another signed-in account.') }
       }
       const email = request.email === null ? null : typeof request.email === 'string' ? request.email.trim() : undefined
       if (email === undefined) return failure('invalid-params', 'An account email, or null to clear the choice, is required.')

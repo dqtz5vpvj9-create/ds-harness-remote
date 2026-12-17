@@ -97,24 +97,41 @@ describe('antigravity account usage (`agy usage --json`)', () => {
     expect(run).toHaveBeenCalledTimes(2)
   })
 
+  it('evicts stale quota after a login mismatch and accepts the next verified read', async () => {
+    const email = 'primary@example.com'
+    let actual = email
+    const accounts = {
+      withUsageProfile: async (_email: string, read: (home: string) => Promise<unknown>) => read('fixture'),
+    } as unknown as AgyAccounts
+    const run = vi.fn(async (_bin: string, args: string[]) => args[0] === 'login' ? actual : SAMPLE_OUTPUT)
+    const options = { account: { accounts, email }, run }
+    const first = await readAgyUsage('agy-test-bin', options)
+    expect(await readAgyUsage('agy-test-bin', options)).toBe(first)
+    actual = 'other@example.com'
+    await expect(readAgyUsage('agy-test-bin', { ...options, force: true })).rejects.toThrow(/login mismatch/i)
+    expect(listedAgyUsage([email, actual], 'agy-test-bin')).toEqual([])
+    actual = email
+    const next = await readAgyUsage('agy-test-bin', options)
+    expect(next).not.toBe(first)
+    expect(next.account).toBe(email)
+    expect(run).toHaveBeenCalledTimes(6)
+  })
+
   it('isolates implicit logins and refuses to attribute a quota after the store changes', async () => {
     let login = 'first@example.com'
     const accounts = {
       capture: () => login,
-      withAccount: async (email: string | undefined, read: (current: string) => Promise<unknown>) => {
-        expect(email).toBeUndefined()
-        return read(login)
-      },
+      withUsageProfile: async (_email: string, read: (home: string) => Promise<unknown>) => read('fixture'),
     } as unknown as AgyAccounts
-    const run = vi.fn(async () => SAMPLE_OUTPUT)
+    const run = vi.fn(async (_bin: string, args: string[]) => args[0] === 'login' ? login : SAMPLE_OUTPUT)
     const options = { account: { accounts }, run }
     expect((await readAgyUsage('agy-test-bin', options)).account).toBe(login)
     login = 'second@example.com'
     expect((await readAgyUsage('agy-test-bin', options)).account).toBe(login)
-    expect(run).toHaveBeenCalledTimes(2)
+    expect(run).toHaveBeenCalledTimes(4)
     expect(listedAgyUsage([login, 'unknown@example.com'], 'agy-test-bin').map(r => r.account)).toEqual([login])
-    expect(run).toHaveBeenCalledTimes(2)
-    run.mockImplementationOnce(async () => { login = 'third@example.com'; return SAMPLE_OUTPUT })
+    expect(run).toHaveBeenCalledTimes(4)
+    run.mockResolvedValueOnce(login).mockImplementationOnce(async () => { login = 'third@example.com'; return SAMPLE_OUTPUT })
     await expect(readAgyUsage('agy-test-bin', { ...options, force: true })).rejects.toThrow(/account changed/i)
   })
 })
